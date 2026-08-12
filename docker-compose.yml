@@ -1,0 +1,41 @@
+version: '3.8'
+
+services:
+  app:
+    build: .
+    ports:
+      - "8877:8877"
+    environment:
+      DATABASE_URL: postgresql://sapsucks:sapsucks@db:5432/sapsucks
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-change-this-in-production-to-a-long-random-string}
+      NEXT_PUBLIC_APP_URL: http://localhost:8877
+      NODE_ENV: production
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  db:
+    image: postgres:16-alpine
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    environment:
+      POSTGRES_DB: sapsucks
+      POSTGRES_USER: sapsucks
+      POSTGRES_PASSWORD: sapsucks
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sapsucks"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis_data:/data
+
+volumes:
+  postgres_data:
+  redis_data:

@@ -1,0 +1,271 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { WarehouseService } from './service';
+
+vi.mock('@/shared/db/client', () => ({
+  db: {
+    invWarehouse: {
+      create: vi.fn(),
+      findUnique: vi.fn(),
+      findFirst: vi.fn(),
+      findMany: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(),
+    },
+  },
+}));
+
+import { db } from '@/shared/db/client';
+
+describe('WarehouseService', () => {
+  let service: WarehouseService;
+  const orgId = 'org-123';
+
+  beforeEach(() => {
+    service = new WarehouseService();
+    vi.clearAllMocks();
+  });
+
+  describe('create', () => {
+    it('creates a warehouse with required fields', async () => {
+      const input = {
+        name: 'Main Warehouse',
+        code: 'WH-MAIN',
+      };
+
+      const mockWarehouse = {
+        id: 'wh-1',
+        orgId,
+        name: 'Main Warehouse',
+        code: 'WH-MAIN',
+        address: null,
+        isDefault: false,
+        isActive: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      };
+
+      vi.mocked(db.invWarehouse.create).mockResolvedValue(mockWarehouse);
+
+      const result = await service.create(orgId, input);
+
+      expect(result).toEqual(mockWarehouse);
+      expect(db.invWarehouse.create).toHaveBeenCalledWith({
+        data: {
+          orgId,
+          name: 'Main Warehouse',
+          code: 'WH-MAIN',
+          address: undefined,
+          isDefault: undefined,
+        },
+      });
+    });
+
+    it('creates a warehouse with address', async () => {
+      const address = {
+        street: '123 Industrial Ave',
+        city: 'Chicago',
+        state: 'IL',
+        zip: '60601',
+        country: 'USA',
+      };
+      const input = {
+        name: 'Chicago Warehouse',
+        code: 'WH-CHI',
+        address,
+      };
+
+      const mockWarehouse = {
+        id: 'wh-2',
+        orgId,
+        ...input,
+        isDefault: false,
+        isActive: true,
+      };
+
+      vi.mocked(db.invWarehouse.create).mockResolvedValue(mockWarehouse as any);
+
+      const result = await service.create(orgId, input);
+
+      expect(result.address).toEqual(address);
+    });
+
+    it('clears other defaults when creating default warehouse', async () => {
+      const input = {
+        name: 'New Default',
+        code: 'WH-DEF',
+        isDefault: true,
+      };
+
+      vi.mocked(db.invWarehouse.updateMany).mockResolvedValue({ count: 1 });
+      vi.mocked(db.invWarehouse.create).mockResolvedValue({
+        id: 'wh-3',
+        orgId,
+        ...input,
+        isActive: true,
+      } as any);
+
+      await service.create(orgId, input);
+
+      expect(db.invWarehouse.updateMany).toHaveBeenCalledWith({
+        where: { orgId, isDefault: true },
+        data: { isDefault: false },
+      });
+    });
+  });
+
+  describe('getById', () => {
+    it('returns warehouse by id excluding soft deleted', async () => {
+      const mockWarehouse = {
+        id: 'wh-1',
+        orgId,
+        name: 'Main Warehouse',
+        code: 'WH-MAIN',
+      };
+
+      vi.mocked(db.invWarehouse.findUnique).mockResolvedValue(mockWarehouse as any);
+
+      const result = await service.getById(orgId, 'wh-1');
+
+      expect(result).toEqual(mockWarehouse);
+      expect(db.invWarehouse.findUnique).toHaveBeenCalledWith({
+        where: { id: 'wh-1', orgId, deletedAt: null },
+      });
+    });
+  });
+
+  describe('getByCode', () => {
+    it('returns warehouse by code', async () => {
+      const mockWarehouse = {
+        id: 'wh-1',
+        code: 'WH-MAIN',
+      };
+
+      vi.mocked(db.invWarehouse.findUnique).mockResolvedValue(mockWarehouse as any);
+
+      const result = await service.getByCode(orgId, 'WH-MAIN');
+
+      expect(result?.code).toBe('WH-MAIN');
+      expect(db.invWarehouse.findUnique).toHaveBeenCalledWith({
+        where: { orgId_code: { orgId, code: 'WH-MAIN' }, deletedAt: null },
+      });
+    });
+  });
+
+  describe('getDefault', () => {
+    it('returns default warehouse', async () => {
+      const mockWarehouse = {
+        id: 'wh-1',
+        name: 'Default Warehouse',
+        isDefault: true,
+      };
+
+      vi.mocked(db.invWarehouse.findFirst).mockResolvedValue(mockWarehouse as any);
+
+      const result = await service.getDefault(orgId);
+
+      expect(result?.isDefault).toBe(true);
+      expect(db.invWarehouse.findFirst).toHaveBeenCalledWith({
+        where: { orgId, isDefault: true, isActive: true, deletedAt: null },
+      });
+    });
+  });
+
+  describe('list', () => {
+    it('returns all warehouses for org', async () => {
+      const mockWarehouses = [
+        { id: 'wh-1', name: 'Warehouse A' },
+        { id: 'wh-2', name: 'Warehouse B' },
+      ];
+
+      vi.mocked(db.invWarehouse.findMany).mockResolvedValue(mockWarehouses as any);
+
+      const result = await service.list(orgId);
+
+      expect(result).toHaveLength(2);
+      expect(db.invWarehouse.findMany).toHaveBeenCalledWith({
+        where: { orgId, deletedAt: null },
+        orderBy: { name: 'asc' },
+      });
+    });
+
+    it('filters by isActive', async () => {
+      vi.mocked(db.invWarehouse.findMany).mockResolvedValue([]);
+
+      await service.list(orgId, { isActive: true });
+
+      expect(db.invWarehouse.findMany).toHaveBeenCalledWith({
+        where: { orgId, deletedAt: null, isActive: true },
+        orderBy: { name: 'asc' },
+      });
+    });
+  });
+
+  describe('update', () => {
+    it('updates warehouse fields', async () => {
+      const mockUpdated = {
+        id: 'wh-1',
+        name: 'Updated Name',
+      };
+
+      vi.mocked(db.invWarehouse.update).mockResolvedValue(mockUpdated as any);
+
+      const result = await service.update(orgId, 'wh-1', {
+        name: 'Updated Name',
+      });
+
+      expect(result.name).toBe('Updated Name');
+      expect(db.invWarehouse.update).toHaveBeenCalledWith({
+        where: { id: 'wh-1', orgId },
+        data: { name: 'Updated Name' },
+      });
+    });
+
+    it('clears other defaults when setting as default', async () => {
+      vi.mocked(db.invWarehouse.updateMany).mockResolvedValue({ count: 1 });
+      vi.mocked(db.invWarehouse.update).mockResolvedValue({
+        id: 'wh-1',
+        isDefault: true,
+      } as any);
+
+      await service.update(orgId, 'wh-1', { isDefault: true });
+
+      expect(db.invWarehouse.updateMany).toHaveBeenCalledWith({
+        where: { orgId, isDefault: true, id: { not: 'wh-1' } },
+        data: { isDefault: false },
+      });
+    });
+  });
+
+  describe('delete', () => {
+    it('soft deletes by setting deletedAt', async () => {
+      vi.mocked(db.invWarehouse.update).mockResolvedValue({
+        id: 'wh-1',
+        deletedAt: new Date(),
+      } as any);
+
+      await service.delete(orgId, 'wh-1');
+
+      expect(db.invWarehouse.update).toHaveBeenCalledWith({
+        where: { id: 'wh-1', orgId },
+        data: { deletedAt: expect.any(Date) },
+      });
+    });
+  });
+
+  describe('restore', () => {
+    it('restores by clearing deletedAt', async () => {
+      vi.mocked(db.invWarehouse.update).mockResolvedValue({
+        id: 'wh-1',
+        deletedAt: null,
+      } as any);
+
+      await service.restore(orgId, 'wh-1');
+
+      expect(db.invWarehouse.update).toHaveBeenCalledWith({
+        where: { id: 'wh-1', orgId },
+        data: { deletedAt: null },
+      });
+    });
+  });
+});

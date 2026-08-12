@@ -1,0 +1,8 @@
+import { createTRPCRouter } from '@/server/trpc/trpc';
+import { accountsRouter } from './accounts/router';
+import { journalEntriesRouter } from './journal-entries/router';
+
+export const financeRouter = createTRPCRouter({
+  accounts: accountsRouter,
+  journalEntries: journalEntriesRouter,
+});

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { createTRPCRouter, protectedProcedure } from '@/server/trpc/trpc';
+import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { AccountService } from './service';
 
 const accountService = new AccountService();
@@ -7,7 +7,7 @@ const accountService = new AccountService();
 const accountTypeSchema = z.enum(['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE']);
 
 export const accountsRouter = createTRPCRouter({
-  create: protectedProcedure
+  create: permissionProcedure('finance.accounts.create')
     .input(
       z.object({
         code: z.string().min(1, 'Code is required'),
@@ -18,48 +18,50 @@ export const accountsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      return accountService.create(ctx.user.orgId, input);
+      return accountService.create(ctx.user.orgId, input, ctx.user.id);
     }),
 
-  getById: protectedProcedure
+  getById: permissionProcedure('finance.accounts.read')
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
       return accountService.getById(ctx.user.orgId, input.id);
     }),
 
-  getByCode: protectedProcedure
+  getByCode: permissionProcedure('finance.accounts.read')
     .input(z.object({ code: z.string() }))
     .query(async ({ ctx, input }) => {
       return accountService.getByCode(ctx.user.orgId, input.code);
     }),
 
-  list: protectedProcedure
+  list: permissionProcedure('finance.accounts.read')
     .input(
       z.object({
         type: accountTypeSchema.optional(),
         isActive: z.boolean().optional(),
         topLevelOnly: z.boolean().optional(),
+        search: z.string().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
       return accountService.list(ctx.user.orgId, input);
     }),
 
-  getTree: protectedProcedure.query(async ({ ctx }) => {
+  getTree: permissionProcedure('finance.accounts.read').query(async ({ ctx }) => {
     return accountService.getTree(ctx.user.orgId);
   }),
 
-  update: protectedProcedure
+  update: permissionProcedure('finance.accounts.update')
     .input(
       z.object({
         id: z.string(),
         name: z.string().optional(),
         description: z.string().nullable().optional(),
+        parentId: z.string().nullable().optional(),
         isActive: z.boolean().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
       const { id, ...data } = input;
-      return accountService.update(ctx.user.orgId, id, data);
+      return accountService.update(ctx.user.orgId, id, data, ctx.user.id);
     }),
 });

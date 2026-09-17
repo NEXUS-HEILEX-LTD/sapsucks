@@ -1,0 +1,137 @@
+import { z } from 'zod';
+import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
+import { getEffectivePermissions, hasPermission } from '@/core/permissions';
+import { db } from '@/shared/db/client';
+import { decimal, money } from '@/shared/domain';
+
+export const dashboardRouter = createTRPCRouter({
+  summary: permissionProcedure('dashboard.read')
+    .input(z.object({ fromDate: z.date().optional(), toDate: z.date().optional() }).default({}))
+    .query(async ({ ctx, input }) => {
+      const orgId = ctx.user.orgId;
+      const effectivePermissions = getEffectivePermissions(ctx.user.role, ctx.user.permissions);
+      const can = (permission: string) => hasPermission(effectivePermissions, permission);
+      const canReadInvoices = can('sales.invoices.read');
+      const canReadOrders = can('sales.orders.read');
+      const canReadQuotes = can('sales.quotes.read');
+      const canReadCustomers = can('sales.customers.read');
+      const canReadProducts = can('inventory.products.read');
+      const canReadStock = can('inventory.stock.read');
+      const canReadPayments = can('finance.payments.read');
+      const canReadReceivables = can('finance.receivables.read');
+      const canReadPayables = can('finance.payables.read');
+      const canReadPurchaseOrders = can('purchasing.purchase-orders.read');
+      const now = new Date();
+      const dueSoon = new Date(now);
+      dueSoon.setDate(dueSoon.getDate() + 30);
+      const date = input.fromDate || input.toDate
+        ? { ...(input.fromDate ? { gte: input.fromDate } : {}), ...(input.toDate ? { lte: input.toDate } : {}) }
+        : undefined;
+      const [
+        invoices,
+        orderCount,
+        openOrderCount,
+        quotesAwaitingResponse,
+        customers,
+        products,
+        customerPayments,
+        openAr,
+        overdueAr,
+        openAp,
+        billsDueSoon,
+        pendingPurchaseOrders,
+        lowStock,
+        stock,
+      ] = await Promise.all([
+        canReadInvoices ? db.salesInvoice.findMany({
+          where: { orgId, status: { notIn: ['DRAFT', 'CANCELLED'] }, ...(date ? { issueDate: date } : {}) },
+          select: { issueDate: true, subtotal: true, status: true },
+          orderBy: { issueDate: 'asc' },
+        }) : Promise.resolve([]),
+        canReadOrders
+          ? db.salesOrder.count({ where: { orgId, ...(date ? { createdAt: date } : {}) } })
+          : Promise.resolve(0),
+        canReadOrders
+          ? db.salesOrder.count({ where: { orgId, status: { in: ['CONFIRMED', 'PROCESSING'] } } })
+          : Promise.resolve(0),
+        canReadQuotes
+          ? db.salesQuote.count({ where: { orgId, status: 'SENT' } })
+          : Promise.resolve(0),
+        canReadCustomers
+          ? db.salesCustomer.count({ where: { orgId, deletedAt: null, isActive: true } })
+          : Promise.resolve(0),
+        canReadProducts
+          ? db.invProduct.count({ where: { orgId, deletedAt: null, isActive: true } })
+          : Promise.resolve(0),
+        canReadPayments ? db.finPayment.aggregate({
+          where: {
+            orgId,
+            type: 'CUSTOMER_PAYMENT',
+            reversedAt: null,
+            ...(date ? { date } : {}),
+          },
+          _sum: { amount: true },
+        }) : Promise.resolve({ _sum: { amount: null } }),
+        canReadReceivables
+          ? db.finArEntry.aggregate({ where: { orgId, balance: { gt: 0 } }, _sum: { balance: true } })
+          : Promise.resolve({ _sum: { balance: null } }),
+        canReadReceivables
+          ? db.finArEntry.aggregate({ where: { orgId, balance: { gt: 0 }, dueDate: { lt: now } }, _sum: { balance: true } })
+          : Promise.resolve({ _sum: { balance: null } }),
+        canReadPayables
+          ? db.finApEntry.aggregate({ where: { orgId, balance: { gt: 0 } }, _sum: { balance: true } })
+          : Promise.resolve({ _sum: { balance: null } }),
+        canReadPayables
+          ? db.finApEntry.count({ where: { orgId, balance: { gt: 0 }, dueDate: { lte: dueSoon } } })
+          : Promise.resolve(0),
+        canReadPurchaseOrders
+          ? db.purOrder.count({ where: { orgId, status: { in: ['PENDING', 'APPROVED', 'SENT', 'PARTIAL'] } } })
+          : Promise.resolve(0),
+        canReadStock
+          ? db.invStock.count({ where: { orgId, available: { lte: 0 } } })
+          : Promise.resolve(0),
+        canReadStock
+          ? db.invStock.findMany({ where: { orgId }, include: { product: { select: { cost: true } } } })
+          : Promise.resolve([]),
+      ]);
+      const monthly = new Map<string, number>();
+      for (const invoice of invoices) {
+        const key = invoice.issueDate.toISOString().slice(0, 7);
+        monthly.set(key, money((monthly.get(key) ?? 0) + decimal(invoice.subtotal)));
+      }
+      return {
+        netSales: canReadInvoices ? money(invoices.reduce((sum, invoice) => sum + decimal(invoice.subtotal), 0)) : null,
+        cashCollected: canReadPayments ? money(decimal(customerPayments._sum.amount)) : null,
+        invoiceCount: canReadInvoices ? invoices.length : null,
+        orderCount: canReadOrders ? orderCount : null,
+        openOrderCount: canReadOrders ? openOrderCount : null,
+        ordersToFulfill: canReadOrders ? openOrderCount : null,
+        quotesAwaitingResponse: canReadQuotes ? quotesAwaitingResponse : null,
+        customers: canReadCustomers ? customers : null,
+        products: canReadProducts ? products : null,
+        openReceivables: canReadReceivables ? decimal(openAr._sum.balance) : null,
+        overdueReceivables: canReadReceivables ? decimal(overdueAr._sum.balance) : null,
+        openPayables: canReadPayables ? decimal(openAp._sum.balance) : null,
+        billsDueSoon: canReadPayables ? billsDueSoon : null,
+        inventoryValue: canReadStock
+          ? money(stock.reduce((sum, item) => sum + decimal(item.quantity) * decimal(item.product.cost), 0))
+          : null,
+        lowStockCount: canReadStock ? lowStock : null,
+        pendingPurchaseOrders: canReadPurchaseOrders ? pendingPurchaseOrders : null,
+        overdueInvoices: canReadInvoices
+          ? invoices.filter((invoice) => invoice.status === 'OVERDUE').length
+          : null,
+        revenueTrend: canReadInvoices
+          ? [...monthly.entries()].map(([month, value]) => ({ month, value }))
+          : null,
+      };
+    }),
+  activity: permissionProcedure('audit.read')
+    .input(z.object({ limit: z.number().int().min(1).max(100).default(20) }).default({ limit: 20 }))
+    .query(({ ctx, input }) => db.auditLog.findMany({
+      where: { orgId: ctx.user.orgId },
+      include: { user: { select: { id: true, name: true, email: true } } },
+      orderBy: { timestamp: 'desc' },
+      take: input.limit,
+    })),
+});

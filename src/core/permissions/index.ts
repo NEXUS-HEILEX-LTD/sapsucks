@@ -1,6 +1,8 @@
 export const ROLE_PERMISSIONS: Record<string, string[]> = {
   OWNER: ['*'],
   ADMIN: [
+    'dashboard.read',
+    'audit.read',
     'users.*',
     'settings.*',
     'sales.*',
@@ -8,15 +10,16 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'purchasing.*',
     'finance.*',
   ],
-  SALES_MANAGER: ['sales.*', 'inventory.read', 'finance.ar.read'],
+  SALES_MANAGER: ['dashboard.read', 'sales.*', 'inventory.read', 'finance.receivables.read'],
   SALES_REP: [
+    'dashboard.read',
     'sales.customers.*',
     'sales.orders.*',
     'sales.quotes.*',
     'inventory.read',
   ],
-  WAREHOUSE: ['inventory.*', 'purchasing.receipts.*'],
-  ACCOUNTANT: ['finance.*', 'sales.invoices.read', 'purchasing.bills.read'],
+  WAREHOUSE: ['dashboard.read', 'inventory.*', 'purchasing.receipts.*', 'purchasing.purchase-orders.read'],
+  ACCOUNTANT: ['dashboard.read', 'finance.*', 'sales.invoices.read', 'purchasing.bills.read'],
   VIEWER: ['*.read'],
 };
 
@@ -38,12 +41,24 @@ export function hasPermission(
   const parts = requiredPermission.split('.');
 
   for (const perm of userPermissions) {
+    const permParts = perm.split('.');
+
     // *.read matches any read permission
     if (perm === '*.read' && requiredPermission.endsWith('.read')) {
       return true;
     }
 
-    const permParts = perm.split('.');
+    // Module-level action shorthand (for example, "inventory.read")
+    // applies to every entity in that module.
+    if (
+      permParts.length === 2 &&
+      parts.length >= 2 &&
+      permParts[1] !== '*' &&
+      parts[0] === permParts[0] &&
+      parts.at(-1) === permParts[1]
+    ) {
+      return true;
+    }
 
     // Module-level wildcard (e.g., "sales.*" matches "sales.orders.create")
     if (permParts.length === 2 && permParts[1] === '*') {
@@ -61,4 +76,17 @@ export function hasPermission(
   }
 
   return false;
+}
+
+export function getEffectivePermissions(
+  role: string,
+  userPermissions: string[] = []
+): string[] {
+  const rolePermissions = ROLE_PERMISSIONS[role] ?? [];
+  const explicitPermissions = userPermissions.filter(
+    (permission): permission is string =>
+      typeof permission === 'string' && permission.trim().length > 0
+  );
+
+  return [...new Set([...rolePermissions, ...explicitPermissions])];
 }

@@ -1,4 +1,7 @@
+import type { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
+import { DomainError } from '@/shared/domain';
+import { assertBaseCurrency, assertProducts, writeAudit } from '@/shared/db/erp';
 
 interface CreatePriceListInput {
   name: string;
@@ -8,57 +11,66 @@ interface CreatePriceListInput {
   validTo?: Date;
 }
 
-interface UpdatePriceListInput {
-  name?: string;
-  currency?: string;
-  isDefault?: boolean;
+type UpdatePriceListInput = Omit<Partial<CreatePriceListInput>, 'validFrom' | 'validTo'> & {
   validFrom?: Date | null;
   validTo?: Date | null;
   isActive?: boolean;
-}
+};
 
 interface SetPriceInput {
   unitPrice: number;
   minQuantity: number;
 }
 
-interface BulkPriceInput {
+interface BulkPriceInput extends SetPriceInput {
   productId: string;
-  unitPrice: number;
-  minQuantity: number;
 }
 
 export class PricingService {
-  // Price List Operations
-  async createPriceList(orgId: string, input: CreatePriceListInput) {
-    return db.salesPriceList.create({
-      data: {
+  async createPriceList(orgId: string, input: CreatePriceListInput, actorId?: string) {
+    if (input.validFrom && input.validTo && input.validFrom > input.validTo) {
+      throw new DomainError('Valid-from date must precede valid-to date');
+    }
+    return db.$transaction(async (tx) => {
+      const currency = await assertBaseCurrency(tx, orgId, input.currency);
+      if (input.isDefault) {
+        await tx.salesPriceList.updateMany({ where: { orgId, isDefault: true }, data: { isDefault: false } });
+      }
+      const priceList = await tx.salesPriceList.create({
+        data: {
+          orgId,
+          name: input.name.trim(),
+          currency,
+          isDefault: input.isDefault ?? false,
+          validFrom: input.validFrom,
+          validTo: input.validTo,
+        },
+      });
+      await writeAudit(tx, {
         orgId,
-        name: input.name,
-        currency: input.currency,
-        isDefault: input.isDefault,
-        validFrom: input.validFrom,
-        validTo: input.validTo,
-      },
+        userId: actorId,
+        entityType: 'SalesPriceList',
+        entityId: priceList.id,
+        action: 'CREATE',
+      });
+      return priceList;
     });
   }
 
   async getPriceListById(orgId: string, id: string) {
-    return db.salesPriceList.findUnique({
+    const priceList = await db.salesPriceList.findFirst({
       where: { id, orgId },
-      include: { prices: { include: { product: true } } },
+      include: { prices: { include: { product: true }, orderBy: { minQuantity: 'asc' } } },
     });
+    if (!priceList) throw new DomainError('Price list not found', 'NOT_FOUND');
+    return priceList;
   }
 
   async listPriceLists(orgId: string, options?: { isActive?: boolean }) {
-    const where: any = { orgId };
-    if (options?.isActive !== undefined) {
-      where.isActive = options.isActive;
-    }
-
     return db.salesPriceList.findMany({
-      where,
-      orderBy: { name: 'asc' },
+      where: { orgId, ...(options?.isActive === undefined ? {} : { isActive: options.isActive }) },
+      orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
+      include: { _count: { select: { prices: true } } },
     });
   }
 
@@ -69,91 +81,132 @@ export class PricingService {
     });
   }
 
-  async updatePriceList(orgId: string, id: string, input: UpdatePriceListInput) {
-    return db.salesPriceList.update({
-      where: { id, orgId },
-      data: input,
+  async updatePriceList(orgId: string, id: string, input: UpdatePriceListInput, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const existing = await tx.salesPriceList.findFirst({ where: { id, orgId } });
+      if (!existing) throw new DomainError('Price list not found', 'NOT_FOUND');
+      if (input.currency !== undefined) {
+        await assertBaseCurrency(tx, orgId, input.currency);
+      }
+      const from = input.validFrom === undefined ? existing.validFrom : input.validFrom;
+      const to = input.validTo === undefined ? existing.validTo : input.validTo;
+      if (from && to && from > to) throw new DomainError('Valid-from date must precede valid-to date');
+      if (input.isDefault) {
+        await tx.salesPriceList.updateMany({
+          where: { orgId, isDefault: true, id: { not: id } },
+          data: { isDefault: false },
+        });
+      }
+      const updated = await tx.salesPriceList.update({ where: { id }, data: input });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'SalesPriceList',
+        entityId: id,
+        action: 'UPDATE',
+      });
+      return updated;
     });
   }
 
-  async deletePriceList(orgId: string, id: string) {
-    return db.salesPriceList.delete({
-      where: { id, orgId },
+  async deletePriceList(orgId: string, id: string, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const existing = await tx.salesPriceList.findFirst({ where: { id, orgId } });
+      if (!existing) throw new DomainError('Price list not found', 'NOT_FOUND');
+      if (existing.isDefault) throw new DomainError('The default price list cannot be deleted', 'CONFLICT');
+      await tx.salesPriceList.delete({ where: { id } });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'SalesPriceList',
+        entityId: id,
+        action: 'DELETE',
+      });
     });
   }
 
-  // Price Operations
-  async setPrice(priceListId: string, productId: string, input: SetPriceInput) {
-    return db.salesPrice.upsert({
-      where: {
-        priceListId_productId_minQuantity: {
-          priceListId,
-          productId,
-          minQuantity: input.minQuantity,
-        },
-      },
-      create: {
-        priceListId,
-        productId,
-        unitPrice: input.unitPrice,
-        minQuantity: input.minQuantity,
-      },
-      update: {
-        unitPrice: input.unitPrice,
-      },
+  async setPrice(orgId: string, priceListId: string, productId: string, input: SetPriceInput, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const list = await tx.salesPriceList.findFirst({ where: { id: priceListId, orgId, isActive: true } });
+      if (!list) throw new DomainError('Price list not found', 'NOT_FOUND');
+      await assertProducts(tx, orgId, [productId]);
+      const price = await tx.salesPrice.upsert({
+        where: { priceListId_productId_minQuantity: { priceListId, productId, minQuantity: input.minQuantity } },
+        create: { priceListId, productId, unitPrice: input.unitPrice, minQuantity: input.minQuantity },
+        update: { unitPrice: input.unitPrice },
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'SalesPrice',
+        entityId: price.id,
+        action: 'UPSERT',
+      });
+      return price;
     });
   }
 
-  async getPrice(priceListId: string, productId: string, quantity: number) {
+  async getPrice(orgId: string, priceListId: string, productId: string, quantity: number) {
     return db.salesPrice.findFirst({
-      where: {
-        priceListId,
-        productId,
-        minQuantity: { lte: quantity },
-      },
+      where: { priceListId, productId, minQuantity: { lte: quantity }, priceList: { orgId, isActive: true } },
       orderBy: { minQuantity: 'desc' },
+      include: { priceList: true, product: true },
     });
   }
 
   async getPricesForProduct(orgId: string, productId: string) {
     return db.salesPrice.findMany({
-      where: {
-        productId,
-        priceList: { orgId },
-      },
+      where: { productId, priceList: { orgId, isActive: true } },
       include: { priceList: true },
-      orderBy: { minQuantity: 'asc' },
+      orderBy: [{ priceList: { name: 'asc' } }, { minQuantity: 'asc' }],
     });
   }
 
-  async removePrice(priceId: string) {
-    return db.salesPrice.delete({
-      where: { id: priceId },
+  async removePrice(orgId: string, priceId: string, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const price = await tx.salesPrice.findFirst({ where: { id: priceId, priceList: { orgId } } });
+      if (!price) throw new DomainError('Price not found', 'NOT_FOUND');
+      await tx.salesPrice.delete({ where: { id: priceId } });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'SalesPrice',
+        entityId: priceId,
+        action: 'DELETE',
+      });
     });
   }
 
-  async bulkSetPrices(priceListId: string, prices: BulkPriceInput[]) {
-    const operations = prices.map((price) =>
-      db.salesPrice.upsert({
-        where: {
-          priceListId_productId_minQuantity: {
-            priceListId,
-            productId: price.productId,
-            minQuantity: price.minQuantity,
-          },
-        },
-        create: {
-          priceListId,
-          productId: price.productId,
-          unitPrice: price.unitPrice,
-          minQuantity: price.minQuantity,
-        },
-        update: {
-          unitPrice: price.unitPrice,
-        },
-      })
-    );
-
-    return Promise.all(operations);
+  async bulkSetPrices(orgId: string, priceListId: string, prices: BulkPriceInput[], actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const list = await tx.salesPriceList.findFirst({ where: { id: priceListId, orgId, isActive: true } });
+      if (!list) throw new DomainError('Price list not found', 'NOT_FOUND');
+      await assertProducts(tx, orgId, prices.map((price) => price.productId));
+      const results = [];
+      for (const price of prices) {
+        results.push(
+          await tx.salesPrice.upsert({
+            where: {
+              priceListId_productId_minQuantity: {
+                priceListId,
+                productId: price.productId,
+                minQuantity: price.minQuantity,
+              },
+            },
+            create: { priceListId, ...price },
+            update: { unitPrice: price.unitPrice },
+          })
+        );
+      }
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'SalesPriceList',
+        entityId: priceListId,
+        action: 'BULK_SET_PRICES',
+        newValues: { count: results.length } as Prisma.InputJsonValue,
+      });
+      return results;
+    });
   }
 }

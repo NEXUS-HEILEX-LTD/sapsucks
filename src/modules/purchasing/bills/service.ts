@@ -1,0 +1,415 @@
+import { Prisma } from '@prisma/client';
+import { db } from '@/shared/db/client';
+import { decimal } from '@/modules/inventory/stock/operations';
+import { DomainError, money } from '@/shared/domain';
+import { assertBaseCurrency, writeAudit } from '@/shared/db/erp';
+import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
+
+type BillStatus =
+  | 'DRAFT'
+  | 'RECEIVED'
+  | 'PARTIAL'
+  | 'PAID'
+  | 'OVERDUE'
+  | 'CANCELLED';
+
+interface BillLineInput {
+  orderLineId: string;
+  quantity: number;
+  unitCost: number;
+}
+
+interface CreateBillInput {
+  vendorId: string;
+  orderId: string;
+  billNumber: string;
+  issueDate?: Date;
+  dueDate: Date;
+  currency?: string;
+  taxRate?: number;
+  notes?: string;
+  lines: BillLineInput[];
+}
+
+interface ListBillOptions {
+  page: number;
+  pageSize: number;
+  status?: BillStatus;
+  vendorId?: string;
+}
+
+const transactionOptions = {
+  isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+} as const;
+
+const billInclude = {
+  vendor: true,
+  order: true,
+  lines: { include: { product: true, orderLine: true } },
+  apEntries: true,
+  paymentApplications: { include: { payment: true } },
+} as const;
+
+function calculateTotals(lines: BillLineInput[], taxRate = 0) {
+  const subtotal = lines.reduce(
+    (sum, line) => sum.plus(decimal(line.quantity).times(line.unitCost)),
+    decimal(0)
+  );
+  const taxAmount = subtotal.times(taxRate).dividedBy(100).toDecimalPlaces(4);
+  return { subtotal, taxAmount, total: subtotal.plus(taxAmount) };
+}
+
+function startOfUtcDay(value: Date): Date {
+  return new Date(
+    Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate())
+  );
+}
+
+export class BillService {
+  async create(orgId: string, input: CreateBillInput, actorId: string) {
+    if (!input.billNumber.trim()) throw new DomainError('Bill number is required');
+    if (input.lines.length === 0) throw new DomainError('At least one bill line is required');
+    const orderLineIds = input.lines.map((line) => line.orderLineId);
+    if (new Set(orderLineIds).size !== orderLineIds.length) {
+      throw new DomainError('Each purchase order line may appear only once per bill');
+    }
+    if (
+      input.lines.some(
+        (line) =>
+          !Number.isFinite(line.quantity) ||
+          line.quantity <= 0 ||
+          !Number.isFinite(line.unitCost) ||
+          line.unitCost < 0
+      )
+    ) {
+      throw new DomainError('Line quantity and unit cost are invalid');
+    }
+    if (
+      input.taxRate !== undefined &&
+      (!Number.isFinite(input.taxRate) || input.taxRate < 0 || input.taxRate > 100)
+    ) {
+      throw new DomainError('Tax rate must be between 0 and 100');
+    }
+
+    const issueDate = startOfUtcDay(input.issueDate ?? new Date());
+    const dueDate = startOfUtcDay(input.dueDate);
+    if (dueDate < issueDate) {
+      throw new DomainError('Due date cannot be before issue date');
+    }
+
+    return db.$transaction(async (tx) => {
+      const [vendor, order] = await Promise.all([
+        tx.purVendor.findFirst({
+          where: {
+            id: input.vendorId,
+            orgId,
+            isActive: true,
+            deletedAt: null,
+          },
+          select: { id: true },
+        }),
+        tx.purOrder.findUnique({
+          where: { id: input.orderId, orgId },
+          include: {
+            lines: {
+              select: {
+                id: true,
+                productId: true,
+                quantityReceived: true,
+                quantityBilled: true,
+                unitCost: true,
+              },
+            },
+          },
+        }),
+      ]);
+
+      if (!vendor) throw new DomainError('Vendor not found or inactive', 'NOT_FOUND');
+      if (!order) throw new DomainError('Purchase order not found', 'NOT_FOUND');
+      if (order.vendorId !== input.vendorId) {
+        throw new DomainError('Bill vendor must match the purchase order vendor');
+      }
+      if (!['PARTIAL', 'RECEIVED', 'CANCELLED'].includes(order.status)) {
+        throw new DomainError(
+          `Purchase order in ${order.status} status has no billable receipts`,
+          'CONFLICT'
+        );
+      }
+
+      const currency = await assertBaseCurrency(
+        tx,
+        orgId,
+        input.currency ?? order.currency
+      );
+      if (order.currency.trim().toUpperCase() !== currency) {
+        throw new DomainError(
+          'Purchase order currency does not match the organization base currency',
+          'CONFLICT'
+        );
+      }
+
+      const orderLineById = new Map(order.lines.map((line) => [line.id, line]));
+      const matchedLines = input.lines.map((requested) => {
+        const orderLine = orderLineById.get(requested.orderLineId);
+        if (!orderLine) {
+          throw new DomainError(
+            `Purchase order line ${requested.orderLineId} not found`,
+            'NOT_FOUND'
+          );
+        }
+        const quantity = decimal(requested.quantity);
+        if (!decimal(requested.unitCost).equals(orderLine.unitCost)) {
+          throw new DomainError(
+            `Bill unit cost must match purchase order line ${orderLine.id}`,
+            'CONFLICT'
+          );
+        }
+        const unbilledReceived = orderLine.quantityReceived.minus(
+          orderLine.quantityBilled
+        );
+        if (quantity.greaterThan(unbilledReceived)) {
+          throw new DomainError(
+            `Bill exceeds received-unbilled quantity for line ${orderLine.id}`,
+            'CONFLICT'
+          );
+        }
+        return { requested, orderLine, quantity };
+      });
+      const normalizedLines: BillLineInput[] = matchedLines.map(
+        ({ orderLine, quantity }) => ({
+          orderLineId: orderLine.id,
+          quantity: quantity.toNumber(),
+          unitCost: orderLine.unitCost.toNumber(),
+        })
+      );
+      const { subtotal, taxAmount, total } = calculateTotals(
+        normalizedLines,
+        input.taxRate
+      );
+
+      const bill = await tx.purBill.create({
+        data: {
+          orgId,
+          vendorId: input.vendorId,
+          orderId: order.id,
+          billNumber: input.billNumber.trim(),
+          status: 'RECEIVED',
+          subtotal,
+          taxAmount,
+          taxRate: input.taxRate ?? 0,
+          total,
+          currency,
+          issueDate,
+          dueDate,
+          notes: input.notes,
+          lines: {
+            create: matchedLines.map(({ orderLine, quantity }) => ({
+              orderLineId: orderLine.id,
+              productId: orderLine.productId,
+              quantity,
+              unitCost: orderLine.unitCost,
+              total: quantity.times(orderLine.unitCost),
+            })),
+          },
+        },
+      });
+
+      for (const { orderLine, quantity } of matchedLines) {
+        await tx.purOrderLine.update({
+          where: { id: orderLine.id, orderId: order.id },
+          data: { quantityBilled: orderLine.quantityBilled.plus(quantity) },
+        });
+      }
+
+      await tx.finApEntry.create({
+        data: {
+          orgId,
+          vendorId: input.vendorId,
+          billId: bill.id,
+          amount: total,
+          balance: total,
+          dueDate,
+        },
+      });
+
+      const journalSubtotal = money(subtotal.toNumber());
+      const journalTax = money(taxAmount.toNumber());
+      const journalTotal = money(journalSubtotal + journalTax);
+      if (journalTotal > 0) {
+        const accounts = await getAccountsByCode(tx, orgId, ['2200', '1300', '2000']);
+        await postJournal(tx, {
+          orgId,
+          createdBy: actorId,
+          date: issueDate,
+          description: `Record vendor bill ${bill.billNumber}`,
+          referenceType: 'PURCHASE_BILL',
+          referenceId: bill.id,
+          lines: [
+            {
+              accountId: accounts.get('2200')!.id,
+              debit: journalSubtotal,
+              description: 'Clear goods received not invoiced',
+            },
+            {
+              accountId: accounts.get('1300')!.id,
+              debit: journalTax,
+              description: 'Recoverable purchase tax',
+            },
+            {
+              accountId: accounts.get('2000')!.id,
+              credit: journalTotal,
+              description: 'Accounts payable',
+            },
+          ],
+        });
+      }
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'PurBill',
+        entityId: bill.id,
+        action: 'CREATE',
+        newValues: { billNumber: bill.billNumber, total: total.toNumber() },
+      });
+
+      return tx.purBill.findUniqueOrThrow({
+        where: { id: bill.id, orgId },
+        include: billInclude,
+      });
+    }, transactionOptions);
+  }
+
+  async getById(orgId: string, id: string) {
+    const bill = await db.purBill.findUnique({
+      where: { id, orgId },
+      include: billInclude,
+    });
+    if (!bill) throw new DomainError('Bill not found', 'NOT_FOUND');
+    return bill;
+  }
+
+  async getByNumber(orgId: string, billNumber: string) {
+    const bill = await db.purBill.findUnique({
+      where: { orgId_billNumber: { orgId, billNumber } },
+      include: billInclude,
+    });
+    if (!bill) throw new DomainError('Bill not found', 'NOT_FOUND');
+    return bill;
+  }
+
+  async list(orgId: string, options: ListBillOptions) {
+    const { page, pageSize, status, vendorId } = options;
+    const where = {
+      orgId,
+      ...(status ? { status } : {}),
+      ...(vendorId ? { vendorId } : {}),
+    };
+    const [data, total] = await Promise.all([
+      db.purBill.findMany({
+        where,
+        include: {
+          vendor: true,
+          order: true,
+          _count: { select: { lines: true, paymentApplications: true } },
+        },
+        orderBy: { issueDate: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      db.purBill.count({ where }),
+    ]);
+
+    return {
+      data,
+      total,
+      page,
+      pageSize,
+      totalPages: Math.ceil(total / pageSize),
+    };
+  }
+
+  async updateStatus(orgId: string, id: string, status: BillStatus, actorId: string) {
+    return db.$transaction(async (tx) => {
+      const bill = await tx.purBill.findUnique({
+        where: { id, orgId },
+        include: {
+          apEntries: true,
+          lines: { select: { orderLineId: true, quantity: true } },
+        },
+      });
+      if (!bill) throw new DomainError('Bill not found', 'NOT_FOUND');
+      if (bill.status === status) {
+        return tx.purBill.findUniqueOrThrow({
+          where: { id: bill.id, orgId },
+          include: billInclude,
+        });
+      }
+      if (['PAID', 'CANCELLED'].includes(bill.status)) {
+        throw new DomainError(`Bill in ${bill.status} status cannot be changed`, 'CONFLICT');
+      }
+      if (status === 'PARTIAL' || status === 'PAID') {
+        throw new DomainError(
+          'Payment statuses are managed by payment applications',
+          'CONFLICT'
+        );
+      }
+      if (status === 'DRAFT') {
+        throw new DomainError('A received bill cannot be returned to draft', 'CONFLICT');
+      }
+      if (status === 'CANCELLED' && !decimal(bill.paidAmount).isZero()) {
+        throw new DomainError('A bill with payments cannot be cancelled; reverse the payments first', 'CONFLICT');
+      }
+
+      await tx.purBill.update({
+        where: { id: bill.id, orgId },
+        data: { status },
+      });
+      if (status === 'CANCELLED') {
+        const journal = await tx.finJournal.findFirst({
+          where: { orgId, referenceType: 'PURCHASE_BILL', referenceId: bill.id, status: 'POSTED' },
+        });
+        if (!journal && !decimal(bill.total).isZero()) {
+          throw new DomainError('Posted vendor bill journal not found', 'CONFLICT');
+        }
+        if (journal) {
+          await reverseJournal(tx, orgId, journal.id, actorId, 'Vendor bill cancelled');
+        }
+        for (const line of bill.lines) {
+          const restored = await tx.purOrderLine.updateMany({
+            where: {
+              id: line.orderLineId,
+              orderId: bill.orderId,
+              quantityBilled: { gte: line.quantity },
+            },
+            data: { quantityBilled: { decrement: line.quantity } },
+          });
+          if (restored.count !== 1) {
+            throw new DomainError(
+              'Billed quantity is inconsistent with the purchase order',
+              'CONFLICT'
+            );
+          }
+        }
+        await tx.finApEntry.updateMany({
+          where: { orgId, billId: bill.id },
+          data: { balance: decimal(0) },
+        });
+      }
+
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'PurBill',
+        entityId: bill.id,
+        action: 'STATUS_CHANGE',
+        oldValues: { status: bill.status },
+        newValues: { status },
+      });
+
+      return tx.purBill.findUniqueOrThrow({
+        where: { id: bill.id, orgId },
+        include: billInclude,
+      });
+    }, transactionOptions);
+  }
+}

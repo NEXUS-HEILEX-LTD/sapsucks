@@ -1,11 +1,23 @@
+import { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
+import { assertInventoryOwnership, decimal } from '@/modules/inventory/stock/operations';
+import { ReceiptService } from '../receipts/service';
+import { DomainError } from '@/shared/domain';
+import { assertBaseCurrency, nextDocumentNumber } from '@/shared/db/erp';
 
-type POStatus = 'DRAFT' | 'PENDING' | 'SENT' | 'PARTIAL' | 'RECEIVED' | 'CANCELLED';
+type POStatus =
+  | 'DRAFT'
+  | 'PENDING'
+  | 'APPROVED'
+  | 'SENT'
+  | 'PARTIAL'
+  | 'RECEIVED'
+  | 'CANCELLED';
 
 interface POLineInput {
   productId: string;
   quantity: number;
-  unitPrice: number;
+  unitCost: number;
 }
 
 interface CreatePOInput {
@@ -19,6 +31,8 @@ interface CreatePOInput {
 }
 
 interface ReceiveInput {
+  warehouseId?: string;
+  receivedAt?: Date;
   lines: Array<{ lineId: string; quantity: number }>;
   notes?: string;
 }
@@ -28,102 +42,165 @@ interface ListOptions {
   pageSize: number;
   status?: POStatus;
   vendorId?: string;
+  warehouseId?: string;
 }
 
-function generatePONumber(): string {
-  const timestamp = Date.now().toString(36).toUpperCase();
-  return `PO-${timestamp}`;
-}
+const transactionOptions = {
+  isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+} as const;
 
-function calculateTotals(lines: POLineInput[], taxRate: number = 0) {
-  const subtotal = lines.reduce((sum, line) => {
-    return sum + line.quantity * line.unitPrice;
-  }, 0);
+const orderInclude = {
+  vendor: true,
+  warehouse: true,
+  lines: { include: { product: true } },
+} as const;
 
-  const taxAmount = Math.round(subtotal * (taxRate / 100) * 100) / 100;
-  const total = subtotal + taxAmount;
+const allowedTransitions: Record<POStatus, POStatus[]> = {
+  DRAFT: ['PENDING', 'CANCELLED'],
+  PENDING: ['APPROVED', 'CANCELLED'],
+  APPROVED: ['SENT', 'CANCELLED'],
+  SENT: ['CANCELLED'],
+  PARTIAL: ['CANCELLED'],
+  RECEIVED: [],
+  CANCELLED: [],
+};
 
-  return { subtotal, taxAmount, total };
+function calculateTotals(lines: POLineInput[], taxRate = 0) {
+  const subtotal = lines.reduce(
+    (sum, line) => sum.plus(decimal(line.quantity).times(line.unitCost)),
+    decimal(0)
+  );
+  const taxAmount = subtotal.times(taxRate).dividedBy(100).toDecimalPlaces(4);
+  return { subtotal, taxAmount, total: subtotal.plus(taxAmount) };
 }
 
 export class PurchaseOrderService {
   async create(orgId: string, input: CreatePOInput) {
-    const { vendorId, warehouseId, expectedDate, currency, taxRate, notes, lines } = input;
-    const { subtotal, taxAmount, total } = calculateTotals(lines, taxRate);
+    if (input.lines.length === 0) {
+      throw new DomainError('At least one purchase order line is required');
+    }
+    if (
+      input.lines.some(
+        (line) =>
+          !Number.isFinite(line.quantity) ||
+          line.quantity <= 0 ||
+          !Number.isFinite(line.unitCost) ||
+          line.unitCost < 0
+      )
+    ) {
+      throw new DomainError('Line quantity and unit cost are invalid');
+    }
+    if (
+      input.taxRate !== undefined &&
+      (!Number.isFinite(input.taxRate) || input.taxRate < 0 || input.taxRate > 100)
+    ) {
+      throw new DomainError('Tax rate must be between 0 and 100');
+    }
+
+    const { subtotal, taxAmount, total } = calculateTotals(
+      input.lines,
+      input.taxRate
+    );
 
     return db.$transaction(async (tx) => {
-      const po = await tx.purchOrder.create({
+      const currency = await assertBaseCurrency(tx, orgId, input.currency);
+      const vendor = await tx.purVendor.findFirst({
+        where: {
+          id: input.vendorId,
+          orgId,
+          isActive: true,
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      if (!vendor) {
+        throw new DomainError('Vendor not found or inactive', 'NOT_FOUND');
+      }
+
+      await assertInventoryOwnership(
+        tx,
+        orgId,
+        [input.warehouseId],
+        input.lines.map((line) => line.productId)
+      );
+      const orderNumber = await nextDocumentNumber(
+        tx,
+        orgId,
+        'PURCHASE_ORDER',
+        'PO'
+      );
+
+      return tx.purOrder.create({
         data: {
           orgId,
-          poNumber: generatePONumber(),
-          vendorId,
-          warehouseId,
-          status: 'DRAFT',
-          expectedDate,
-          currency: currency ?? 'USD',
+          vendorId: input.vendorId,
+          warehouseId: input.warehouseId,
+          orderNumber,
+          expectedDate: input.expectedDate,
+          currency,
           subtotal,
-          taxRate: taxRate ?? 0,
+          taxRate: input.taxRate ?? 0,
           taxAmount,
           total,
-          notes,
+          notes: input.notes,
+          lines: {
+            create: input.lines.map((line, index) => ({
+              lineNumber: index + 1,
+              productId: line.productId,
+              quantity: line.quantity,
+              unitCost: line.unitCost,
+              total: decimal(line.quantity).times(line.unitCost),
+            })),
+          },
         },
+        include: orderInclude,
       });
-
-      await tx.purchOrderLine.createMany({
-        data: lines.map((line, index) => ({
-          orderId: po.id,
-          lineNumber: index + 1,
-          productId: line.productId,
-          quantity: line.quantity,
-          unitPrice: line.unitPrice,
-          lineTotal: line.quantity * line.unitPrice,
-          quantityReceived: 0,
-        })),
-      });
-
-      return { ...po, lines };
-    });
+    }, transactionOptions);
   }
 
   async getById(orgId: string, id: string) {
-    return db.purchOrder.findUnique({
+    return db.purOrder.findUnique({
       where: { id, orgId },
       include: {
-        vendor: true,
-        warehouse: true,
-        lines: { include: { product: true } },
+        ...orderInclude,
+        receipts: {
+          orderBy: { receivedAt: 'desc' },
+          include: { lines: true },
+        },
+        bills: { orderBy: { issueDate: 'desc' } },
       },
     });
   }
 
-  async getByNumber(orgId: string, poNumber: string) {
-    return db.purchOrder.findUnique({
-      where: { orgId_poNumber: { orgId, poNumber } },
-      include: {
-        vendor: true,
-        warehouse: true,
-        lines: { include: { product: true } },
-      },
+  async getByNumber(orgId: string, orderNumber: string) {
+    return db.purOrder.findUnique({
+      where: { orgId_orderNumber: { orgId, orderNumber } },
+      include: orderInclude,
     });
   }
 
   async list(orgId: string, options: ListOptions) {
-    const { page, pageSize, status, vendorId } = options;
-    const skip = (page - 1) * pageSize;
-
-    const where: any = { orgId };
-    if (status) where.status = status;
-    if (vendorId) where.vendorId = vendorId;
+    const { page, pageSize, status, vendorId, warehouseId } = options;
+    const where = {
+      orgId,
+      ...(status ? { status } : {}),
+      ...(vendorId ? { vendorId } : {}),
+      ...(warehouseId ? { warehouseId } : {}),
+    };
 
     const [data, total] = await Promise.all([
-      db.purchOrder.findMany({
+      db.purOrder.findMany({
         where,
-        include: { vendor: true, warehouse: true },
+        include: {
+          vendor: true,
+          warehouse: true,
+          _count: { select: { lines: true, receipts: true, bills: true } },
+        },
         orderBy: { createdAt: 'desc' },
-        skip,
+        skip: (page - 1) * pageSize,
         take: pageSize,
       }),
-      db.purchOrder.count({ where }),
+      db.purOrder.count({ where }),
     ]);
 
     return {
@@ -136,65 +213,50 @@ export class PurchaseOrderService {
   }
 
   async updateStatus(orgId: string, id: string, status: POStatus) {
-    return db.purchOrder.update({
-      where: { id, orgId },
-      data: { status },
-    });
+    return db.$transaction(async (tx) => {
+      const order = await tx.purOrder.findUnique({ where: { id, orgId } });
+      if (!order) throw new DomainError('Purchase order not found', 'NOT_FOUND');
+      if (status === 'PARTIAL' || status === 'RECEIVED') {
+        throw new DomainError(
+          'PARTIAL and RECEIVED statuses are managed by purchase receipts',
+          'CONFLICT'
+        );
+      }
+      if (order.status === status) return order;
+      if (!allowedTransitions[order.status].includes(status)) {
+        throw new DomainError(
+          `Cannot change purchase order from ${order.status} to ${status}`,
+          'CONFLICT'
+        );
+      }
+
+      return tx.purOrder.update({
+        where: { id, orgId },
+        data: { status },
+        include: orderInclude,
+      });
+    }, transactionOptions);
   }
 
-  async receive(orgId: string, id: string, input: ReceiveInput) {
-    return db.$transaction(async (tx) => {
-      const po = await tx.purchOrder.findUnique({
-        where: { id, orgId },
-        include: { lines: true },
-      });
-
-      if (!po) throw new Error('Purchase order not found');
-
-      // Update received quantities for each line
-      for (const { lineId, quantity } of input.lines) {
-        const line = po.lines.find((l) => l.id === lineId);
-        if (!line) continue;
-
-        await tx.purchOrderLine.update({
-          where: { id: lineId },
-          data: { quantityReceived: line.quantityReceived + quantity },
-        });
-      }
-
-      // Check if fully received
-      const updatedPO = await tx.purchOrder.findUnique({
-        where: { id },
-        include: { lines: true },
-      });
-
-      const fullyReceived = updatedPO?.lines.every(
-        (line) => line.quantityReceived >= line.quantity
-      );
-
-      const partiallyReceived = updatedPO?.lines.some(
-        (line) => line.quantityReceived > 0
-      );
-
-      let newStatus: POStatus = po.status as POStatus;
-      if (fullyReceived) {
-        newStatus = 'RECEIVED';
-      } else if (partiallyReceived) {
-        newStatus = 'PARTIAL';
-      }
-
-      return tx.purchOrder.update({
-        where: { id },
-        data: { status: newStatus },
-        include: { lines: true },
-      });
+  async receive(
+    orgId: string,
+    userId: string,
+    id: string,
+    input: ReceiveInput
+  ) {
+    return new ReceiptService().create(orgId, userId, {
+      orderId: id,
+      warehouseId: input.warehouseId,
+      receivedAt: input.receivedAt,
+      notes: input.notes,
+      lines: input.lines.map((line) => ({
+        orderLineId: line.lineId,
+        quantity: line.quantity,
+      })),
     });
   }
 
   async cancel(orgId: string, id: string) {
-    return db.purchOrder.update({
-      where: { id, orgId },
-      data: { status: 'CANCELLED' },
-    });
+    return this.updateStatus(orgId, id, 'CANCELLED');
   }
 }

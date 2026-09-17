@@ -1,13 +1,25 @@
+import { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
+import { DomainError } from '@/shared/domain';
+import {
+  applyOnHandDelta,
+  assertInventoryOwnership,
+  assertPositiveQuantity,
+  decimal,
+  type StockMovementKind,
+} from './operations';
+import { postInventoryAdjustmentJournal } from '../accounting';
+import { writeAudit } from '@/shared/db/erp';
 
-type MovementType = 'IN' | 'OUT' | 'TRANSFER' | 'ADJUSTMENT';
+type AdjustmentMovementType = 'IN' | 'OUT' | 'ADJUSTMENT';
 
 interface AdjustStockInput {
   warehouseId: string;
   productId: string;
   quantity: number;
-  type: MovementType;
+  type: AdjustmentMovementType;
   reason?: string;
+  notes?: string;
   referenceId?: string;
   referenceType?: string;
 }
@@ -18,20 +30,34 @@ interface TransferInput {
   productId: string;
   quantity: number;
   reason?: string;
+  notes?: string;
+  referenceId?: string;
+  referenceType?: string;
+}
+
+interface ReservationReference {
+  reason?: string;
+  notes?: string;
+  referenceId?: string;
+  referenceType?: string;
 }
 
 interface GetMovementsOptions {
   productId?: string;
   warehouseId?: string;
-  type?: MovementType;
+  type?: StockMovementKind;
   limit?: number;
 }
+
+const transactionOptions = {
+  isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+} as const;
 
 export class StockService {
   async getStock(orgId: string, warehouseId: string, productId: string) {
     return db.invStock.findUnique({
       where: {
-        orgId_warehouseId_productId: { orgId, warehouseId, productId },
+        orgId_productId_warehouseId: { orgId, productId, warehouseId },
       },
     });
   }
@@ -40,6 +66,7 @@ export class StockService {
     return db.invStock.findMany({
       where: { orgId, productId },
       include: { warehouse: true },
+      orderBy: { warehouse: { name: 'asc' } },
     });
   }
 
@@ -47,207 +74,241 @@ export class StockService {
     return db.invStock.findMany({
       where: { orgId, warehouseId },
       include: { product: true },
+      orderBy: { product: { name: 'asc' } },
     });
   }
 
-  async adjustStock(orgId: string, input: AdjustStockInput) {
-    const { warehouseId, productId, quantity, type, reason, referenceId, referenceType } = input;
+  async adjustStock(orgId: string, actorId: string, input: AdjustStockInput) {
+    if (!Number.isFinite(input.quantity) || input.quantity === 0) {
+      throw new DomainError('Quantity must be non-zero');
+    }
+    if (input.type !== 'ADJUSTMENT' && input.quantity < 0) {
+      throw new DomainError(`${input.type} quantity must be greater than zero`);
+    }
+
+    const requested = decimal(input.quantity);
+    const delta = input.type === 'OUT' ? requested.negated() : requested;
+    const referenceId = input.referenceId ?? crypto.randomUUID();
+    const referenceType = 'STOCK_ADJUSTMENT';
 
     return db.$transaction(async (tx) => {
-      // Get or create stock record
-      const existingStock = await tx.invStock.findUnique({
-        where: {
-          orgId_warehouseId_productId: { orgId, warehouseId, productId },
-        },
+      const actor = await tx.user.findFirst({
+        where: { id: actorId, orgId, isActive: true, deletedAt: null },
+        select: { id: true },
       });
+      if (!actor) throw new DomainError('User not found or inactive', 'NOT_FOUND');
 
-      const currentQuantity = existingStock?.quantity ?? 0;
-      const currentReserved = existingStock?.reserved ?? 0;
-
-      let newQuantity: number;
-      if (type === 'IN') {
-        newQuantity = currentQuantity + quantity;
-      } else if (type === 'OUT') {
-        newQuantity = currentQuantity - quantity;
-        if (newQuantity < 0) {
-          throw new Error('Insufficient stock');
-        }
-      } else {
-        newQuantity = currentQuantity + quantity; // ADJUSTMENT can be positive or negative
-      }
-
-      const newAvailable = newQuantity - currentReserved;
-
-      // Upsert stock record
-      const stock = await tx.invStock.upsert({
+      await assertInventoryOwnership(
+        tx,
+        orgId,
+        [input.warehouseId],
+        [input.productId]
+      );
+      const product = await tx.invProduct.findFirst({
         where: {
-          orgId_warehouseId_productId: { orgId, warehouseId, productId },
-        },
-        create: {
+          id: input.productId,
           orgId,
-          warehouseId,
-          productId,
-          quantity: newQuantity,
-          reserved: 0,
-          available: newQuantity,
+          isActive: true,
+          deletedAt: null,
         },
-        update: {
-          quantity: newQuantity,
-          available: newAvailable,
-        },
+        select: { cost: true },
       });
+      if (!product) throw new DomainError('Product not found or inactive', 'NOT_FOUND');
 
-      // Record movement
-      await tx.invStockMovement.create({
-        data: {
-          orgId,
-          warehouseId,
-          productId,
-          type,
-          quantity,
-          reason,
+      const stock = await applyOnHandDelta(tx, {
+        orgId,
+        warehouseId: input.warehouseId,
+        productId: input.productId,
+        delta,
+        type: input.type,
+        reference: {
+          reason: input.reason,
+          notes: input.notes,
           referenceId,
           referenceType,
-          quantityBefore: currentQuantity,
-          quantityAfter: newQuantity,
+        },
+      });
+
+      await postInventoryAdjustmentJournal(tx, {
+        orgId,
+        actorId,
+        referenceId,
+        referenceType,
+        description: input.reason ?? `${input.type} inventory adjustment`,
+        values: [{ delta, unitCost: product.cost }],
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'InvStock',
+        entityId: stock.id,
+        action: 'ADJUST',
+        newValues: {
+          warehouseId: input.warehouseId,
+          productId: input.productId,
+          type: input.type,
+          delta: delta.toNumber(),
+          unitCost: product.cost.toNumber(),
+          referenceType,
+          referenceId,
         },
       });
 
       return stock;
-    });
+    }, transactionOptions);
   }
 
-  async reserve(orgId: string, warehouseId: string, productId: string, quantity: number) {
-    const stock = await db.invStock.findUnique({
-      where: {
-        orgId_warehouseId_productId: { orgId, warehouseId, productId },
-      },
-    });
+  async reserve(
+    orgId: string,
+    warehouseId: string,
+    productId: string,
+    quantity: number,
+    reference: ReservationReference = {}
+  ) {
+    const amount = assertPositiveQuantity(quantity);
 
-    if (!stock) {
-      throw new Error('Stock record not found');
-    }
+    return db.$transaction(async (tx) => {
+      const key = { orgId, productId, warehouseId };
+      const stock = await tx.invStock.findUnique({
+        where: { orgId_productId_warehouseId: key },
+      });
 
-    if (stock.available < quantity) {
-      throw new Error('Insufficient available stock');
-    }
+      if (!stock) throw new DomainError('Stock record not found', 'NOT_FOUND');
+      if (stock.available.lessThan(amount)) {
+        throw new DomainError('Insufficient available stock', 'CONFLICT');
+      }
 
-    return db.invStock.update({
-      where: { id: stock.id },
-      data: {
-        reserved: stock.reserved + quantity,
-        available: stock.available - quantity,
-      },
-    });
+      const reserved = stock.reserved.plus(amount);
+      const available = stock.quantity.minus(reserved);
+      const updated = await tx.invStock.update({
+        where: { orgId_productId_warehouseId: key },
+        data: { reserved, available },
+      });
+
+      await tx.invMovement.create({
+        data: {
+          orgId,
+          warehouseId,
+          productId,
+          type: 'RESERVE',
+          quantity: amount,
+          referenceType: reference.referenceType,
+          referenceId: reference.referenceId,
+          reason: reference.reason,
+          notes: reference.notes,
+          quantityBefore: stock.reserved,
+          quantityAfter: reserved,
+        },
+      });
+
+      return updated;
+    }, transactionOptions);
   }
 
-  async release(orgId: string, warehouseId: string, productId: string, quantity: number) {
-    const stock = await db.invStock.findUnique({
-      where: {
-        orgId_warehouseId_productId: { orgId, warehouseId, productId },
-      },
-    });
+  async release(
+    orgId: string,
+    warehouseId: string,
+    productId: string,
+    quantity: number,
+    reference: ReservationReference = {}
+  ) {
+    const amount = assertPositiveQuantity(quantity);
 
-    if (!stock) {
-      throw new Error('Stock record not found');
-    }
+    return db.$transaction(async (tx) => {
+      const key = { orgId, productId, warehouseId };
+      const stock = await tx.invStock.findUnique({
+        where: { orgId_productId_warehouseId: key },
+      });
 
-    if (stock.reserved < quantity) {
-      throw new Error('Cannot release more than reserved');
-    }
+      if (!stock) throw new DomainError('Stock record not found', 'NOT_FOUND');
+      if (stock.reserved.lessThan(amount)) {
+        throw new DomainError('Cannot release more than reserved', 'CONFLICT');
+      }
 
-    return db.invStock.update({
-      where: { id: stock.id },
-      data: {
-        reserved: stock.reserved - quantity,
-        available: stock.available + quantity,
-      },
-    });
+      const reserved = stock.reserved.minus(amount);
+      const available = stock.quantity.minus(reserved);
+      const updated = await tx.invStock.update({
+        where: { orgId_productId_warehouseId: key },
+        data: { reserved, available },
+      });
+
+      await tx.invMovement.create({
+        data: {
+          orgId,
+          warehouseId,
+          productId,
+          type: 'UNRESERVE',
+          quantity: amount,
+          referenceType: reference.referenceType,
+          referenceId: reference.referenceId,
+          reason: reference.reason,
+          notes: reference.notes,
+          quantityBefore: stock.reserved,
+          quantityAfter: reserved,
+        },
+      });
+
+      return updated;
+    }, transactionOptions);
   }
 
   async transfer(orgId: string, input: TransferInput) {
-    const { fromWarehouseId, toWarehouseId, productId, quantity, reason } = input;
+    const amount = assertPositiveQuantity(input.quantity);
+    if (input.fromWarehouseId === input.toWarehouseId) {
+      throw new DomainError('Cannot transfer to the same warehouse');
+    }
 
     return db.$transaction(async (tx) => {
-      // Decrease from source
-      const fromStock = await tx.invStock.findUnique({
-        where: {
-          orgId_warehouseId_productId: { orgId, warehouseId: fromWarehouseId, productId },
+      await assertInventoryOwnership(
+        tx,
+        orgId,
+        [input.fromWarehouseId, input.toWarehouseId],
+        [input.productId]
+      );
+
+      const referenceId = input.referenceId ?? crypto.randomUUID();
+      const referenceType = input.referenceType ?? 'STOCK_TRANSFER';
+      const fromStock = await applyOnHandDelta(tx, {
+        orgId,
+        warehouseId: input.fromWarehouseId,
+        productId: input.productId,
+        delta: amount.negated(),
+        type: 'TRANSFER',
+        reference: {
+          referenceId,
+          referenceType,
+          reason: input.reason ?? `Transfer to ${input.toWarehouseId}`,
+          notes: input.notes,
         },
       });
 
-      if (!fromStock || fromStock.available < quantity) {
-        throw new Error('Insufficient available stock in source warehouse');
-      }
-
-      const updatedFromStock = await tx.invStock.update({
-        where: { id: fromStock.id },
-        data: {
-          quantity: fromStock.quantity - quantity,
-          available: fromStock.available - quantity,
+      const toStock = await applyOnHandDelta(tx, {
+        orgId,
+        warehouseId: input.toWarehouseId,
+        productId: input.productId,
+        delta: amount,
+        type: 'TRANSFER',
+        reference: {
+          referenceId,
+          referenceType,
+          reason: input.reason ?? `Transfer from ${input.fromWarehouseId}`,
+          notes: input.notes,
         },
       });
 
-      // Increase in destination
-      const toStock = await tx.invStock.upsert({
-        where: {
-          orgId_warehouseId_productId: { orgId, warehouseId: toWarehouseId, productId },
-        },
-        create: {
-          orgId,
-          warehouseId: toWarehouseId,
-          productId,
-          quantity,
-          reserved: 0,
-          available: quantity,
-        },
-        update: {
-          quantity: { increment: quantity },
-          available: { increment: quantity },
-        },
-      });
-
-      // Record movements
-      await tx.invStockMovement.create({
-        data: {
-          orgId,
-          warehouseId: fromWarehouseId,
-          productId,
-          type: 'TRANSFER',
-          quantity: -quantity,
-          reason: reason ?? `Transfer to ${toWarehouseId}`,
-          quantityBefore: fromStock.quantity,
-          quantityAfter: updatedFromStock.quantity,
-        },
-      });
-
-      await tx.invStockMovement.create({
-        data: {
-          orgId,
-          warehouseId: toWarehouseId,
-          productId,
-          type: 'TRANSFER',
-          quantity,
-          reason: reason ?? `Transfer from ${fromWarehouseId}`,
-          quantityBefore: toStock.quantity - quantity,
-          quantityAfter: toStock.quantity,
-        },
-      });
-
-      return { fromStock: updatedFromStock, toStock };
-    });
+      return { fromStock, toStock, transferId: referenceId };
+    }, transactionOptions);
   }
 
   async getMovements(orgId: string, options: GetMovementsOptions = {}) {
     const { productId, warehouseId, type, limit = 50 } = options;
-
-    const where: any = { orgId };
-    if (productId) where.productId = productId;
-    if (warehouseId) where.warehouseId = warehouseId;
-    if (type) where.type = type;
-
-    return db.invStockMovement.findMany({
-      where,
+    return db.invMovement.findMany({
+      where: {
+        orgId,
+        ...(productId ? { productId } : {}),
+        ...(warehouseId ? { warehouseId } : {}),
+        ...(type ? { type } : {}),
+      },
       orderBy: { createdAt: 'desc' },
       take: limit,
       include: { warehouse: true, product: true },

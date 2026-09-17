@@ -1,4 +1,6 @@
+import { Prisma, type InvProduct } from '@prisma/client';
 import { db } from '@/shared/db/client';
+import { DomainError } from '@/shared/domain';
 
 interface CreateProductInput {
   sku: string;
@@ -34,6 +36,10 @@ interface PaginatedResult<T> {
   totalPages: number;
 }
 
+const transactionOptions = {
+  isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+} as const;
+
 export class ProductService {
   async create(orgId: string, input: CreateProductInput) {
     return db.invProduct.create({
@@ -64,11 +70,11 @@ export class ProductService {
   async list(
     orgId: string,
     options: ListOptions
-  ): Promise<PaginatedResult<any>> {
+  ): Promise<PaginatedResult<InvProduct>> {
     const { page, pageSize, search, category, isActive } = options;
     const skip = (page - 1) * pageSize;
 
-    const where: any = {
+    const where: Prisma.InvProductWhereInput = {
       orgId,
       deletedAt: null,
     };
@@ -109,10 +115,33 @@ export class ProductService {
   }
 
   async update(orgId: string, id: string, input: UpdateProductInput) {
-    return db.invProduct.update({
-      where: { id, orgId },
-      data: input,
-    });
+    return db.$transaction(async (tx) => {
+      const product = await tx.invProduct.findUnique({
+        where: { id, orgId, deletedAt: null },
+      });
+      if (!product) throw new DomainError('Product not found', 'NOT_FOUND');
+
+      if (
+        input.cost !== undefined &&
+        !new Prisma.Decimal(input.cost).equals(product.cost)
+      ) {
+        const stock = await tx.invStock.aggregate({
+          where: { orgId, productId: id },
+          _sum: { quantity: true },
+        });
+        if ((stock._sum.quantity ?? new Prisma.Decimal(0)).greaterThan(0)) {
+          throw new DomainError(
+            'Product cost cannot be changed while inventory is on hand; receive inventory to update moving-average cost',
+            'CONFLICT'
+          );
+        }
+      }
+
+      return tx.invProduct.update({
+        where: { id, orgId },
+        data: input,
+      });
+    }, transactionOptions);
   }
 
   async delete(orgId: string, id: string) {

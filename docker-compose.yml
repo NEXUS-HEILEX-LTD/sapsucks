@@ -1,41 +1,56 @@
-version: '3.8'
+x-app-environment: &app-environment
+  DATABASE_URL: postgresql://sapsucks:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/sapsucks
+  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+  JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-15m}
+  REFRESH_TOKEN_EXPIRY_DAYS: ${REFRESH_TOKEN_EXPIRY_DAYS:-7}
+  TRUST_PROXY: ${TRUST_PROXY:-false}
+  NODE_ENV: production
 
 services:
-  app:
-    build: .
-    ports:
-      - "8877:8877"
-    environment:
-      DATABASE_URL: postgresql://sapsucks:sapsucks@db:5432/sapsucks
-      REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:-change-this-in-production-to-a-long-random-string}
-      NEXT_PUBLIC_APP_URL: http://localhost:8877
-      NODE_ENV: production
+  migrate:
+    build:
+      context: .
+      target: migration
+    environment: *app-environment
     depends_on:
       db:
         condition: service_healthy
-      redis:
-        condition: service_started
+    restart: "no"
+
+  app:
+    build:
+      context: .
+      target: runner
+    init: true
+    ports:
+      - "8877:8877"
+    environment: *app-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 30s
 
   db:
-    image: postgres:16-alpine
+    image: postgres:16.10-alpine3.22
     volumes:
       - postgres_data:/var/lib/postgresql/data
     environment:
       POSTGRES_DB: sapsucks
       POSTGRES_USER: sapsucks
-      POSTGRES_PASSWORD: sapsucks
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sapsucks"]
+      test: ["CMD-SHELL", "pg_isready -U sapsucks -d sapsucks"]
       interval: 5s
       timeout: 5s
-      retries: 5
-
-  redis:
-    image: redis:7-alpine
-    volumes:
-      - redis_data:/data
+      retries: 10
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   postgres_data:
-  redis_data:

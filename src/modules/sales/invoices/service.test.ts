@@ -1,276 +1,324 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { InvoiceService } from './service';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/shared/db/client', () => ({
-  db: {
-    salesInvoice: {
-      create: vi.fn(),
-      findUnique: vi.fn(),
-      findMany: vi.fn(),
-      count: vi.fn(),
-      update: vi.fn(),
-    },
-    salesInvoiceLine: {
-      createMany: vi.fn(),
-      deleteMany: vi.fn(),
-    },
+const erp = vi.hoisted(() => ({
+  assertBaseCurrency: vi.fn(),
+  assertCustomer: vi.fn(),
+  assertProducts: vi.fn(),
+  nextDocumentNumber: vi.fn(),
+  writeAudit: vi.fn(),
+}));
+
+const posting = vi.hoisted(() => ({
+  getAccountsByCode: vi.fn(),
+  postJournal: vi.fn(),
+  reverseJournal: vi.fn(),
+}));
+
+const { tx } = vi.hoisted(() => ({
+  tx: {
+    salesInvoice: { create: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
+    salesOrder: { findFirst: vi.fn() },
+    finArEntry: { create: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() },
+    finPayment: { create: vi.fn() },
+    finJournal: { findFirst: vi.fn() },
   },
 }));
 
+vi.mock('@/shared/db/client', () => ({
+  db: {
+    $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
+    salesInvoice: {
+      findFirst: vi.fn(),
+      findUnique: vi.fn(),
+      findMany: vi.fn(),
+      count: vi.fn(),
+    },
+    salesOrder: { findFirst: vi.fn() },
+  },
+}));
+
+vi.mock('@/shared/db/erp', () => erp);
+vi.mock('@/modules/finance/posting', () => posting);
+
 import { db } from '@/shared/db/client';
+import { InvoiceService } from './service';
 
 describe('InvoiceService', () => {
+  const orgId = 'org-a';
+  const actorId = 'user-a';
+  const futureDueDate = new Date('2099-12-31T00:00:00.000Z');
   let service: InvoiceService;
-  const orgId = 'org-123';
 
   beforeEach(() => {
     service = new InvoiceService();
     vi.clearAllMocks();
+    erp.assertBaseCurrency.mockResolvedValue('USD');
+    erp.nextDocumentNumber.mockResolvedValue('INV-000009');
+    tx.salesOrder.findFirst.mockResolvedValue({
+      id: 'order-1',
+      customerId: 'customer-1',
+      status: 'SHIPPED',
+      lines: [{
+        productId: 'product-1',
+        quantity: 2,
+        quantityFulfilled: 2,
+        unitPrice: 100,
+        discount: 5,
+      }],
+      invoices: [],
+    });
+    posting.getAccountsByCode.mockResolvedValue(
+      new Map([
+        ['1000', { id: 'cash' }],
+        ['1100', { id: 'receivables' }],
+        ['2100', { id: 'tax-payable' }],
+        ['4000', { id: 'revenue' }],
+      ])
+    );
   });
 
-  describe('create', () => {
-    it('creates an invoice with required fields', async () => {
-      const dueDate = new Date('2024-12-31');
-      const input = {
-        customerId: 'cust-1',
-        dueDate,
-        lines: [
-          { productId: 'prod-1', quantity: 2, unitPrice: 10 },
-        ],
-      };
-
-      const mockInvoice = {
-        id: 'inv-1',
-        orgId,
-        customerId: 'cust-1',
-        invoiceNumber: 'INV-000001',
-        status: 'DRAFT',
-        subtotal: 20,
-        taxAmount: 0,
-        total: 20,
-        paidAmount: 0,
-        currency: 'USD',
-        dueDate,
-        notes: null,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        lines: [
-          { id: 'line-1', productId: 'prod-1', quantity: 2, unitPrice: 10, discount: 0, total: 20 },
-        ],
-      };
-
-      vi.mocked(db.salesInvoice.create).mockResolvedValue(mockInvoice);
-
-      const result = await service.create(orgId, input);
-
-      expect(result).toEqual(mockInvoice);
-      expect(db.salesInvoice.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          orgId,
-          customerId: 'cust-1',
-          invoiceNumber: expect.stringMatching(/^INV-/),
-          dueDate,
-          subtotal: 20,
-          total: 20,
-        }),
-        include: { lines: { include: { product: true } }, customer: true, order: true },
-      });
-    });
-
-    it('creates invoice from order', async () => {
-      const dueDate = new Date('2024-12-31');
-      const input = {
-        customerId: 'cust-1',
+  it('rejects past-due invoices before opening a transaction', async () => {
+    await expect(
+      service.create(orgId, {
+        customerId: 'customer-1',
         orderId: 'order-1',
-        dueDate,
-        lines: [
-          { productId: 'prod-1', quantity: 2, unitPrice: 10 },
-        ],
-      };
+        dueDate: new Date('2000-01-01T00:00:00.000Z'),
+        lines: [{ productId: 'product-1', quantity: 1, unitPrice: 10 }],
+      })
+    ).rejects.toThrow('Due date cannot be in the past');
+    expect(erp.assertCustomer).not.toHaveBeenCalled();
+  });
 
-      const mockInvoice = {
-        id: 'inv-1',
+  it('creates a tenant-validated draft with canonical totals and audit data', async () => {
+    tx.salesInvoice.create.mockResolvedValue({ id: 'invoice-1', invoiceNumber: 'INV-000009', total: 214.2 });
+
+    await service.create(
+      orgId,
+      {
+        customerId: 'customer-1',
         orderId: 'order-1',
-      };
+        dueDate: futureDueDate,
+        taxRate: 10,
+        lines: [{ productId: 'product-1', quantity: 2, unitPrice: 100, discount: 5 }],
+      },
+      actorId
+    );
 
-      vi.mocked(db.salesInvoice.create).mockResolvedValue(mockInvoice as any);
-
-      await service.create(orgId, input);
-
-      expect(db.salesInvoice.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          orderId: 'order-1',
-        }),
-        include: expect.any(Object),
-      });
-    });
-  });
-
-  describe('getById', () => {
-    it('returns invoice with lines and customer', async () => {
-      const mockInvoice = {
-        id: 'inv-1',
+    expect(erp.assertCustomer).toHaveBeenCalledWith(tx, orgId, 'customer-1');
+    expect(erp.assertProducts).toHaveBeenCalledWith(tx, orgId, ['product-1']);
+    expect(tx.salesInvoice.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
         orgId,
-        invoiceNumber: 'INV-000001',
-        customer: { id: 'cust-1', name: 'Acme Corp' },
+        invoiceNumber: 'INV-000009',
+        subtotal: 190,
+        taxAmount: 19,
+        total: 209,
+      }),
+      include: expect.any(Object),
+    });
+    expect(erp.writeAudit).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ action: 'CREATE_FROM_ORDER', userId: actorId, entityId: 'invoice-1' })
+    );
+  });
+
+  it('requires an order to belong to the tenant and be shipped before invoicing', async () => {
+    tx.salesOrder.findFirst.mockResolvedValue({
+      id: 'order-1',
+      customerId: 'customer-1',
+      status: 'CONFIRMED',
+    });
+
+    await expect(
+      service.create(orgId, {
+        customerId: 'customer-1',
+        orderId: 'order-1',
+        dueDate: futureDueDate,
+        lines: [{ productId: 'product-1', quantity: 1, unitPrice: 10 }],
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(tx.salesOrder.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'order-1', orgId } })
+    );
+    expect(tx.salesInvoice.create).not.toHaveBeenCalled();
+  });
+
+  it('uses tenant-scoped lookups for IDs and invoice numbers', async () => {
+    vi.mocked(db.salesInvoice.findFirst).mockResolvedValue({ id: 'invoice-1' } as never);
+    vi.mocked(db.salesInvoice.findUnique).mockResolvedValue({ id: 'invoice-1' } as never);
+
+    await service.getById(orgId, 'invoice-1');
+    await service.getByNumber(orgId, 'INV-000009');
+
+    expect(db.salesInvoice.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'invoice-1', orgId } })
+    );
+    expect(db.salesInvoice.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { orgId_invoiceNumber: { orgId, invoiceNumber: 'INV-000009' } } })
+    );
+  });
+
+  it('issues a draft by posting balanced accounting intent and creating receivables', async () => {
+    const invoice = {
+      id: 'invoice-1',
+      orgId,
+      customerId: 'customer-1',
+      invoiceNumber: 'INV-000009',
+      issueDate: new Date('2026-08-27T00:00:00.000Z'),
+      dueDate: futureDueDate,
+      status: 'DRAFT',
+      subtotal: 190,
+      taxAmount: 19,
+      total: 209,
+    };
+    tx.salesInvoice.findFirst.mockResolvedValue(invoice);
+    tx.salesInvoice.update.mockResolvedValue({ ...invoice, status: 'SENT' });
+
+    await service.issue(orgId, 'invoice-1', actorId);
+
+    expect(posting.getAccountsByCode).toHaveBeenCalledWith(tx, orgId, ['1100', '4000', '2100']);
+    expect(posting.postJournal).toHaveBeenCalledWith(tx, {
+      orgId,
+      createdBy: actorId,
+      date: invoice.issueDate,
+      description: 'Issue invoice INV-000009',
+      referenceType: 'SALES_INVOICE',
+      referenceId: 'invoice-1',
+      lines: [
+        { accountId: 'receivables', debit: 209, description: 'Accounts receivable' },
+        { accountId: 'revenue', credit: 190, description: 'Sales revenue' },
+        { accountId: 'tax-payable', credit: 19, description: 'Sales tax payable' },
+      ],
+    });
+    expect(tx.finArEntry.create).toHaveBeenCalledWith({
+      data: {
+        orgId,
+        customerId: 'customer-1',
+        invoiceId: 'invoice-1',
+        amount: 209,
+        balance: 209,
+        dueDate: futureDueDate,
+      },
+    });
+    expect(tx.salesInvoice.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: 'SENT', sentAt: expect.any(Date) } })
+    );
+  });
+
+  it('rejects issuing anything other than a tenant draft', async () => {
+    tx.salesInvoice.findFirst.mockResolvedValue({ id: 'invoice-1', status: 'SENT' });
+
+    await expect(service.issue(orgId, 'invoice-1', actorId)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(posting.postJournal).not.toHaveBeenCalled();
+  });
+
+  it('records a partial payment, applies AR, and posts cash against receivables', async () => {
+    tx.salesInvoice.findFirst.mockResolvedValue({
+      id: 'invoice-1',
+      customerId: 'customer-1',
+      invoiceNumber: 'INV-000009',
+      status: 'SENT',
+      total: 209,
+      paidAmount: 0,
+      arEntries: [{ id: 'ar-1' }],
+    });
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
+    tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
+    tx.salesInvoice.update.mockResolvedValue({ id: 'invoice-1', status: 'PARTIAL', paidAmount: 50 });
+
+    await service.recordPayment(orgId, 'invoice-1', 50, actorId);
+
+    expect(tx.finPayment.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orgId,
+        type: 'CUSTOMER_PAYMENT',
+        entityId: 'customer-1',
+        accountId: 'cash',
+        amount: 50,
+        createdBy: actorId,
+        applications: { create: { invoiceId: 'invoice-1', amount: 50 } },
+      }),
+    });
+    expect(tx.finArEntry.updateMany).toHaveBeenCalledWith({
+      where: { orgId, invoiceId: 'invoice-1' },
+      data: { balance: { decrement: 50 } },
+    });
+    expect(posting.postJournal).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        referenceId: 'payment-1',
         lines: [
-          { id: 'line-1', product: { id: 'prod-1', name: 'Widget' } },
+          { accountId: 'cash', debit: 50, description: 'Cash received' },
+          { accountId: 'receivables', credit: 50, description: 'Accounts receivable' },
         ],
-      };
+      })
+    );
+    expect(tx.salesInvoice.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { paidAmount: 50, status: 'PARTIAL', paidAt: null } })
+    );
+  });
 
-      vi.mocked(db.salesInvoice.findUnique).mockResolvedValue(mockInvoice as any);
+  it('prevents overpayment and leaves financial records untouched', async () => {
+    tx.salesInvoice.findFirst.mockResolvedValue({
+      id: 'invoice-1',
+      invoiceNumber: 'INV-000009',
+      status: 'PARTIAL',
+      total: 100,
+      paidAmount: 80,
+      arEntries: [],
+    });
 
-      const result = await service.getById(orgId, 'inv-1');
+    await expect(service.recordPayment(orgId, 'invoice-1', 21, actorId)).rejects.toThrow(
+      'Payment exceeds the invoice balance'
+    );
+    expect(tx.finPayment.create).not.toHaveBeenCalled();
+    expect(posting.postJournal).not.toHaveBeenCalled();
+  });
 
-      expect(result).toEqual(mockInvoice);
-      expect(db.salesInvoice.findUnique).toHaveBeenCalledWith({
-        where: { id: 'inv-1', orgId },
-        include: { lines: { include: { product: true } }, customer: true, order: true },
-      });
+  it('cancels an issued unpaid invoice by reversing its journal and removing AR', async () => {
+    tx.salesInvoice.findFirst.mockResolvedValue({
+      id: 'invoice-1',
+      status: 'SENT',
+      paidAmount: 0,
+      arEntries: [{ id: 'ar-1' }],
+    });
+    tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1' });
+    tx.salesInvoice.update.mockResolvedValue({ id: 'invoice-1', status: 'CANCELLED' });
+
+    await service.updateStatus(orgId, 'invoice-1', 'CANCELLED', actorId);
+
+    expect(tx.finJournal.findFirst).toHaveBeenCalledWith({
+      where: {
+        orgId,
+        referenceType: 'SALES_INVOICE',
+        referenceId: 'invoice-1',
+        status: 'POSTED',
+      },
+    });
+    expect(posting.reverseJournal).toHaveBeenCalledWith(
+      tx,
+      orgId,
+      'journal-1',
+      actorId,
+      'Invoice cancelled'
+    );
+    expect(tx.finArEntry.updateMany).toHaveBeenCalledWith({
+      where: { orgId, invoiceId: 'invoice-1' },
+      data: { balance: 0 },
     });
   });
 
-  describe('getByNumber', () => {
-    it('returns invoice by invoice number', async () => {
-      const mockInvoice = {
-        id: 'inv-1',
-        invoiceNumber: 'INV-000001',
-      };
-
-      vi.mocked(db.salesInvoice.findUnique).mockResolvedValue(mockInvoice as any);
-
-      const result = await service.getByNumber(orgId, 'INV-000001');
-
-      expect(result?.invoiceNumber).toBe('INV-000001');
-    });
-  });
-
-  describe('list', () => {
-    it('returns paginated invoices', async () => {
-      const mockInvoices = [
-        { id: 'inv-1', invoiceNumber: 'INV-000001' },
-        { id: 'inv-2', invoiceNumber: 'INV-000002' },
-      ];
-
-      vi.mocked(db.salesInvoice.findMany).mockResolvedValue(mockInvoices as any);
-      vi.mocked(db.salesInvoice.count).mockResolvedValue(2);
-
-      const result = await service.list(orgId, { page: 1, pageSize: 20 });
-
-      expect(result.data).toHaveLength(2);
-      expect(result.total).toBe(2);
+  it('never cancels a paid invoice', async () => {
+    tx.salesInvoice.findFirst.mockResolvedValue({
+      id: 'invoice-1',
+      status: 'PARTIAL',
+      paidAmount: 1,
+      arEntries: [],
     });
 
-    it('filters by status', async () => {
-      vi.mocked(db.salesInvoice.findMany).mockResolvedValue([]);
-      vi.mocked(db.salesInvoice.count).mockResolvedValue(0);
-
-      await service.list(orgId, { page: 1, pageSize: 20, status: 'SENT' });
-
-      expect(db.salesInvoice.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            status: 'SENT',
-          }),
-        })
-      );
+    await expect(service.updateStatus(orgId, 'invoice-1', 'CANCELLED', actorId)).rejects.toMatchObject({
+      code: 'CONFLICT',
     });
-
-    it('filters by customerId', async () => {
-      vi.mocked(db.salesInvoice.findMany).mockResolvedValue([]);
-      vi.mocked(db.salesInvoice.count).mockResolvedValue(0);
-
-      await service.list(orgId, { page: 1, pageSize: 20, customerId: 'cust-1' });
-
-      expect(db.salesInvoice.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            customerId: 'cust-1',
-          }),
-        })
-      );
-    });
-  });
-
-  describe('updateStatus', () => {
-    it('updates invoice status', async () => {
-      const mockUpdated = {
-        id: 'inv-1',
-        status: 'SENT',
-      };
-
-      vi.mocked(db.salesInvoice.update).mockResolvedValue(mockUpdated as any);
-
-      const result = await service.updateStatus(orgId, 'inv-1', 'SENT');
-
-      expect(result.status).toBe('SENT');
-    });
-  });
-
-  describe('recordPayment', () => {
-    it('records payment and updates paid amount', async () => {
-      vi.mocked(db.salesInvoice.findUnique).mockResolvedValue({
-        id: 'inv-1',
-        total: 100,
-        paidAmount: 0,
-      } as any);
-
-      vi.mocked(db.salesInvoice.update).mockResolvedValue({
-        id: 'inv-1',
-        paidAmount: 50,
-        status: 'PARTIAL',
-      } as any);
-
-      const result = await service.recordPayment(orgId, 'inv-1', 50);
-
-      expect(result.paidAmount).toBe(50);
-      expect(db.salesInvoice.update).toHaveBeenCalledWith({
-        where: { id: 'inv-1', orgId },
-        data: { paidAmount: 50, status: 'PARTIAL' },
-        include: expect.any(Object),
-      });
-    });
-
-    it('marks invoice as paid when fully paid', async () => {
-      vi.mocked(db.salesInvoice.findUnique).mockResolvedValue({
-        id: 'inv-1',
-        total: 100,
-        paidAmount: 50,
-      } as any);
-
-      vi.mocked(db.salesInvoice.update).mockResolvedValue({
-        id: 'inv-1',
-        paidAmount: 100,
-        status: 'PAID',
-      } as any);
-
-      const result = await service.recordPayment(orgId, 'inv-1', 50);
-
-      expect(db.salesInvoice.update).toHaveBeenCalledWith({
-        where: { id: 'inv-1', orgId },
-        data: { paidAmount: 100, status: 'PAID' },
-        include: expect.any(Object),
-      });
-    });
-  });
-
-  describe('update', () => {
-    it('updates invoice metadata', async () => {
-      const dueDate = new Date('2024-12-31');
-      const mockUpdated = {
-        id: 'inv-1',
-        dueDate,
-        notes: 'Updated notes',
-      };
-
-      vi.mocked(db.salesInvoice.update).mockResolvedValue(mockUpdated as any);
-
-      const result = await service.update(orgId, 'inv-1', {
-        dueDate,
-        notes: 'Updated notes',
-      });
-
-      expect(result.notes).toBe('Updated notes');
-    });
+    expect(posting.reverseJournal).not.toHaveBeenCalled();
   });
 });

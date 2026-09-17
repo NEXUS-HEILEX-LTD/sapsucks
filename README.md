@@ -15,9 +15,9 @@ SAPSucks is a free, open-source ERP system for small and mid-market businesses. 
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 22+
 - PostgreSQL 16+
-- pnpm
+- pnpm 11.19.0
 
 ### Development
 
@@ -31,14 +31,24 @@ pnpm install
 
 # Set up environment
 cp .env.example .env
-# Edit .env with your database URL and secrets
+# Edit .env with your database URL, JWT secret, and seed owner credentials
 
-# Push database schema
-pnpm db:push
+# Create or apply development migrations, then seed sample data
+pnpm db:migrate
+pnpm db:seed
 
 # Start development server
 pnpm dev
 ```
+
+Create production organizations through `/register`. The initial owner receives
+a 256-bit recovery code exactly once after registration. Save it in a password
+manager or secure offline location before continuing; SAPSucks stores only its
+cryptographic digest and cannot retrieve it. The `/recover-account` flow can
+reset a sole active owner's password without an email provider, revokes every
+existing session, and replaces the consumed code. A signed-in owner can also
+establish or replace the code from the Change password / Account security page
+after confirming the current password.
 
 ### Docker
 
@@ -46,12 +56,12 @@ pnpm dev
 # Start everything
 docker-compose up -d
 
-# The app will be available at http://localhost:3000
+# The app will be available at http://localhost:8877
 ```
 
 ## Tech Stack
 
-- **Frontend**: Next.js 14, React, Tailwind CSS
+- **Frontend**: Next.js 16, React 19, Tailwind CSS
 - **Backend**: tRPC, Node.js
 - **Database**: PostgreSQL, Prisma ORM
 - **Auth**: Built-in (JWT + refresh tokens)

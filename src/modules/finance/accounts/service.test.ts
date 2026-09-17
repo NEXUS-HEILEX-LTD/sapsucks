@@ -1,255 +1,180 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { AccountService } from './service';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { tx, writeAudit } = vi.hoisted(() => ({
+  tx: {
+    finAccount: {
+      findFirst: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+    },
+  },
+  writeAudit: vi.fn(),
+}));
 
 vi.mock('@/shared/db/client', () => ({
   db: {
-    finAccount: {
-      create: vi.fn(),
-      findUnique: vi.fn(),
-      findMany: vi.fn(),
-      update: vi.fn(),
-      count: vi.fn(),
-    },
+    $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
+    finAccount: { findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn() },
   },
 }));
 
+vi.mock('@/shared/db/erp', () => ({ writeAudit }));
+
 import { db } from '@/shared/db/client';
+import { AccountService } from './service';
 
 describe('AccountService', () => {
+  const orgId = 'org-a';
+  const actorId = 'user-a';
   let service: AccountService;
-  const orgId = 'org-123';
 
   beforeEach(() => {
     service = new AccountService();
     vi.clearAllMocks();
   });
 
-  describe('create', () => {
-    it('creates an account with required fields', async () => {
-      const input = {
+  it('creates and audits a normalized top-level account', async () => {
+    tx.finAccount.create.mockResolvedValue({ id: 'account-1', code: '1000', name: 'Cash', type: 'ASSET' });
+
+    await service.create(orgId, { code: ' 1000 ', name: ' Cash ', type: 'ASSET' }, actorId);
+
+    expect(tx.finAccount.create).toHaveBeenCalledWith({
+      data: {
+        orgId,
         code: '1000',
         name: 'Cash',
-        type: 'ASSET' as const,
-      };
-
-      const mockAccount = {
-        id: 'acc-1',
-        orgId,
-        ...input,
-        parentId: null,
-        description: null,
-        isActive: true,
-        createdAt: new Date(),
-      };
-
-      vi.mocked(db.finAccount.create).mockResolvedValue(mockAccount);
-
-      const result = await service.create(orgId, input);
-
-      expect(result).toEqual(mockAccount);
-      expect(db.finAccount.create).toHaveBeenCalledWith({
-        data: {
-          orgId,
-          code: '1000',
-          name: 'Cash',
-          type: 'ASSET',
-          parentId: undefined,
-          description: undefined,
-        },
-      });
+        type: 'ASSET',
+        parentId: undefined,
+        description: undefined,
+      },
     });
+    expect(writeAudit).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ action: 'CREATE', entityId: 'account-1', userId: actorId })
+    );
+  });
 
-    it('creates a sub-account with parent', async () => {
-      const input = {
+  it('requires a parent from the same tenant with the same account type', async () => {
+    tx.finAccount.findFirst.mockResolvedValue({ id: 'parent-1', type: 'LIABILITY' });
+
+    await expect(
+      service.create(orgId, {
         code: '1010',
         name: 'Petty Cash',
-        type: 'ASSET' as const,
-        parentId: 'acc-1',
-      };
+        type: 'ASSET',
+        parentId: 'parent-1',
+      })
+    ).rejects.toThrow('Parent and child account types must match');
+    expect(tx.finAccount.findFirst).toHaveBeenCalledWith({ where: { id: 'parent-1', orgId } });
+    expect(tx.finAccount.create).not.toHaveBeenCalled();
+  });
 
-      const mockAccount = {
-        id: 'acc-2',
-        orgId,
-        ...input,
-        isActive: true,
-      };
+  it('does not disclose an account from another tenant', async () => {
+    vi.mocked(db.finAccount.findFirst).mockResolvedValue(null);
 
-      vi.mocked(db.finAccount.create).mockResolvedValue(mockAccount as any);
+    await expect(service.getById(orgId, 'account-from-org-b')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(db.finAccount.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'account-from-org-b', orgId } })
+    );
+  });
 
-      const result = await service.create(orgId, input);
+  it('uses the organization compound key for code lookup', async () => {
+    vi.mocked(db.finAccount.findUnique).mockResolvedValue({ id: 'account-1' } as never);
 
-      expect(result.parentId).toBe('acc-1');
+    await service.getByCode(orgId, '1000');
+
+    expect(db.finAccount.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { orgId_code: { orgId, code: '1000' } } })
+    );
+  });
+
+  it('combines tenant, hierarchy, status, type, and search filters', async () => {
+    vi.mocked(db.finAccount.findMany).mockResolvedValue([]);
+
+    await service.list(orgId, {
+      type: 'ASSET',
+      isActive: true,
+      topLevelOnly: true,
+      search: 'cash',
     });
 
-    it('creates account with description', async () => {
-      const input = {
-        code: '2000',
-        name: 'Accounts Payable',
-        type: 'LIABILITY' as const,
-        description: 'Short-term liabilities to suppliers',
-      };
-
-      const mockAccount = {
-        id: 'acc-3',
+    expect(db.finAccount.findMany).toHaveBeenCalledWith({
+      where: {
         orgId,
-        ...input,
+        type: 'ASSET',
+        isActive: true,
         parentId: null,
-        isActive: true,
-      };
-
-      vi.mocked(db.finAccount.create).mockResolvedValue(mockAccount as any);
-
-      const result = await service.create(orgId, input);
-
-      expect(result.description).toBe('Short-term liabilities to suppliers');
+        OR: [
+          { code: { contains: 'cash', mode: 'insensitive' } },
+          { name: { contains: 'cash', mode: 'insensitive' } },
+        ],
+      },
+      orderBy: { code: 'asc' },
+      include: { parent: true },
     });
   });
 
-  describe('getById', () => {
-    it('returns account by id', async () => {
-      const mockAccount = {
-        id: 'acc-1',
-        code: '1000',
-        name: 'Cash',
-      };
+  it('builds the chart hierarchy without losing orphan-safe roots', async () => {
+    vi.mocked(db.finAccount.findMany).mockResolvedValue([
+      {
+        id: 'root', code: '1000', name: 'Assets', description: null, type: 'ASSET', parentId: null,
+        isSystem: true, isActive: true,
+      },
+      {
+        id: 'child', code: '1010', name: 'Cash', description: null, type: 'ASSET', parentId: 'root',
+        isSystem: false, isActive: true,
+      },
+      {
+        id: 'orphan', code: '1099', name: 'Orphan', description: null, type: 'ASSET', parentId: 'missing',
+        isSystem: false, isActive: true,
+      },
+    ] as never);
 
-      vi.mocked(db.finAccount.findUnique).mockResolvedValue(mockAccount as any);
+    const tree = await service.getTree(orgId);
 
-      const result = await service.getById(orgId, 'acc-1');
-
-      expect(result).toEqual(mockAccount);
-      expect(db.finAccount.findUnique).toHaveBeenCalledWith({
-        where: { id: 'acc-1', orgId },
-        include: { parent: true, children: true },
-      });
-    });
+    expect(tree.map((node) => node.id)).toEqual(['root', 'orphan']);
+    expect(tree[0].children.map((node) => node.id)).toEqual(['child']);
   });
 
-  describe('getByCode', () => {
-    it('returns account by code', async () => {
-      const mockAccount = {
-        id: 'acc-1',
-        code: '1000',
-      };
+  it('protects system accounts from deactivation', async () => {
+    tx.finAccount.findFirst.mockResolvedValue({ id: 'account-1', type: 'ASSET', isSystem: true });
 
-      vi.mocked(db.finAccount.findUnique).mockResolvedValue(mockAccount as any);
-
-      const result = await service.getByCode(orgId, '1000');
-
-      expect(result?.code).toBe('1000');
-      expect(db.finAccount.findUnique).toHaveBeenCalledWith({
-        where: { orgId_code: { orgId, code: '1000' } },
-        include: { parent: true, children: true },
-      });
+    await expect(service.update(orgId, 'account-1', { isActive: false }, actorId)).rejects.toMatchObject({
+      code: 'CONFLICT',
     });
+    expect(tx.finAccount.update).not.toHaveBeenCalled();
   });
 
-  describe('list', () => {
-    it('returns all accounts', async () => {
-      const mockAccounts = [
-        { id: 'acc-1', code: '1000', name: 'Cash' },
-        { id: 'acc-2', code: '2000', name: 'Accounts Payable' },
-      ];
+  it('detects an indirect hierarchy cycle before updating', async () => {
+    tx.finAccount.findFirst
+      .mockResolvedValueOnce({ id: 'account-1', type: 'ASSET', isSystem: false })
+      .mockResolvedValueOnce({ id: 'account-3', type: 'ASSET', parentId: 'account-2' })
+      .mockResolvedValueOnce({ parentId: 'account-1' });
 
-      vi.mocked(db.finAccount.findMany).mockResolvedValue(mockAccounts as any);
-
-      const result = await service.list(orgId);
-
-      expect(result).toHaveLength(2);
-      expect(db.finAccount.findMany).toHaveBeenCalledWith({
-        where: { orgId },
-        orderBy: { code: 'asc' },
-        include: { parent: true },
-      });
+    await expect(
+      service.update(orgId, 'account-1', { parentId: 'account-3' }, actorId)
+    ).rejects.toThrow('Account hierarchy cannot contain a cycle');
+    expect(tx.finAccount.findFirst).toHaveBeenNthCalledWith(2, { where: { id: 'account-3', orgId } });
+    expect(tx.finAccount.findFirst).toHaveBeenNthCalledWith(3, {
+      where: { id: 'account-2', orgId },
+      select: { parentId: true },
     });
-
-    it('filters by type', async () => {
-      vi.mocked(db.finAccount.findMany).mockResolvedValue([]);
-
-      await service.list(orgId, { type: 'ASSET' });
-
-      expect(db.finAccount.findMany).toHaveBeenCalledWith({
-        where: { orgId, type: 'ASSET' },
-        orderBy: { code: 'asc' },
-        include: { parent: true },
-      });
-    });
-
-    it('filters by active status', async () => {
-      vi.mocked(db.finAccount.findMany).mockResolvedValue([]);
-
-      await service.list(orgId, { isActive: true });
-
-      expect(db.finAccount.findMany).toHaveBeenCalledWith({
-        where: { orgId, isActive: true },
-        orderBy: { code: 'asc' },
-        include: { parent: true },
-      });
-    });
-
-    it('returns top-level accounts only', async () => {
-      vi.mocked(db.finAccount.findMany).mockResolvedValue([]);
-
-      await service.list(orgId, { topLevelOnly: true });
-
-      expect(db.finAccount.findMany).toHaveBeenCalledWith({
-        where: { orgId, parentId: null },
-        orderBy: { code: 'asc' },
-        include: { parent: true },
-      });
-    });
+    expect(tx.finAccount.update).not.toHaveBeenCalled();
   });
 
-  describe('getTree', () => {
-    it('returns hierarchical account structure', async () => {
-      const mockAccounts = [
-        { id: 'acc-1', code: '1000', name: 'Assets', parentId: null },
-        { id: 'acc-2', code: '1010', name: 'Cash', parentId: 'acc-1' },
-        { id: 'acc-3', code: '1020', name: 'Receivables', parentId: 'acc-1' },
-      ];
+  it('updates a tenant-owned account and records an audit event', async () => {
+    tx.finAccount.findFirst.mockResolvedValue({ id: 'account-1', type: 'ASSET', isSystem: false });
+    tx.finAccount.update.mockResolvedValue({ id: 'account-1', name: 'Operating Cash' });
 
-      vi.mocked(db.finAccount.findMany).mockResolvedValue(mockAccounts as any);
+    await service.update(orgId, 'account-1', { name: 'Operating Cash' }, actorId);
 
-      const result = await service.getTree(orgId);
-
-      expect(result).toHaveLength(1); // Only root accounts
-      expect(result[0].children).toHaveLength(2);
+    expect(tx.finAccount.update).toHaveBeenCalledWith({
+      where: { id: 'account-1' },
+      data: { name: 'Operating Cash' },
     });
-  });
-
-  describe('update', () => {
-    it('updates account fields', async () => {
-      const mockUpdated = {
-        id: 'acc-1',
-        name: 'Updated Name',
-        description: 'New description',
-      };
-
-      vi.mocked(db.finAccount.update).mockResolvedValue(mockUpdated as any);
-
-      const result = await service.update(orgId, 'acc-1', {
-        name: 'Updated Name',
-        description: 'New description',
-      });
-
-      expect(result.name).toBe('Updated Name');
-      expect(db.finAccount.update).toHaveBeenCalledWith({
-        where: { id: 'acc-1', orgId },
-        data: { name: 'Updated Name', description: 'New description' },
-      });
-    });
-
-    it('deactivates account', async () => {
-      const mockUpdated = {
-        id: 'acc-1',
-        isActive: false,
-      };
-
-      vi.mocked(db.finAccount.update).mockResolvedValue(mockUpdated as any);
-
-      const result = await service.update(orgId, 'acc-1', { isActive: false });
-
-      expect(result.isActive).toBe(false);
-    });
+    expect(writeAudit).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ action: 'UPDATE', entityId: 'account-1', userId: actorId })
+    );
   });
 });

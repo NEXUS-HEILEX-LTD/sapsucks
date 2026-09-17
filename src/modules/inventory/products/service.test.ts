@@ -1,8 +1,10 @@
+import { Prisma } from '@prisma/client';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ProductService } from './service';
 
 vi.mock('@/shared/db/client', () => ({
   db: {
+    $transaction: vi.fn(),
     invProduct: {
       create: vi.fn(),
       findUnique: vi.fn(),
@@ -10,6 +12,7 @@ vi.mock('@/shared/db/client', () => ({
       count: vi.fn(),
       update: vi.fn(),
     },
+    invStock: { aggregate: vi.fn() },
   },
 }));
 
@@ -22,6 +25,18 @@ describe('ProductService', () => {
   beforeEach(() => {
     service = new ProductService();
     vi.clearAllMocks();
+    vi.mocked(db.$transaction).mockImplementation(
+      (async (callback: (tx: typeof db) => unknown) => callback(db)) as never
+    );
+    vi.mocked(db.invProduct.findUnique).mockResolvedValue({
+      id: 'prod-1',
+      orgId,
+      cost: new Prisma.Decimal(0),
+      deletedAt: null,
+    } as never);
+    vi.mocked(db.invStock.aggregate).mockResolvedValue({
+      _sum: { quantity: new Prisma.Decimal(0) },
+    } as never);
   });
 
   describe('create', () => {
@@ -37,7 +52,7 @@ describe('ProductService', () => {
         ...input,
         description: null,
         unit: 'EA',
-        cost: 0,
+        cost: new Prisma.Decimal(0),
         category: null,
         isActive: true,
         createdAt: new Date(),
@@ -77,6 +92,7 @@ describe('ProductService', () => {
         id: 'prod-2',
         orgId,
         ...input,
+        cost: new Prisma.Decimal(25.5),
         isActive: true,
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -89,7 +105,7 @@ describe('ProductService', () => {
 
       expect(result.description).toBe('A cool gadget');
       expect(result.unit).toBe('BOX');
-      expect(result.cost).toBe(25.5);
+      expect(result.cost.toNumber()).toBe(25.5);
       expect(result.category).toBe('Electronics');
     });
   });
@@ -103,7 +119,7 @@ describe('ProductService', () => {
         name: 'Widget A',
         description: null,
         unit: 'EA',
-        cost: 0,
+        cost: new Prisma.Decimal(0),
         category: null,
         isActive: true,
         createdAt: new Date(),
@@ -139,7 +155,7 @@ describe('ProductService', () => {
         name: 'Widget A',
         description: null,
         unit: 'EA',
-        cost: 0,
+        cost: new Prisma.Decimal(0),
         category: null,
         isActive: true,
         createdAt: new Date(),
@@ -165,7 +181,7 @@ describe('ProductService', () => {
         { id: 'prod-2', name: 'Product B', sku: 'SKU-002' },
       ];
 
-      vi.mocked(db.invProduct.findMany).mockResolvedValue(mockProducts as any);
+      vi.mocked(db.invProduct.findMany).mockResolvedValue(mockProducts as never);
       vi.mocked(db.invProduct.count).mockResolvedValue(2);
 
       const result = await service.list(orgId, { page: 1, pageSize: 20 });
@@ -267,7 +283,7 @@ describe('ProductService', () => {
         name: 'Updated Widget',
         description: 'New description',
         unit: 'EA',
-        cost: 15.99,
+        cost: new Prisma.Decimal(15.99),
         category: 'Hardware',
         isActive: true,
         createdAt: new Date(),
@@ -305,11 +321,33 @@ describe('ProductService', () => {
         isActive: false,
       };
 
-      vi.mocked(db.invProduct.update).mockResolvedValue(mockUpdated as any);
+      vi.mocked(db.invProduct.update).mockResolvedValue(mockUpdated as never);
 
       const result = await service.update(orgId, 'prod-1', { isActive: false });
 
       expect(result.isActive).toBe(false);
+    });
+
+    it('rejects a manual cost change while inventory is on hand', async () => {
+      vi.mocked(db.invProduct.findUnique).mockResolvedValue({
+        id: 'prod-1',
+        orgId,
+        cost: new Prisma.Decimal(10),
+        deletedAt: null,
+      } as never);
+      vi.mocked(db.invStock.aggregate).mockResolvedValue({
+        _sum: { quantity: new Prisma.Decimal(5) },
+      } as never);
+
+      await expect(
+        service.update(orgId, 'prod-1', { cost: 12 })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+      expect(db.invProduct.update).not.toHaveBeenCalled();
+      expect(db.invStock.aggregate).toHaveBeenCalledWith({
+        where: { orgId, productId: 'prod-1' },
+        _sum: { quantity: true },
+      });
     });
   });
 
@@ -323,7 +361,7 @@ describe('ProductService', () => {
         deletedAt: now,
       };
 
-      vi.mocked(db.invProduct.update).mockResolvedValue(mockDeleted as any);
+      vi.mocked(db.invProduct.update).mockResolvedValue(mockDeleted as never);
 
       await service.delete(orgId, 'prod-1');
 
@@ -343,7 +381,7 @@ describe('ProductService', () => {
         deletedAt: null,
       };
 
-      vi.mocked(db.invProduct.update).mockResolvedValue(mockRestored as any);
+      vi.mocked(db.invProduct.update).mockResolvedValue(mockRestored as never);
 
       await service.restore(orgId, 'prod-1');
 
@@ -363,9 +401,9 @@ describe('ProductService', () => {
         { category: null },
       ];
 
-      vi.mocked(db.invProduct.findMany).mockResolvedValue(mockProducts as any);
+      vi.mocked(db.invProduct.findMany).mockResolvedValue(mockProducts as never);
 
-      const result = await service.listCategories(orgId);
+      await service.listCategories(orgId);
 
       expect(db.invProduct.findMany).toHaveBeenCalledWith({
         where: { orgId, deletedAt: null, category: { not: null } },

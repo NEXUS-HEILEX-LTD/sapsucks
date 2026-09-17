@@ -1,35 +1,103 @@
-import jwt from 'jsonwebtoken';
+import { createHash, randomBytes } from 'node:crypto';
+import jwt, { type SignOptions } from 'jsonwebtoken';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'development-secret-change-in-production';
-const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '15m';
+const JWT_ALGORITHM = 'HS256' as const;
+const JWT_ISSUER = 'sapsucks';
+const JWT_AUDIENCE = 'sapsucks-web';
+const MINIMUM_SECRET_LENGTH = 32;
+const DEFAULT_ACCESS_TOKEN_TTL = '15m';
+
+const KNOWN_UNSAFE_SECRETS = new Set([
+  'development-secret-change-in-production',
+  'change-this-in-production-to-a-long-random-string',
+  'your-super-secret-jwt-key-change-in-production',
+]);
+
+export class AuthConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AuthConfigurationError';
+  }
+}
 
 export interface JwtPayload {
   sub: string;
-  orgId: string;
-  email: string;
-  role: string;
-  permissions: string[];
+  sid: string;
+}
+
+function getJwtSecret(): string {
+  const secret = process.env.JWT_SECRET?.trim();
+
+  if (!secret) {
+    throw new AuthConfigurationError('JWT_SECRET is required');
+  }
+
+  if (
+    secret.length < MINIMUM_SECRET_LENGTH ||
+    KNOWN_UNSAFE_SECRETS.has(secret)
+  ) {
+    throw new AuthConfigurationError(
+      `JWT_SECRET must be at least ${MINIMUM_SECRET_LENGTH} characters and must not use an example value`
+    );
+  }
+
+  return secret;
+}
+
+export function validateAuthConfiguration(): void {
+  getJwtSecret();
 }
 
 export function signAccessToken(payload: JwtPayload): string {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN } as any);
+  const expiresIn = (process.env.JWT_EXPIRES_IN ||
+    DEFAULT_ACCESS_TOKEN_TTL) as SignOptions['expiresIn'];
+
+  return jwt.sign(payload, getJwtSecret(), {
+    algorithm: JWT_ALGORITHM,
+    audience: JWT_AUDIENCE,
+    issuer: JWT_ISSUER,
+    expiresIn,
+  });
 }
 
 export function verifyAccessToken(token: string): JwtPayload | null {
+  if (!token) return null;
+
+  // Resolve configuration outside the catch block so a server
+  // misconfiguration fails closed as a server error, not as anonymous access.
+  const secret = getJwtSecret();
+
   try {
-    if (!token) return null;
-    const decoded = jwt.verify(token, JWT_SECRET) as JwtPayload;
-    return decoded;
+    const decoded = jwt.verify(token, secret, {
+      algorithms: [JWT_ALGORITHM],
+      audience: JWT_AUDIENCE,
+      issuer: JWT_ISSUER,
+    });
+
+    if (
+      typeof decoded !== 'object' ||
+      typeof decoded.sub !== 'string' ||
+      decoded.sub.length === 0 ||
+      typeof decoded.sid !== 'string' ||
+      decoded.sid.length === 0
+    ) {
+      return null;
+    }
+
+    return { sub: decoded.sub, sid: decoded.sid };
   } catch {
     return null;
   }
 }
 
 export function generateRefreshToken(): string {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  return randomBytes(32).toString('base64url');
+}
+
+export function generateTokenFamily(): string {
+  return randomBytes(18).toString('base64url');
+}
+
+export function hashRefreshToken(token: string): string {
+  return createHash('sha256').update(token, 'utf8').digest('hex');
 }

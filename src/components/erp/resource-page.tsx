@@ -1,0 +1,713 @@
+'use client';
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- generic resource adapters bridge heterogeneous tRPC records */
+
+import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { trpc } from '@/lib/trpc/client';
+import { useAuth } from '@/hooks/useAuth';
+import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
+import { hasPermission } from '@/core/permissions';
+import type { FieldConfig, ResourceConfig, RowActionConfig } from './types';
+import {
+  DataTable,
+  EmptyState,
+  ErrorState,
+  LoadingTable,
+  PageHeader,
+  PrimaryButton,
+  SecondaryButton,
+  StatusBadge,
+} from './page-primitives';
+import { formatDate, formatMoney, humanize, normalizeRows, resolvePath, totalPages, totalRows, valueAt } from './utils';
+
+type FormValues = Record<string, string | number | boolean>;
+type LineValues = Record<string, string | number | boolean>;
+
+const procedurePermissionOverrides: Record<string, string> = {
+  'sales.quotes.updateStatus': 'sales.quotes.update',
+  'sales.orders.createFromQuote': 'sales.orders.create',
+  'sales.orders.updateStatus': 'sales.orders.update',
+  'sales.invoices.createFromOrder': 'sales.invoices.create',
+  'sales.invoices.updateStatus': 'sales.invoices.update',
+  'purchasing.purchaseOrders.updateStatus': 'purchasing.purchase-orders.update',
+  'purchasing.purchaseOrders.cancel': 'purchasing.purchase-orders.update',
+  'purchasing.receipts.reverse': 'purchasing.receipts.update',
+  'purchasing.bills.updateStatus': 'purchasing.bills.update',
+  'finance.journalEntries.post': 'finance.journals.post',
+  'finance.journalEntries.reverse': 'finance.journals.reverse',
+  'admin.users.deactivate': 'users.update',
+};
+
+function permissionForProcedure(procedure?: string): string | undefined {
+  if (!procedure) return undefined;
+  if (procedurePermissionOverrides[procedure]) return procedurePermissionOverrides[procedure];
+  const parts = procedure.split('.');
+  const action = parts.at(-1);
+  if (!action) return undefined;
+  if (parts[0] === 'admin') return `${parts[1]}.${action}`;
+  if (parts[0] === 'sales' && parts[1] === 'pricing') return `sales.pricing.${action}`;
+  const entity = parts[1]
+    ?.replace(/([a-z])([A-Z])/g, '$1-$2')
+    .toLowerCase();
+  return entity ? `${parts[0]}.${entity}.${action}` : undefined;
+}
+
+function defaultValues(fields: FieldConfig[]): FormValues {
+  return fields.reduce<FormValues>((values, field) => {
+    values[field.name] = field.defaultValue ?? (field.kind === 'boolean' ? false : '');
+    return values;
+  }, {});
+}
+
+function valueForEdit(row: Record<string, any>, field: FieldConfig): string | number | boolean {
+  const value = valueAt(row, field.name);
+  if (field.kind === 'date' && value) {
+    const date = new Date(String(value));
+    if (!Number.isNaN(date.getTime())) return date.toISOString().slice(0, 10);
+  }
+  if (field.kind === 'boolean') return Boolean(value);
+  if (value === null || value === undefined) return '';
+  return typeof value === 'object' ? '' : (value as string | number | boolean);
+}
+
+function setDeep(target: Record<string, any>, path: string, value: unknown) {
+  const parts = path.split('.');
+  let cursor = target;
+  parts.forEach((part, index) => {
+    if (index === parts.length - 1) cursor[part] = value;
+    else cursor = cursor[part] ??= {};
+  });
+}
+
+function parsedValue(field: FieldConfig, raw: string | number | boolean): unknown {
+  if (field.kind === 'boolean') return Boolean(raw);
+  if (raw === '') return undefined;
+  if (field.kind === 'number') return Number(raw);
+  if (field.kind === 'date') return new Date(`${String(raw)}T00:00:00`);
+  return raw;
+}
+
+function buildPayload(fields: FieldConfig[], values: FormValues, lines?: LineValues[], lineFields?: FieldConfig[]) {
+  const payload: Record<string, unknown> = {};
+  fields.forEach((field) => {
+    const value = parsedValue(field, values[field.name]);
+    if (value !== undefined) setDeep(payload, field.name, value);
+  });
+
+  if (lines && lineFields) {
+    payload.lines = lines.map((line) => {
+      const result: Record<string, unknown> = {};
+      lineFields.forEach((field) => {
+        const value = parsedValue(field, line[field.name]);
+        if (value !== undefined) setDeep(result, field.name, value);
+      });
+      return result;
+    });
+  }
+  return payload;
+}
+
+function LookupInput({
+  field,
+  value,
+  onChange,
+  id,
+}: {
+  field: FieldConfig;
+  value: string | number | boolean;
+  onChange: (value: string) => void;
+  id: string;
+}) {
+  const procedure = resolvePath(trpc, field.lookupPath ?? 'sales.customers.list') as any;
+  const query = procedure.useQuery(
+    { page: 1, pageSize: 100, isActive: true },
+    { retry: false, staleTime: 30_000 },
+  );
+  const rows = normalizeRows(query.data);
+
+  if (query.error) {
+    return (
+      <input
+        id={id}
+        value={String(value)}
+        onChange={(event) => onChange(event.target.value)}
+        required={field.required}
+        placeholder={`${field.label} ID`}
+        className="erp-input"
+      />
+    );
+  }
+
+  return (
+    <select
+      id={id}
+      value={String(value)}
+      onChange={(event) => onChange(event.target.value)}
+      required={field.required}
+      className="erp-input"
+      disabled={query.isLoading}
+    >
+      <option value="">{query.isLoading ? 'Loading options…' : `Select ${field.label.toLowerCase()}`}</option>
+      {rows.map((row) => {
+        const primary = valueAt(row, field.lookupLabel ?? 'name') ?? row.id;
+        const secondary = field.lookupSecondary ? valueAt(row, field.lookupSecondary) : undefined;
+        return (
+          <option key={String(row.id)} value={String(row.id)}>
+            {String(primary)}{secondary ? ` · ${String(secondary)}` : ''}
+          </option>
+        );
+      })}
+    </select>
+  );
+}
+
+function FormField({
+  field,
+  value,
+  onChange,
+  prefix,
+}: {
+  field: FieldConfig;
+  value: string | number | boolean;
+  onChange: (value: string | number | boolean) => void;
+  prefix: string;
+}) {
+  const id = `${prefix}-${field.name.replaceAll('.', '-')}`;
+  const common = {
+    id,
+    required: field.required,
+    className: 'erp-input',
+  };
+
+  let control;
+  if (field.kind === 'lookup') {
+    control = <LookupInput field={field} value={value} onChange={onChange} id={id} />;
+  } else if (field.kind === 'textarea') {
+    control = (
+      <textarea
+        {...common}
+        rows={3}
+        placeholder={field.placeholder}
+        value={String(value)}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    );
+  } else if (field.kind === 'select') {
+    control = (
+      <select {...common} value={String(value)} onChange={(event) => onChange(event.target.value)}>
+        <option value="">Select {field.label.toLowerCase()}</option>
+        {field.options?.map((option) => (
+          <option key={option.value} value={option.value}>{option.label}</option>
+        ))}
+      </select>
+    );
+  } else if (field.kind === 'boolean') {
+    control = (
+      <label className="flex min-h-11 items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700">
+        <input
+          id={id}
+          type="checkbox"
+          checked={Boolean(value)}
+          onChange={(event) => onChange(event.target.checked)}
+          className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+        />
+        Enabled
+      </label>
+    );
+  } else {
+    control = (
+      <input
+        {...common}
+        type={field.kind ?? 'text'}
+        inputMode={field.kind === 'number' ? 'decimal' : undefined}
+        min={field.min}
+        max={field.max}
+        step={field.step}
+        placeholder={field.placeholder}
+        value={String(value)}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    );
+  }
+
+  return (
+    <div className={field.fullWidth ? 'sm:col-span-2' : ''}>
+      <label htmlFor={id} className="erp-label">
+        {field.label}{field.required ? <span className="text-rose-600"> *</span> : null}
+      </label>
+      {control}
+      {field.help ? <p className="mt-1.5 text-xs leading-5 text-slate-500">{field.help}</p> : null}
+    </div>
+  );
+}
+
+function LineEditor({
+  fields,
+  lines,
+  onChange,
+}: {
+  fields: FieldConfig[];
+  lines: LineValues[];
+  onChange: (lines: LineValues[]) => void;
+}) {
+  const addLine = () => onChange([...lines, defaultValues(fields)]);
+  const updateLine = (lineIndex: number, name: string, value: string | number | boolean) => {
+    onChange(lines.map((line, index) => index === lineIndex ? { ...line, [name]: value } : line));
+  };
+
+  return (
+    <fieldset className="sm:col-span-2">
+      <div className="mb-3 flex items-center justify-between">
+        <legend className="text-sm font-semibold text-slate-900">Line items</legend>
+        <button type="button" className="text-sm font-semibold text-indigo-700 hover:underline" onClick={addLine}>
+          Add line
+        </button>
+      </div>
+      <div className="space-y-3">
+        {lines.map((line, lineIndex) => (
+          <div key={lineIndex} className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              {fields.map((field) => (
+                <FormField
+                  key={field.name}
+                  field={field}
+                  value={line[field.name] ?? ''}
+                  prefix={`line-${lineIndex}`}
+                  onChange={(value) => updateLine(lineIndex, field.name, value)}
+                />
+              ))}
+            </div>
+            {lines.length > 1 ? (
+              <button
+                type="button"
+                className="mt-3 text-xs font-semibold text-rose-700 hover:underline"
+                onClick={() => onChange(lines.filter((_, index) => index !== lineIndex))}
+              >
+                Remove line
+              </button>
+            ) : null}
+          </div>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function EditorPanel({
+  config,
+  editing,
+  onClose,
+  onSaved,
+}: {
+  config: ResourceConfig;
+  editing: Record<string, any> | null;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [values, setValues] = useState<FormValues>(() => defaultValues(config.fields));
+  const [lines, setLines] = useState<LineValues[]>(() => config.lineConfig ? [defaultValues(config.lineConfig.fields)] : []);
+  const [message, setMessage] = useState('');
+  const visibleFields = config.fields.filter((field) => editing ? !field.createOnly : !field.updateOnly);
+  const createProcedure = resolvePath(trpc, config.createProcedure ?? 'auth.logoutAll') as any;
+  const updateProcedure = resolvePath(trpc, config.updateProcedure ?? 'auth.logoutAll') as any;
+  const createMutation = createProcedure.useMutation({ retry: false });
+  const updateMutation = updateProcedure.useMutation({ retry: false });
+
+  useEffect(() => {
+    if (!editing) return;
+    setValues(config.fields.reduce<FormValues>((result, field) => {
+      result[field.name] = valueForEdit(editing, field);
+      return result;
+    }, {}));
+    if (config.lineConfig && Array.isArray(editing.lines)) {
+      setLines(editing.lines.map((line: Record<string, any>) => config.lineConfig!.fields.reduce<LineValues>((result, field) => {
+        result[field.name] = valueForEdit(line, field);
+        return result;
+      }, {})));
+    }
+  }, [config, editing]);
+
+  const pending = createMutation.isPending || updateMutation.isPending;
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setMessage('');
+    const payload = buildPayload(visibleFields, values, lines, config.lineConfig?.fields);
+    if (editing) payload.id = editing.id;
+
+    try {
+      if (editing) await updateMutation.mutateAsync(payload);
+      else await createMutation.mutateAsync(payload);
+      onSaved();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'The record could not be saved.');
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[60] flex justify-end" role="dialog" aria-modal="true" aria-labelledby="editor-title">
+      <button type="button" className="absolute inset-0 bg-slate-950/45 backdrop-blur-sm" onClick={onClose} aria-label="Close editor" />
+      <section className="relative flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl">
+        <div className="flex items-start justify-between border-b border-slate-200 px-5 py-5 sm:px-7">
+          <div>
+            <p className="erp-eyebrow">{config.eyebrow}</p>
+            <h2 id="editor-title" className="mt-1 text-xl font-bold text-slate-950">
+              {editing ? `Edit ${config.noun}` : `New ${config.noun}`}
+            </h2>
+            <p className="mt-1 text-sm text-slate-500">Required fields are marked with an asterisk.</p>
+          </div>
+          <button type="button" className="erp-icon-button" onClick={onClose} aria-label="Close editor">Close</button>
+        </div>
+
+        <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-7">
+            {message ? <div className="mb-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">{message}</div> : null}
+            <div className="grid gap-5 sm:grid-cols-2">
+              {visibleFields.map((field) => (
+                <FormField
+                  key={field.name}
+                  field={field}
+                  value={values[field.name] ?? ''}
+                  prefix="resource"
+                  onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))}
+                />
+              ))}
+              {config.lineConfig ? (
+                <LineEditor fields={config.lineConfig.fields} lines={lines} onChange={setLines} />
+              ) : null}
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-4 sm:px-7">
+            <SecondaryButton onClick={onClose} disabled={pending}>Cancel</SecondaryButton>
+            <PrimaryButton type="submit" disabled={pending}>
+              {pending ? 'Saving…' : editing ? 'Save changes' : `Create ${config.noun}`}
+            </PrimaryButton>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}
+
+function DetailPanel({
+  config,
+  row,
+  onClose,
+  onEdit,
+  detailProcedure,
+}: {
+  config: ResourceConfig;
+  row: Record<string, any>;
+  onClose: () => void;
+  onEdit?: () => void;
+  detailProcedure?: string;
+}) {
+  const procedure = resolvePath(trpc, detailProcedure ?? 'auth.me') as any;
+  const details = procedure.useQuery(
+    detailProcedure ? { id: String(row.id) } : undefined,
+    { enabled: Boolean(detailProcedure), retry: false },
+  );
+  const resolvedRow = (details.data as Record<string, any> | undefined) ?? row;
+  const entries = Object.entries(resolvedRow).filter(([key, value]) =>
+    !['id', 'orgId', 'passwordHash', 'lines'].includes(key) && typeof value !== 'object',
+  );
+
+  return (
+    <div className="fixed inset-0 z-[60] flex justify-end" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+      <button type="button" className="absolute inset-0 bg-slate-950/45 backdrop-blur-sm" onClick={onClose} aria-label="Close details" />
+      <section className="relative h-full w-full max-w-lg overflow-y-auto bg-white shadow-2xl">
+        <div className="sticky top-0 z-10 border-b border-slate-200 bg-white/95 px-5 py-5 backdrop-blur sm:px-7">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="erp-eyebrow">{config.noun} details</p>
+              <h2 id="detail-title" className="mt-1 text-xl font-bold text-slate-950">
+                {String(resolvedRow.name ?? resolvedRow.orderNumber ?? resolvedRow.quoteNumber ?? resolvedRow.invoiceNumber ?? resolvedRow.billNumber ?? resolvedRow.journalNumber ?? resolvedRow.code ?? config.noun)}
+              </h2>
+            </div>
+            <button type="button" className="erp-icon-button" onClick={onClose}>Close</button>
+          </div>
+          {onEdit ? <PrimaryButton className="mt-4" onClick={onEdit}>Edit {config.noun}</PrimaryButton> : null}
+        </div>
+        <dl className="divide-y divide-slate-100 px-5 sm:px-7">
+          {entries.map(([key, value]) => (
+            <div key={key} className="grid grid-cols-[9rem_1fr] gap-4 py-4">
+              <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">{humanize(key)}</dt>
+              <dd className="break-words text-sm text-slate-900">
+                {key.toLowerCase().includes('status') ? <StatusBadge value={value} />
+                  : key.toLowerCase().includes('date') || key.endsWith('At') ? formatDate(value, key.endsWith('At'))
+                    : key.toLowerCase().includes('amount') || ['total', 'subtotal', 'cost', 'balance', 'paidAmount'].includes(key) ? formatMoney(value, String(resolvedRow.currency ?? 'USD'))
+                      : typeof value === 'boolean' ? (value ? 'Yes' : 'No')
+                        : String(value ?? '—')}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        {details.isLoading ? <p className="px-5 py-4 text-sm text-slate-500">Loading full details…</p> : null}
+        {details.error ? <p className="px-5 py-4 text-sm text-rose-700">{details.error.message}</p> : null}
+        {Array.isArray(resolvedRow.lines) ? (
+          <div className="border-t border-slate-200 px-5 py-5 sm:px-7">
+            <h3 className="text-sm font-semibold text-slate-950">Line items</h3>
+            <div className="mt-3 space-y-2">
+              {resolvedRow.lines.map((line: Record<string, any>, index: number) => (
+                <div key={String(line.id ?? index)} className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+                  <span className="font-semibold text-slate-950">{String(line.product?.name ?? line.account?.name ?? `Line ${index + 1}`)}</span>
+                  <span className="ml-2">{String(line.quantity ?? '')}</span>
+                  {line.total !== undefined ? <span className="float-right font-semibold">{formatMoney(line.total, String(resolvedRow.currency ?? 'USD'))}</span> : null}
+                  {line.id ? <span className="mt-1 block font-mono text-[10px] text-slate-500">Line ID: {String(line.id)}</span> : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </section>
+    </div>
+  );
+}
+
+function RowAction({ action, row, onDone, allowed }: { action: RowActionConfig; row: Record<string, any>; onDone: () => void | Promise<void>; allowed: boolean }) {
+  const procedure = resolvePath(trpc, action.procedure) as any;
+  const [result, setResult] = useState<ReturnType<NonNullable<RowActionConfig['result']>> | null>(null);
+  const [copied, setCopied] = useState(false);
+  const mutation = procedure.useMutation({
+    retry: false,
+    onSuccess: async (value: unknown) => {
+      const actionResult = action.result?.(value);
+      if (actionResult) setResult(actionResult);
+      await onDone();
+    },
+  });
+  if (!allowed || (action.visible && !action.visible(row))) return null;
+
+  const run = () => {
+    if (action.confirm && !window.confirm(action.confirm)) return;
+    const input = action.input(row);
+    if (action.prompt) {
+      const reason = window.prompt(action.prompt)?.trim();
+      if (!reason) return;
+      input.reason = reason;
+    }
+    mutation.mutate(input);
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        className={`erp-table-action ${action.tone === 'danger' ? 'text-rose-700' : action.tone === 'positive' ? 'text-emerald-700' : ''}`}
+        onClick={run}
+        disabled={mutation.isPending}
+        title={mutation.error?.message}
+      >
+        {mutation.isPending ? 'Working…' : action.label}
+      </button>
+      {result ? (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="row-action-result-title"
+            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 text-left shadow-2xl sm:p-8"
+          >
+            <p className="erp-eyebrow">Security update</p>
+            <h2 id="row-action-result-title" className="mt-2 text-2xl font-bold text-slate-950">
+              {result.title}
+            </h2>
+            <p className="mt-3 text-sm leading-6 text-slate-600">{result.description}</p>
+            {result.value ? (
+              <div className="mt-5 rounded-xl border border-indigo-200 bg-indigo-50 p-4">
+                <p className="text-xs font-bold uppercase tracking-wide text-indigo-700">
+                  {result.valueLabel ?? 'Value'}
+                </p>
+                <p className="mt-2 select-all break-all font-mono text-base font-semibold text-slate-950">
+                  {result.value}
+                </p>
+                <button
+                  type="button"
+                  className="mt-3 text-sm font-semibold text-indigo-700 hover:underline"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(result.value ?? '');
+                    setCopied(true);
+                  }}
+                >
+                  {copied ? 'Copied' : 'Copy to clipboard'}
+                </button>
+              </div>
+            ) : null}
+            {result.warning ? (
+              <p className="mt-4 rounded-xl bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
+                {result.warning}
+              </p>
+            ) : null}
+            <button
+              type="button"
+              className="erp-button erp-button-primary mt-6 w-full"
+              onClick={() => {
+                setResult(null);
+                setCopied(false);
+                mutation.reset();
+              }}
+            >
+              I have saved it securely
+            </button>
+          </section>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+export function ResourcePage({ config }: { config: ResourceConfig }) {
+  const { user } = useAuth();
+  const { currency } = useOrganizationPreferences();
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState('');
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editing, setEditing] = useState<Record<string, any> | null>(null);
+  const [selected, setSelected] = useState<Record<string, any> | null>(null);
+  const utils = trpc.useUtils();
+  const listProcedure = resolvePath(trpc, config.listProcedure) as any;
+  const input = useMemo(() => ({
+    ...(config.listInput ?? {}),
+    ...(config.paginated === false ? {} : { page, pageSize: 20 }),
+    ...(config.searchable && search.trim() ? { search: search.trim() } : {}),
+    ...(status ? { [config.statusParam ?? 'status']: status === 'true' ? true : status === 'false' ? false : status } : {}),
+  }), [config, page, search, status]);
+  const query = listProcedure.useQuery(input, { retry: false, keepPreviousData: true });
+  const rows = normalizeRows(query.data).map((row) => ({
+    ...row,
+    currency: row.currency ?? currency,
+  }));
+  const total = totalRows(query.data, rows.length);
+  const pages = totalPages(query.data, Math.max(1, Math.ceil(total / 20)));
+  const can = (permission?: string) => !permission || hasPermission(user?.permissions ?? [], permission);
+  const canCreate = config.allowCreate !== false && Boolean(config.createProcedure) &&
+    can(config.createPermission ?? permissionForProcedure(config.createProcedure));
+  const canEdit = config.allowEdit !== false && Boolean(config.updateProcedure) &&
+    can(config.updatePermission ?? permissionForProcedure(config.updateProcedure));
+
+  useEffect(() => {
+    if (canCreate && new URLSearchParams(window.location.search).get('new') === '1') {
+      setEditing(null);
+      setEditorOpen(true);
+    }
+  }, [canCreate]);
+
+  const refresh = async () => {
+    await (utils as any).invalidate();
+    await query.refetch();
+  };
+
+  const openCreate = () => {
+    setEditing(null);
+    setEditorOpen(true);
+  };
+
+  const openEdit = (row: Record<string, any>) => {
+    setSelected(null);
+    setEditing(row);
+    setEditorOpen(true);
+  };
+
+  return (
+    <>
+      <PageHeader
+        eyebrow={config.eyebrow}
+        title={config.title}
+        description={config.description}
+        actions={canCreate ? <PrimaryButton onClick={openCreate}>New {config.noun}</PrimaryButton> : undefined}
+      />
+
+      <section className="erp-card overflow-hidden">
+        <div className="flex flex-col gap-3 border-b border-slate-200 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+          <div className="flex flex-1 flex-col gap-2 sm:flex-row">
+            {config.searchable ? (
+              <label className="relative block max-w-md flex-1">
+                <span className="sr-only">Search {config.title.toLowerCase()}</span>
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(event) => { setSearch(event.target.value); setPage(1); }}
+                  placeholder={config.searchPlaceholder ?? `Search ${config.title.toLowerCase()}…`}
+                  className="erp-input"
+                />
+              </label>
+            ) : null}
+            {config.statusOptions ? (
+              <label>
+                <span className="sr-only">Filter by status</span>
+                <select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }} className="erp-input min-w-44">
+                  <option value="">All statuses</option>
+                  {config.statusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+              </label>
+            ) : null}
+          </div>
+          <div className="flex items-center justify-between gap-3 text-sm text-slate-500">
+            <span>{query.isLoading ? 'Loading…' : `${total.toLocaleString()} ${total === 1 ? config.noun : config.title.toLowerCase()}`}</span>
+            <button type="button" className="font-semibold text-indigo-700 hover:underline" onClick={() => refresh()} disabled={query.isFetching}>
+              {query.isFetching ? 'Refreshing…' : 'Refresh'}
+            </button>
+          </div>
+        </div>
+
+        {query.isLoading ? <LoadingTable columns={config.columns.length} />
+          : query.error ? <ErrorState message={config.unavailableMessage ?? query.error.message} onRetry={() => query.refetch()} />
+            : rows.length === 0 ? (
+              <EmptyState
+                title={config.emptyTitle ?? `No ${config.title.toLowerCase()} yet`}
+                description={config.emptyDescription ?? `Create the first ${config.noun} to start working in this area.`}
+                action={canCreate ? <PrimaryButton onClick={openCreate}>Create {config.noun}</PrimaryButton> : undefined}
+              />
+            ) : (
+              <DataTable
+                columns={config.columns}
+                rows={rows}
+                onSelect={setSelected}
+                rowActions={config.rowActions?.length ? (row) => config.rowActions!.map((action) => (
+                  <RowAction
+                    key={`${action.procedure}-${action.label}`}
+                    action={action}
+                    row={row}
+                    onDone={refresh}
+                    allowed={
+                      can(action.permission ?? permissionForProcedure(action.procedure)) &&
+                      (!action.ownerOnly || user?.role === 'OWNER') &&
+                      (!action.hideForCurrentUser || row.id !== user?.id)
+                    }
+                  />
+                )) : undefined}
+              />
+            )}
+
+        {pages > 1 ? (
+          <div className="flex items-center justify-between border-t border-slate-200 px-5 py-4">
+            <p className="text-sm text-slate-500">Page {page} of {pages}</p>
+            <div className="flex gap-2">
+              <SecondaryButton disabled={page <= 1 || query.isFetching} onClick={() => setPage((value) => Math.max(1, value - 1))}>Previous</SecondaryButton>
+              <SecondaryButton disabled={page >= pages || query.isFetching} onClick={() => setPage((value) => Math.min(pages, value + 1))}>Next</SecondaryButton>
+            </div>
+          </div>
+        ) : null}
+      </section>
+
+      {editorOpen ? (
+        <EditorPanel
+          config={config}
+          editing={editing}
+          onClose={() => { setEditorOpen(false); setEditing(null); }}
+          onSaved={async () => { setEditorOpen(false); setEditing(null); await refresh(); }}
+        />
+      ) : null}
+      {selected ? (
+        <DetailPanel
+          config={config}
+          row={selected}
+          detailProcedure={config.detailProcedure}
+          onClose={() => setSelected(null)}
+          onEdit={canEdit ? () => openEdit(selected) : undefined}
+        />
+      ) : null}
+    </>
+  );
+}

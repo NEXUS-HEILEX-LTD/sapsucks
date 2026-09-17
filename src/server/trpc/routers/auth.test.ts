@@ -1,11 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Use vi.hoisted to ensure mock functions exist before vi.mock factory runs
-const { mockRegister, mockLogin, mockRefreshTokens, mockLogout, mockLogoutAll } =
+const { mockRegister, mockRecoverOwner, mockRotateOwnerRecoveryCode, mockLogin, mockRefreshTokens, mockChangePassword, mockLogout, mockLogoutAll } =
   vi.hoisted(() => ({
     mockRegister: vi.fn(),
+    mockRecoverOwner: vi.fn(),
+    mockRotateOwnerRecoveryCode: vi.fn(),
     mockLogin: vi.fn(),
     mockRefreshTokens: vi.fn(),
+    mockChangePassword: vi.fn(),
     mockLogout: vi.fn(),
     mockLogoutAll: vi.fn(),
   }));
@@ -13,246 +15,357 @@ const { mockRegister, mockLogin, mockRefreshTokens, mockLogout, mockLogoutAll } 
 vi.mock('@/core/auth/service', () => ({
   AuthService: class MockAuthService {
     register = mockRegister;
+    recoverOwner = mockRecoverOwner;
+    rotateOwnerRecoveryCode = mockRotateOwnerRecoveryCode;
     login = mockLogin;
     refreshTokens = mockRefreshTokens;
-    logout = mockLogout;
-    logoutAll = mockLogoutAll;
+    changePassword = mockChangePassword;
+    logoutByRefreshToken = mockLogout;
+    logoutAllByRefreshToken = mockLogoutAll;
   },
   AuthError: class AuthError extends Error {
-    constructor(message: string) {
+    constructor(
+      message: string,
+      public code = 'INVALID_CREDENTIALS'
+    ) {
       super(message);
       this.name = 'AuthError';
     }
   },
 }));
 
+import { resetRateLimitsForTests } from '@/core/security/rate-limit';
 import { appRouter } from '../root';
-import { createCallerFactory } from '../trpc';
+import { createCallerFactory, type Context } from '../trpc';
 import { AuthError } from '@/core/auth/service';
+
+const session = {
+  user: {
+    id: 'user-1',
+    email: 'test@example.com',
+    name: 'Test User',
+    orgId: 'org-1',
+    role: 'OWNER',
+    permissions: ['*'],
+    mustChangePassword: false,
+  },
+  accessToken: 'access-token',
+  refreshToken: 'opaque-refresh-token',
+  refreshTokenExpiresAt: new Date(Date.now() + 86_400_000),
+};
+
+function context(overrides: Partial<Context> = {}): Context {
+  return {
+    user: null,
+    clientIp: '192.0.2.10',
+    refreshToken: null,
+    requestId: 'request-12345678',
+    responseHeaders: new Headers(),
+    ...overrides,
+  };
+}
 
 describe('auth router', () => {
   const createCaller = createCallerFactory(appRouter);
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetRateLimitsForTests();
   });
 
-  describe('register', () => {
-    it('creates a new user and returns tokens', async () => {
-      const caller = createCaller({ user: null });
+  it('returns only the public login result and writes the refresh token to an HttpOnly cookie', async () => {
+    mockLogin.mockResolvedValue(session);
+    const ctx = context();
 
-      mockRegister.mockResolvedValue({
-        user: {
-          id: 'user-123',
-          email: 'test@example.com',
-          name: 'Test User',
-          orgId: 'org-456',
-          role: 'OWNER',
-        },
-        accessToken: 'access-token',
-        refreshToken: 'refresh-token',
-      });
+    const result = await createCaller(ctx).auth.login({
+      email: 'test@example.com',
+      password: 'a long secure password',
+    });
 
-      const result = await caller.auth.register({
+    expect(result).toEqual({ user: session.user, accessToken: 'access-token' });
+    expect(result).not.toHaveProperty('refreshToken');
+    expect(ctx.responseHeaders?.get('set-cookie')).toContain(
+      'sapsucks-refresh=opaque-refresh-token'
+    );
+    expect(ctx.responseHeaders?.get('set-cookie')).toContain('HttpOnly');
+    expect(ctx.responseHeaders?.get('set-cookie')).toContain('SameSite=Strict');
+  });
+
+  it('validates production-length registration passwords', async () => {
+    await expect(
+      createCaller(context()).auth.register({
         email: 'test@example.com',
-        password: 'SecurePass123!',
+        password: 'too-short',
         name: 'Test User',
         orgName: 'Test Org',
-      });
-
-      expect(result.user.email).toBe('test@example.com');
-      expect(result.accessToken).toBe('access-token');
-      expect(result.refreshToken).toBe('refresh-token');
-    });
-
-    it('validates email format', async () => {
-      const caller = createCaller({ user: null });
-
-      await expect(
-        caller.auth.register({
-          email: 'invalid-email',
-          password: 'SecurePass123!',
-          name: 'Test User',
-          orgName: 'Test Org',
-        })
-      ).rejects.toThrow();
-    });
-
-    it('validates password minimum length', async () => {
-      const caller = createCaller({ user: null });
-
-      await expect(
-        caller.auth.register({
-          email: 'test@example.com',
-          password: 'short',
-          name: 'Test User',
-          orgName: 'Test Org',
-        })
-      ).rejects.toThrow();
-    });
+      })
+    ).rejects.toThrow('Password must be at least 12 characters');
+    expect(mockRegister).not.toHaveBeenCalled();
   });
 
-  describe('login', () => {
-    it('returns tokens for valid credentials', async () => {
-      const caller = createCaller({ user: null });
+  it('returns the initial recovery code once with the registration session', async () => {
+    mockRegister.mockResolvedValue({
+      ...session,
+      recoveryCode: 'registration-recovery-code-1234567890',
+    });
+    const ctx = context();
 
-      mockLogin.mockResolvedValue({
-        user: {
-          id: 'user-123',
-          email: 'test@example.com',
-          name: 'Test User',
-          orgId: 'org-456',
-          role: 'ADMIN',
-        },
-        accessToken: 'access-token',
-        refreshToken: 'refresh-token',
-      });
+    const result = await createCaller(ctx).auth.register({
+      email: 'test@example.com',
+      password: 'StrongPassword123!',
+      name: 'Test User',
+      orgName: 'Test Org',
+    });
 
-      const result = await caller.auth.login({
+    expect(result).toEqual({
+      user: session.user,
+      accessToken: session.accessToken,
+      recoveryCode: 'registration-recovery-code-1234567890',
+    });
+    expect(result).not.toHaveProperty('refreshToken');
+    expect(ctx.responseHeaders?.get('set-cookie')).toContain(
+      'sapsucks-refresh=opaque-refresh-token'
+    );
+  });
+
+  it('rejects a long password that lacks the required character classes', async () => {
+    await expect(
+      createCaller(context()).auth.register({
         email: 'test@example.com',
-        password: 'SecurePass123!',
-      });
+        password: 'alllowercasepassword',
+        name: 'Test User',
+        orgName: 'Test Org',
+      })
+    ).rejects.toThrow('uppercase letter');
+    expect(mockRegister).not.toHaveBeenCalled();
+  });
 
-      expect(result.user.email).toBe('test@example.com');
-      expect(result.accessToken).toBe('access-token');
+  it('recovers an owner without creating a session and returns the rotated code once', async () => {
+    mockRecoverOwner.mockResolvedValue({
+      recoveryCode: 'replacement-recovery-code-123456789',
+    });
+    const ctx = context({
+      clientIp: '192.0.2.80',
+      userAgent: 'Recovery browser',
+      refreshToken: 'stale-session',
     });
 
-    it('throws error for invalid credentials', async () => {
-      const caller = createCaller({ user: null });
+    const result = await createCaller(ctx).auth.recoverOwner({
+      email: ' OWNER@example.com ',
+      recoveryCode: 'original-recovery-code-12345678901',
+      newPassword: 'ReplacementPassword456!',
+    });
 
-      mockLogin.mockRejectedValue(new AuthError('Invalid email or password'));
+    expect(mockRecoverOwner).toHaveBeenCalledWith({
+      email: 'OWNER@example.com',
+      recoveryCode: 'original-recovery-code-12345678901',
+      newPassword: 'ReplacementPassword456!',
+      ipAddress: '192.0.2.80',
+      userAgent: 'Recovery browser',
+    });
+    expect(result).toEqual({
+      success: true,
+      requiresLogin: true,
+      recoveryCode: 'replacement-recovery-code-123456789',
+    });
+    expect(ctx.responseHeaders?.get('set-cookie')).toContain('Max-Age=0');
+  });
 
-      await expect(
-        caller.auth.login({
-          email: 'test@example.com',
-          password: 'wrongpassword',
-        })
-      ).rejects.toThrow('Invalid email or password');
+  it('maps owner recovery failures to a non-enumerating public error', async () => {
+    mockRecoverOwner.mockRejectedValue(
+      new AuthError('The owner was deactivated', 'INVALID_RECOVERY_CODE')
+    );
+
+    await expect(
+      createCaller(context()).auth.recoverOwner({
+        email: 'missing@example.com',
+        recoveryCode: 'incorrect-recovery-code-12345678901',
+        newPassword: 'ReplacementPassword456!',
+      })
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'Invalid email or recovery code',
     });
   });
 
-  describe('refresh', () => {
-    it('returns new tokens for valid refresh token', async () => {
-      const caller = createCaller({ user: null });
+  it('rate limits repeated owner recovery attempts by client and account', async () => {
+    mockRecoverOwner.mockResolvedValue({ recoveryCode: 'replacement-code' });
+    const input = {
+      email: 'owner@example.com',
+      recoveryCode: 'original-recovery-code-12345678901',
+      newPassword: 'ReplacementPassword456!',
+    };
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await createCaller(context()).auth.recoverOwner(input);
+    }
 
-      mockRefreshTokens.mockResolvedValue({
-        user: {
-          id: 'user-123',
-          email: 'test@example.com',
-          name: 'Test User',
-          orgId: 'org-456',
-          role: 'ADMIN',
-        },
-        accessToken: 'new-access-token',
-        refreshToken: 'new-refresh-token',
-      });
-
-      const result = await caller.auth.refresh({
-        refreshToken: 'valid-refresh-token',
-      });
-
-      expect(result.accessToken).toBe('new-access-token');
-      expect(result.refreshToken).toBe('new-refresh-token');
-    });
-
-    it('throws error for invalid refresh token', async () => {
-      const caller = createCaller({ user: null });
-
-      mockRefreshTokens.mockRejectedValue(
-        new AuthError('Invalid refresh token')
-      );
-
-      await expect(
-        caller.auth.refresh({
-          refreshToken: 'invalid-token',
-        })
-      ).rejects.toThrow('Invalid refresh token');
-    });
+    const blockedContext = context();
+    await expect(
+      createCaller(blockedContext).auth.recoverOwner(input)
+    ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    expect(blockedContext.responseHeaders?.get('retry-after')).toBeTruthy();
+    expect(mockRecoverOwner).toHaveBeenCalledTimes(5);
   });
 
-  describe('logout', () => {
-    it('requires authentication', async () => {
-      const caller = createCaller({ user: null });
-
-      await expect(
-        caller.auth.logout({
-          refreshToken: 'some-token',
-        })
-      ).rejects.toThrow('UNAUTHORIZED');
+  it('rotates from the request cookie without accepting a body token', async () => {
+    mockRefreshTokens.mockResolvedValue({
+      ...session,
+      accessToken: 'new-access-token',
+      refreshToken: 'new-refresh-token',
     });
+    const ctx = context({ refreshToken: 'old-cookie-token' });
 
-    it('logs out authenticated user', async () => {
-      const caller = createCaller({
-        user: {
-          id: 'user-123',
-          email: 'test@example.com',
-          orgId: 'org-456',
-          role: 'ADMIN',
-          permissions: [],
-        },
-      });
+    const result = await createCaller(ctx).auth.refresh();
 
-      mockLogout.mockResolvedValue(undefined);
-
-      const result = await caller.auth.logout({
-        refreshToken: 'refresh-token',
-      });
-
-      expect(result.success).toBe(true);
-      expect(mockLogout).toHaveBeenCalledWith('user-123', 'refresh-token');
-    });
+    expect(mockRefreshTokens).toHaveBeenCalledWith('old-cookie-token');
+    expect(result.accessToken).toBe('new-access-token');
+    expect(result).not.toHaveProperty('refreshToken');
+    expect(ctx.responseHeaders?.get('set-cookie')).toContain(
+      'sapsucks-refresh=new-refresh-token'
+    );
   });
 
-  describe('logoutAll', () => {
-    it('requires authentication', async () => {
-      const caller = createCaller({ user: null });
+  it('clears a missing or invalid refresh cookie', async () => {
+    const ctx = context();
 
-      await expect(caller.auth.logoutAll()).rejects.toThrow('UNAUTHORIZED');
+    await expect(createCaller(ctx).auth.refresh()).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
     });
-
-    it('logs out all sessions for authenticated user', async () => {
-      const caller = createCaller({
-        user: {
-          id: 'user-123',
-          email: 'test@example.com',
-          orgId: 'org-456',
-          role: 'ADMIN',
-          permissions: [],
-        },
-      });
-
-      mockLogoutAll.mockResolvedValue(undefined);
-
-      const result = await caller.auth.logoutAll();
-
-      expect(result.success).toBe(true);
-      expect(mockLogoutAll).toHaveBeenCalledWith('user-123');
-    });
+    expect(ctx.responseHeaders?.get('set-cookie')).toContain('Max-Age=0');
   });
 
-  describe('me', () => {
-    it('requires authentication', async () => {
-      const caller = createCaller({ user: null });
+  it('does not expose authentication error details', async () => {
+    mockLogin.mockRejectedValue(
+      new AuthError('Account is deactivated', 'INVALID_CREDENTIALS')
+    );
 
-      await expect(caller.auth.me()).rejects.toThrow('UNAUTHORIZED');
+    await expect(
+      createCaller(context()).auth.login({
+        email: 'test@example.com',
+        password: 'a long secure password',
+      })
+    ).rejects.toThrow('Invalid email or password');
+  });
+
+  it('logs out the cookie session family and clears the cookie', async () => {
+    mockLogout.mockResolvedValue(undefined);
+    const ctx = context({
+      refreshToken: 'current-refresh-token',
     });
 
-    it('returns current user info', async () => {
-      const caller = createCaller({
-        user: {
-          id: 'user-123',
-          email: 'test@example.com',
-          orgId: 'org-456',
-          role: 'ADMIN',
-          permissions: ['sales.*'],
-        },
+    await expect(createCaller(ctx).auth.logout()).resolves.toEqual({
+      success: true,
+    });
+    expect(mockLogout).toHaveBeenCalledWith('current-refresh-token');
+    expect(ctx.responseHeaders?.get('set-cookie')).toContain('Max-Age=0');
+  });
+
+  it('revokes all sessions from the refresh cookie even without an access token', async () => {
+    mockLogoutAll.mockResolvedValue(undefined);
+    const ctx = context({ refreshToken: 'current-refresh-token' });
+
+    await createCaller(ctx).auth.logoutAll();
+
+    expect(mockLogoutAll).toHaveBeenCalledWith('current-refresh-token');
+  });
+
+  it('allows a forced-rotation user to change the password and clears the session cookie', async () => {
+    mockChangePassword.mockResolvedValue(undefined);
+    const forcedUser = { ...session.user, mustChangePassword: true };
+    const ctx = context({ user: forcedUser, refreshToken: 'current-token' });
+
+    await expect(
+      createCaller(ctx).auth.changePassword({
+        currentPassword: 'TemporaryPassword123!',
+        newPassword: 'PrivatePassword456!',
+      })
+    ).resolves.toEqual({ success: true, requiresLogin: true });
+    expect(mockChangePassword).toHaveBeenCalledWith(forcedUser.id, {
+      currentPassword: 'TemporaryPassword123!',
+      newPassword: 'PrivatePassword456!',
+    });
+    expect(ctx.responseHeaders?.get('set-cookie')).toContain('Max-Age=0');
+  });
+
+  it('maps an incorrect current password without discarding the live session', async () => {
+    mockChangePassword.mockRejectedValue(
+      new AuthError('Current password is incorrect', 'INVALID_CURRENT_PASSWORD')
+    );
+    const ctx = context({ user: { ...session.user, mustChangePassword: true } });
+
+    await expect(
+      createCaller(ctx).auth.changePassword({
+        currentPassword: 'IncorrectPassword123!',
+        newPassword: 'PrivatePassword456!',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(ctx.responseHeaders?.get('set-cookie')).toBeNull();
+  });
+
+  it('lets an authenticated owner rotate the recovery code without ending the session', async () => {
+    mockRotateOwnerRecoveryCode.mockResolvedValue({
+      recoveryCode: 'new-owner-recovery-code-12345678901',
+    });
+    const ctx = context({
+      user: session.user,
+      refreshToken: 'current-token',
+      userAgent: 'Owner browser',
+    });
+
+    const result = await createCaller(ctx).auth.rotateOwnerRecoveryCode({
+      currentPassword: 'StrongPassword123!',
+    });
+
+    expect(mockRotateOwnerRecoveryCode).toHaveBeenCalledWith(session.user.id, {
+      currentPassword: 'StrongPassword123!',
+      ipAddress: '192.0.2.10',
+      userAgent: 'Owner browser',
+    });
+    expect(result).toEqual({
+      recoveryCode: 'new-owner-recovery-code-12345678901',
+    });
+    expect(ctx.responseHeaders?.get('set-cookie')).toBeNull();
+  });
+
+  it('does not let a non-owner rotate the organization recovery code', async () => {
+    const nonOwner = { ...session.user, role: 'ADMIN' };
+
+    await expect(
+      createCaller(context({ user: nonOwner })).auth.rotateOwnerRecoveryCode({
+        currentPassword: 'StrongPassword123!',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockRotateOwnerRecoveryCode).not.toHaveBeenCalled();
+  });
+
+  it('rate limits repeated login attempts for the same client and account', async () => {
+    mockLogin.mockResolvedValue(session);
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await createCaller(context()).auth.login({
+        email: 'test@example.com',
+        password: 'a long secure password',
       });
+    }
 
-      const result = await caller.auth.me();
+    const blockedContext = context();
+    await expect(
+      createCaller(blockedContext).auth.login({
+        email: 'test@example.com',
+        password: 'a long secure password',
+      })
+    ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    expect(blockedContext.responseHeaders?.get('retry-after')).toBeTruthy();
+  });
 
-      expect(result.id).toBe('user-123');
-      expect(result.email).toBe('test@example.com');
-      expect(result.role).toBe('ADMIN');
-    });
+  it('returns current database-derived user information', async () => {
+    const result = await createCaller(context({ user: session.user })).auth.me();
+    expect(result).toEqual(session.user);
+  });
+
+  it('allows a forced-rotation user to inspect only their auth identity', async () => {
+    const forcedUser = { ...session.user, mustChangePassword: true };
+    await expect(
+      createCaller(context({ user: forcedUser })).auth.me()
+    ).resolves.toEqual(forcedUser);
   });
 });

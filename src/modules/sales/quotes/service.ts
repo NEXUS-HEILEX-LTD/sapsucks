@@ -1,24 +1,33 @@
+import type { Prisma, QuoteStatus } from '@prisma/client';
 import { db } from '@/shared/db/client';
+import { calculateDocumentTotals, DomainError } from '@/shared/domain';
+import {
+  assertCustomer,
+  assertBaseCurrency,
+  assertProducts,
+  nextDocumentNumber,
+  writeAudit,
+} from '@/shared/db/erp';
 
-type QuoteStatus = 'DRAFT' | 'SENT' | 'ACCEPTED' | 'REJECTED' | 'EXPIRED' | 'CONVERTED';
-
-interface QuoteLineInput {
+export interface QuoteLineInput {
   productId: string;
   quantity: number;
   unitPrice: number;
   discount?: number;
 }
 
-interface CreateQuoteInput {
+export interface CreateQuoteInput {
   customerId: string;
   currency?: string;
   validUntil?: Date;
+  taxRate?: number;
   notes?: string;
   lines: QuoteLineInput[];
 }
 
 interface UpdateQuoteInput {
   validUntil?: Date | null;
+  taxRate?: number;
   notes?: string;
 }
 
@@ -27,161 +36,196 @@ interface ListOptions {
   pageSize: number;
   status?: QuoteStatus;
   customerId?: string;
-}
-
-interface PaginatedResult<T> {
-  data: T[];
-  total: number;
-  page: number;
-  pageSize: number;
-  totalPages: number;
+  search?: string;
 }
 
 const quoteInclude = {
-  lines: { include: { product: true } },
+  lines: { include: { product: true }, orderBy: { id: 'asc' as const } },
   customer: true,
 };
 
-function generateQuoteNumber(): string {
-  const timestamp = Date.now().toString(36).toUpperCase();
-  const random = Math.random().toString(36).substring(2, 6).toUpperCase();
-  return `QT-${timestamp}${random}`;
-}
-
-function calculateLineTotal(line: QuoteLineInput): number {
-  const gross = line.quantity * line.unitPrice;
-  const discount = line.discount || 0;
-  return gross * (1 - discount / 100);
-}
-
-function calculateTotals(lines: QuoteLineInput[]) {
-  const subtotal = lines.reduce((sum, line) => sum + calculateLineTotal(line), 0);
-  const taxAmount = 0; // Tax calculation would go here
-  const total = subtotal + taxAmount;
-  return { subtotal, taxAmount, total };
-}
+const transitions: Record<QuoteStatus, QuoteStatus[]> = {
+  DRAFT: ['SENT', 'EXPIRED'],
+  SENT: ['ACCEPTED', 'REJECTED', 'EXPIRED'],
+  ACCEPTED: ['CONVERTED'],
+  REJECTED: [],
+  EXPIRED: [],
+  CONVERTED: [],
+};
 
 export class QuoteService {
-  async create(orgId: string, input: CreateQuoteInput) {
-    const { subtotal, taxAmount, total } = calculateTotals(input.lines);
-
-    return db.salesQuote.create({
-      data: {
-        orgId,
-        customerId: input.customerId,
-        quoteNumber: generateQuoteNumber(),
-        currency: input.currency,
-        validUntil: input.validUntil,
-        notes: input.notes,
-        subtotal,
-        taxAmount,
-        total,
-        lines: {
-          create: input.lines.map((line) => ({
-            productId: line.productId,
-            quantity: line.quantity,
-            unitPrice: line.unitPrice,
-            discount: line.discount || 0,
-            total: calculateLineTotal(line),
-          })),
+  async create(orgId: string, input: CreateQuoteInput, actorId?: string) {
+    const totals = calculateDocumentTotals(input.lines, input.taxRate ?? 0);
+    return db.$transaction(async (tx) => {
+      const currency = await assertBaseCurrency(tx, orgId, input.currency);
+      await assertCustomer(tx, orgId, input.customerId);
+      await assertProducts(tx, orgId, input.lines.map((line) => line.productId));
+      const quoteNumber = await nextDocumentNumber(tx, orgId, 'SALES_QUOTE', 'QT');
+      const quote = await tx.salesQuote.create({
+        data: {
+          orgId,
+          customerId: input.customerId,
+          quoteNumber,
+          currency,
+          validUntil: input.validUntil,
+          taxRate: input.taxRate ?? 0,
+          notes: input.notes,
+          subtotal: totals.subtotal,
+          taxAmount: totals.taxAmount,
+          total: totals.total,
+          lines: {
+            create: input.lines.map((line, index) => ({
+              productId: line.productId,
+              quantity: line.quantity,
+              unitPrice: line.unitPrice,
+              discount: line.discount ?? 0,
+              total: totals.lineTotals[index],
+            })),
+          },
         },
-      },
-      include: quoteInclude,
+        include: quoteInclude,
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'SalesQuote',
+        entityId: quote.id,
+        action: 'CREATE',
+        newValues: { quoteNumber, total: totals.total },
+      });
+      return quote;
     });
   }
 
   async getById(orgId: string, id: string) {
-    return db.salesQuote.findUnique({
-      where: { id, orgId },
-      include: quoteInclude,
-    });
+    const quote = await db.salesQuote.findFirst({ where: { id, orgId }, include: quoteInclude });
+    if (!quote) throw new DomainError('Quote not found', 'NOT_FOUND');
+    return quote;
   }
 
   async getByNumber(orgId: string, quoteNumber: string) {
-    return db.salesQuote.findUnique({
+    const quote = await db.salesQuote.findUnique({
       where: { orgId_quoteNumber: { orgId, quoteNumber } },
       include: quoteInclude,
     });
+    if (!quote) throw new DomainError('Quote not found', 'NOT_FOUND');
+    return quote;
   }
 
-  async list(
-    orgId: string,
-    options: ListOptions
-  ): Promise<PaginatedResult<any>> {
-    const { page, pageSize, status, customerId } = options;
-    const skip = (page - 1) * pageSize;
-
-    const where: any = { orgId };
-
-    if (status) {
-      where.status = status;
-    }
-
-    if (customerId) {
-      where.customerId = customerId;
-    }
-
+  async list(orgId: string, options: ListOptions) {
+    const where: Prisma.SalesQuoteWhereInput = {
+      orgId,
+      ...(options.status ? { status: options.status } : {}),
+      ...(options.customerId ? { customerId: options.customerId } : {}),
+      ...(options.search
+        ? {
+            OR: [
+              { quoteNumber: { contains: options.search, mode: 'insensitive' } },
+              { customer: { name: { contains: options.search, mode: 'insensitive' } } },
+            ],
+          }
+        : {}),
+    };
     const [data, total] = await Promise.all([
       db.salesQuote.findMany({
         where,
-        skip,
-        take: pageSize,
+        skip: (options.page - 1) * options.pageSize,
+        take: options.pageSize,
         orderBy: { createdAt: 'desc' },
-        include: { customer: true },
+        include: { customer: true, _count: { select: { lines: true } } },
       }),
       db.salesQuote.count({ where }),
     ]);
-
     return {
       data,
       total,
-      page,
-      pageSize,
-      totalPages: Math.ceil(total / pageSize),
+      page: options.page,
+      pageSize: options.pageSize,
+      totalPages: Math.ceil(total / options.pageSize),
     };
   }
 
-  async updateStatus(orgId: string, id: string, status: QuoteStatus) {
-    return db.salesQuote.update({
-      where: { id, orgId },
-      data: { status },
-      include: quoteInclude,
+  async updateStatus(orgId: string, id: string, status: QuoteStatus, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const quote = await tx.salesQuote.findFirst({ where: { id, orgId } });
+      if (!quote) throw new DomainError('Quote not found', 'NOT_FOUND');
+      if (quote.status !== status && !transitions[quote.status].includes(status)) {
+        throw new DomainError(`Cannot change quote from ${quote.status} to ${status}`, 'CONFLICT');
+      }
+      const updated = await tx.salesQuote.update({
+        where: { id },
+        data: { status },
+        include: quoteInclude,
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'SalesQuote',
+        entityId: id,
+        action: 'STATUS_CHANGE',
+        oldValues: { status: quote.status },
+        newValues: { status },
+      });
+      return updated;
     });
   }
 
-  async updateLines(orgId: string, id: string, lines: QuoteLineInput[]) {
-    const { subtotal, taxAmount, total } = calculateTotals(lines);
-
-    // Delete existing lines
-    await db.salesQuoteLine.deleteMany({
-      where: { quoteId: id },
-    });
-
-    // Create new lines
-    await db.salesQuoteLine.createMany({
-      data: lines.map((line) => ({
-        quoteId: id,
-        productId: line.productId,
-        quantity: line.quantity,
-        unitPrice: line.unitPrice,
-        discount: line.discount || 0,
-        total: calculateLineTotal(line),
-      })),
-    });
-
-    // Update quote totals
-    return db.salesQuote.update({
-      where: { id, orgId },
-      data: { subtotal, taxAmount, total },
-      include: quoteInclude,
+  async updateLines(orgId: string, id: string, lines: QuoteLineInput[], actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const quote = await tx.salesQuote.findFirst({ where: { id, orgId } });
+      if (!quote) throw new DomainError('Quote not found', 'NOT_FOUND');
+      if (quote.status !== 'DRAFT') throw new DomainError('Only draft quotes can be edited', 'CONFLICT');
+      await assertProducts(tx, orgId, lines.map((line) => line.productId));
+      const totals = calculateDocumentTotals(lines, Number(quote.taxRate));
+      await tx.salesQuoteLine.deleteMany({ where: { quoteId: id } });
+      await tx.salesQuoteLine.createMany({
+        data: lines.map((line, index) => ({
+          quoteId: id,
+          productId: line.productId,
+          quantity: line.quantity,
+          unitPrice: line.unitPrice,
+          discount: line.discount ?? 0,
+          total: totals.lineTotals[index],
+        })),
+      });
+      const updated = await tx.salesQuote.update({
+        where: { id },
+        data: { subtotal: totals.subtotal, taxAmount: totals.taxAmount, total: totals.total },
+        include: quoteInclude,
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'SalesQuote',
+        entityId: id,
+        action: 'UPDATE_LINES',
+        newValues: { lineCount: lines.length, total: totals.total },
+      });
+      return updated;
     });
   }
 
-  async update(orgId: string, id: string, input: UpdateQuoteInput) {
-    return db.salesQuote.update({
-      where: { id, orgId },
-      data: input,
-      include: quoteInclude,
+  async update(orgId: string, id: string, input: UpdateQuoteInput, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const quote = await tx.salesQuote.findFirst({ where: { id, orgId } });
+      if (!quote) throw new DomainError('Quote not found', 'NOT_FOUND');
+      if (quote.status !== 'DRAFT') throw new DomainError('Only draft quotes can be edited', 'CONFLICT');
+      const data: Prisma.SalesQuoteUpdateInput = { validUntil: input.validUntil, notes: input.notes };
+      if (input.taxRate !== undefined) {
+        const taxAmount = Math.round(Number(quote.subtotal) * input.taxRate) / 100;
+        data.taxRate = input.taxRate;
+        data.taxAmount = taxAmount;
+        data.total = Number(quote.subtotal) + taxAmount;
+      }
+      const updated = await tx.salesQuote.update({ where: { id }, data, include: quoteInclude });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'SalesQuote',
+        entityId: id,
+        action: 'UPDATE',
+      });
+      return updated;
     });
   }
 }

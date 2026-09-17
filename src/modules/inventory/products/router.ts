@@ -1,11 +1,11 @@
 import { z } from 'zod';
-import { createTRPCRouter, protectedProcedure } from '@/server/trpc/trpc';
+import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { ProductService } from './service';
 
 const productService = new ProductService();
 
 export const productsRouter = createTRPCRouter({
-  create: protectedProcedure
+  create: permissionProcedure('inventory.products.create')
     .input(
       z.object({
         sku: z.string().min(1, 'SKU is required'),
@@ -20,19 +20,19 @@ export const productsRouter = createTRPCRouter({
       return productService.create(ctx.user.orgId, input);
     }),
 
-  getById: protectedProcedure
+  getById: permissionProcedure('inventory.products.read')
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
       return productService.getById(ctx.user.orgId, input.id);
     }),
 
-  getBySku: protectedProcedure
+  getBySku: permissionProcedure('inventory.products.read')
     .input(z.object({ sku: z.string() }))
     .query(async ({ ctx, input }) => {
       return productService.getBySku(ctx.user.orgId, input.sku);
     }),
 
-  list: protectedProcedure
+  list: permissionProcedure('inventory.products.read')
     .input(
       z.object({
         page: z.number().min(1).default(1),
@@ -52,7 +52,7 @@ export const productsRouter = createTRPCRouter({
       });
     }),
 
-  update: protectedProcedure
+  update: permissionProcedure('inventory.products.update')
     .input(
       z.object({
         id: z.string(),
@@ -69,21 +69,21 @@ export const productsRouter = createTRPCRouter({
       return productService.update(ctx.user.orgId, id, data);
     }),
 
-  delete: protectedProcedure
+  delete: permissionProcedure('inventory.products.delete')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       await productService.delete(ctx.user.orgId, input.id);
       return { success: true };
     }),
 
-  restore: protectedProcedure
+  restore: permissionProcedure('inventory.products.update')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       await productService.restore(ctx.user.orgId, input.id);
       return { success: true };
     }),
 
-  categories: protectedProcedure.query(async ({ ctx }) => {
+  categories: permissionProcedure('inventory.products.read').query(async ({ ctx }) => {
     return productService.listCategories(ctx.user.orgId);
   }),
 });

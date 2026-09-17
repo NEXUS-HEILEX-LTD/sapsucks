@@ -6,6 +6,7 @@ const {
   mockGetByNumber,
   mockList,
   mockUpdateStatus,
+  mockReverseShipment,
   mockUpdateLines,
   mockUpdate,
 } = vi.hoisted(() => ({
@@ -14,6 +15,7 @@ const {
   mockGetByNumber: vi.fn(),
   mockList: vi.fn(),
   mockUpdateStatus: vi.fn(),
+  mockReverseShipment: vi.fn(),
   mockUpdateLines: vi.fn(),
   mockUpdate: vi.fn(),
 }));
@@ -25,6 +27,7 @@ vi.mock('./service', () => ({
     getByNumber = mockGetByNumber;
     list = mockList;
     updateStatus = mockUpdateStatus;
+    reverseShipment = mockReverseShipment;
     updateLines = mockUpdateLines;
     update = mockUpdate;
   },
@@ -54,6 +57,7 @@ describe('orders router', () => {
       await expect(
         caller.sales.orders.create({
           customerId: 'cust-1',
+          warehouseId: 'warehouse-1',
           lines: [{ productId: 'prod-1', quantity: 1, unitPrice: 10 }],
         })
       ).rejects.toThrow('UNAUTHORIZED');
@@ -73,35 +77,32 @@ describe('orders router', () => {
 
       const result = await caller.sales.orders.create({
         customerId: 'cust-1',
+        warehouseId: 'warehouse-1',
         lines: [{ productId: 'prod-1', quantity: 1, unitPrice: 10 }],
       });
 
       expect(result.id).toBe('order-789');
-      expect(mockCreate).toHaveBeenCalledWith('org-456', {
-        customerId: 'cust-1',
-        lines: [{ productId: 'prod-1', quantity: 1, unitPrice: 10 }],
-      });
+      expect(mockCreate).toHaveBeenCalledWith(
+        'org-456',
+        {
+          customerId: 'cust-1',
+          warehouseId: 'warehouse-1',
+          lines: [{ productId: 'prod-1', quantity: 1, unitPrice: 10 }],
+        },
+        'user-123'
+      );
     });
 
-    it('creates order from quote', async () => {
+    it('reserves quote conversion for the createFromQuote endpoint', async () => {
       const caller = createCaller({ user: authenticatedUser });
 
-      mockCreate.mockResolvedValue({
-        id: 'order-789',
-        quoteId: 'quote-1',
-      });
-
-      const result = await caller.sales.orders.create({
+      await expect(caller.sales.orders.create({
         customerId: 'cust-1',
+        warehouseId: 'warehouse-1',
         quoteId: 'quote-1',
         lines: [{ productId: 'prod-1', quantity: 1, unitPrice: 10 }],
-      });
-
-      expect(mockCreate).toHaveBeenCalledWith('org-456', {
-        customerId: 'cust-1',
-        quoteId: 'quote-1',
-        lines: [{ productId: 'prod-1', quantity: 1, unitPrice: 10 }],
-      });
+      } as never)).rejects.toThrow();
+      expect(mockCreate).not.toHaveBeenCalled();
     });
 
     it('validates at least one line is required', async () => {
@@ -110,6 +111,7 @@ describe('orders router', () => {
       await expect(
         caller.sales.orders.create({
           customerId: 'cust-1',
+          warehouseId: 'warehouse-1',
           lines: [],
         })
       ).rejects.toThrow();
@@ -210,7 +212,7 @@ describe('orders router', () => {
       });
 
       expect(result.status).toBe('CONFIRMED');
-      expect(mockUpdateStatus).toHaveBeenCalledWith('org-456', 'order-123', 'CONFIRMED');
+      expect(mockUpdateStatus).toHaveBeenCalledWith('org-456', 'order-123', 'CONFIRMED', 'user-123');
     });
 
     it('validates status is valid enum value', async () => {
@@ -219,9 +221,41 @@ describe('orders router', () => {
       await expect(
         caller.sales.orders.updateStatus({
           id: 'order-123',
-          status: 'INVALID' as any,
+          status: 'INVALID' as never,
         })
       ).rejects.toThrow();
+    });
+  });
+
+  describe('reverseShipment', () => {
+    it('passes the tenant, order, normalized reason, and actor to the guarded workflow', async () => {
+      const caller = createCaller({ user: authenticatedUser });
+      mockReverseShipment.mockResolvedValue({ id: 'order-123', status: 'CONFIRMED' });
+
+      const result = await caller.sales.orders.reverseShipment({
+        id: 'order-123',
+        reason: '  Carrier pickup was recorded in error  ',
+      });
+
+      expect(result.status).toBe('CONFIRMED');
+      expect(mockReverseShipment).toHaveBeenCalledWith(
+        'org-456',
+        'order-123',
+        'Carrier pickup was recorded in error',
+        'user-123'
+      );
+    });
+
+    it('requires sales order update permission', async () => {
+      const caller = createCaller({
+        user: { ...authenticatedUser, role: 'VIEWER', permissions: [] },
+      });
+
+      await expect(caller.sales.orders.reverseShipment({
+        id: 'order-123',
+        reason: 'Carrier error',
+      })).rejects.toThrow('Insufficient permissions');
+      expect(mockReverseShipment).not.toHaveBeenCalled();
     });
   });
 
@@ -243,6 +277,15 @@ describe('orders router', () => {
       });
 
       expect(result.total).toBe(95);
+      expect(mockUpdateLines).toHaveBeenCalledWith(
+        'org-456',
+        'order-123',
+        [
+          { productId: 'prod-1', quantity: 3, unitPrice: 15 },
+          { productId: 'prod-2', quantity: 1, unitPrice: 50 },
+        ],
+        'user-123'
+      );
     });
   });
 
@@ -261,6 +304,12 @@ describe('orders router', () => {
       });
 
       expect(result.notes).toBe('Updated');
+      expect(mockUpdate).toHaveBeenCalledWith(
+        'org-456',
+        'order-123',
+        { notes: 'Updated' },
+        'user-123'
+      );
     });
   });
 });

@@ -1,88 +1,87 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { signAccessToken, verifyAccessToken, generateRefreshToken } from './jwt';
+import jwt from 'jsonwebtoken';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  AuthConfigurationError,
+  generateRefreshToken,
+  generateTokenFamily,
+  hashRefreshToken,
+  signAccessToken,
+  validateAuthConfiguration,
+  verifyAccessToken,
+} from './jwt';
 
-describe('jwt', () => {
-  const mockPayload = {
-    sub: 'user-123',
-    orgId: 'org-456',
-    email: 'test@example.com',
-    role: 'ADMIN' as const,
-    permissions: ['sales.*', 'inventory.read'],
-  };
+const TEST_SECRET = 'vitest-only-secret-with-at-least-32-characters';
 
-  describe('signAccessToken', () => {
-    it('returns a JWT string', () => {
-      const token = signAccessToken(mockPayload);
+describe('JWT and refresh-token primitives', () => {
+  afterEach(() => vi.unstubAllEnvs());
 
-      expect(typeof token).toBe('string');
-      expect(token.split('.')).toHaveLength(3); // JWT has 3 parts
-    });
+  it('signs and verifies only the user and session-family identity', () => {
+    vi.stubEnv('JWT_SECRET', TEST_SECRET);
+    const token = signAccessToken({ sub: 'user-123', sid: 'family-456' });
 
-    it('encodes the payload data', () => {
-      const token = signAccessToken(mockPayload);
-      const [, payloadPart] = token.split('.');
-      const decoded = JSON.parse(Buffer.from(payloadPart, 'base64url').toString());
-
-      expect(decoded.sub).toBe(mockPayload.sub);
-      expect(decoded.orgId).toBe(mockPayload.orgId);
-      expect(decoded.email).toBe(mockPayload.email);
+    expect(verifyAccessToken(token)).toEqual({
+      sub: 'user-123',
+      sid: 'family-456',
     });
   });
 
-  describe('verifyAccessToken', () => {
-    it('returns payload for valid token', () => {
-      const token = signAccessToken(mockPayload);
-
-      const result = verifyAccessToken(token);
-
-      expect(result).not.toBeNull();
-      expect(result?.sub).toBe(mockPayload.sub);
-      expect(result?.orgId).toBe(mockPayload.orgId);
-      expect(result?.email).toBe(mockPayload.email);
-      expect(result?.role).toBe(mockPayload.role);
-      expect(result?.permissions).toEqual(mockPayload.permissions);
+  it('rejects a token signed with a non-allowlisted algorithm', () => {
+    vi.stubEnv('JWT_SECRET', TEST_SECRET);
+    const token = jwt.sign({ sub: 'user-123', sid: 'family-456' }, TEST_SECRET, {
+      algorithm: 'HS384',
+      audience: 'sapsucks-web',
+      issuer: 'sapsucks',
     });
 
-    it('returns null for invalid token', () => {
-      const result = verifyAccessToken('invalid.token.here');
-
-      expect(result).toBeNull();
-    });
-
-    it('returns null for tampered token', () => {
-      const token = signAccessToken(mockPayload);
-      const tamperedToken = token.slice(0, -5) + 'XXXXX';
-
-      const result = verifyAccessToken(tamperedToken);
-
-      expect(result).toBeNull();
-    });
-
-    it('returns null for empty token', () => {
-      const result = verifyAccessToken('');
-
-      expect(result).toBeNull();
-    });
+    expect(verifyAccessToken(token)).toBeNull();
   });
 
-  describe('generateRefreshToken', () => {
-    it('returns a string', () => {
-      const token = generateRefreshToken();
+  it('rejects malformed, empty, and incomplete tokens', () => {
+    vi.stubEnv('JWT_SECRET', TEST_SECRET);
+    expect(verifyAccessToken('')).toBeNull();
+    expect(verifyAccessToken('invalid.token.here')).toBeNull();
 
-      expect(typeof token).toBe('string');
+    const token = jwt.sign({ sub: 'user-123' }, TEST_SECRET, {
+      algorithm: 'HS256',
+      audience: 'sapsucks-web',
+      issuer: 'sapsucks',
     });
+    expect(verifyAccessToken(token)).toBeNull();
+  });
 
-    it('returns a 64-character hex string', () => {
-      const token = generateRefreshToken();
+  it('fails closed when JWT_SECRET is missing', () => {
+    vi.stubEnv('JWT_SECRET', '');
+    expect(() => validateAuthConfiguration()).toThrow(AuthConfigurationError);
+    expect(() => signAccessToken({ sub: 'user', sid: 'family' })).toThrow(
+      'JWT_SECRET is required'
+    );
+  });
 
-      expect(token).toMatch(/^[a-f0-9]{64}$/);
-    });
+  it('rejects short and known example secrets', () => {
+    vi.stubEnv('JWT_SECRET', 'too-short');
+    expect(() => validateAuthConfiguration()).toThrow(AuthConfigurationError);
 
-    it('generates unique tokens each time', () => {
-      const token1 = generateRefreshToken();
-      const token2 = generateRefreshToken();
+    vi.stubEnv('JWT_SECRET', 'development-secret-change-in-production');
+    expect(() => validateAuthConfiguration()).toThrow(AuthConfigurationError);
+  });
 
-      expect(token1).not.toBe(token2);
-    });
+  it('generates high-entropy opaque refresh tokens and families', () => {
+    const token1 = generateRefreshToken();
+    const token2 = generateRefreshToken();
+    const family1 = generateTokenFamily();
+    const family2 = generateTokenFamily();
+
+    expect(token1).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(token1).not.toBe(token2);
+    expect(family1).not.toBe(family2);
+  });
+
+  it('stores a deterministic one-way representation of refresh tokens', () => {
+    const token = 'refresh-secret';
+    const hash = hashRefreshToken(token);
+
+    expect(hash).toMatch(/^[a-f0-9]{64}$/);
+    expect(hash).not.toContain(token);
+    expect(hashRefreshToken(token)).toBe(hash);
   });
 });

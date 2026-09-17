@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { hashPassword, verifyPassword } from './password';
+import {
+  generateTemporaryPassword,
+  hashPassword,
+  isStrongPassword,
+  passwordStrengthError,
+  verifyPassword,
+} from './password';
 
 describe('password', () => {
   describe('hashPassword', () => {
@@ -45,6 +51,32 @@ describe('password', () => {
       const result = await verifyPassword('', hash);
 
       expect(result).toBe(false);
+    });
+  });
+
+  describe('password policy', () => {
+    it.each([
+      'Short1!',
+      'alllowercase123!',
+      'ALLUPPERCASE123!',
+      'NoNumberSymbols!',
+      'NoSymbolPassword123',
+    ])('rejects a weak password variant', (password) => {
+      expect(passwordStrengthError(password)).toBeTruthy();
+      expect(isStrongPassword(password)).toBe(false);
+    });
+
+    it('accepts a strong password and generates policy-compliant temporary passwords', () => {
+      expect(isStrongPassword('A-DifferentPassword123!')).toBe(true);
+      for (let sample = 0; sample < 20; sample += 1) {
+        expect(isStrongPassword(generateTemporaryPassword())).toBe(true);
+      }
+    });
+
+    it('rejects values exceeding the bcrypt byte boundary', () => {
+      expect(passwordStrengthError(`Aa1!${'é'.repeat(35)}`)).toContain(
+        'UTF-8 bytes'
+      );
     });
   });
 });

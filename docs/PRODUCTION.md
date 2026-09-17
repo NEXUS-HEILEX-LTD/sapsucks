@@ -1,0 +1,127 @@
+# Production deployment
+
+This document defines the minimum supported production posture for SAPSucks.
+The application is not ready to receive traffic until every check below passes.
+
+## Required platform
+
+- Node.js 22.18.0 and pnpm 11.19.0, or the pinned container image.
+- PostgreSQL 16 with encrypted transport, private networking, automated backups,
+  point-in-time recovery, and a dedicated least-privilege application role.
+- An HTTPS reverse proxy or ingress. Production refresh cookies are `Secure`,
+  `HttpOnly`, `SameSite=Strict`, and cannot work over plain HTTP.
+- A secrets manager. Never store `JWT_SECRET`, `DATABASE_URL`, database
+  passwords, backups, or environment files in the image or repository.
+- Edge or ingress rate limiting when more than one application replica is used.
+  The application limiter is deliberately bounded and per-process.
+
+## Secrets and environment
+
+Generate a JWT secret with at least 32 random characters:
+
+```sh
+openssl rand -base64 48
+```
+
+Set `JWT_SECRET`, `DATABASE_URL`, and the environment documented in
+`.env.example`. `JWT_SECRET` has no fallback and known example values are
+rejected. Rotate it through a coordinated deployment; rotation invalidates all
+access tokens, while refresh-cookie sessions can obtain new access tokens only
+after the new version is live.
+
+Set `TRUST_PROXY=true` only if clients cannot reach the application except
+through a controlled proxy that overwrites `X-Forwarded-For`. Otherwise leave
+it false.
+
+## Owner credential recovery
+
+- Onboard production organizations through `/register`. The newly registered
+  owner must save the one-time recovery code in an approved password manager or
+  secure offline escrow before leaving the confirmation screen.
+- The code is a 256-bit bearer secret. SAPSucks stores only a domain-separated
+  SHA-256 digest, never logs either the plaintext or digest, and cannot display
+  the code again. Anyone holding the code and owner email can reset that owner,
+  so protect it separately from the password and database backups.
+- `/recover-account` is intentionally limited to an organization's sole active,
+  non-deleted owner. A successful recovery atomically changes the password,
+  revokes all refresh sessions, consumes the old code, returns one replacement
+  code, and records a secret-free audit event.
+- A signed-in owner can use Account security → Owner recovery to establish or
+  replace a code after confirming the current password. This supports legacy or
+  demo-seeded organizations and lost-code rotation without printing a secret in
+  seed/deployment logs; it does not revoke otherwise valid sessions.
+- Recovery attempts are application-rate-limited. Enforce an additional
+  distributed rate limit at the trusted ingress for multi-replica deployments,
+  and alert on `auth.rate_limited` plus `OWNER_CREDENTIAL_RECOVERY` events.
+- If both the owner password and recovery code are lost, there is no email or
+  support bypass. Follow an approved, audited database recovery procedure rather
+  than weakening the public endpoint.
+
+## Database deployment
+
+Never use `prisma db push` in production. Back up the database, review the SQL
+in every migration, then run exactly once per release:
+
+```sh
+pnpm db:migrate:deploy
+```
+
+The container image exposes a dedicated `migration` target. `docker compose`
+runs it to completion before starting the application. On Kubernetes or a
+similar platform, run that target as a pre-deployment Job and stop the rollout
+if it fails.
+
+Schema migrations must be backward compatible during rolling deployments.
+Destructive column and table removal requires a later release after all old
+application instances have been removed and backups have been verified.
+
+## Container deployment
+
+Create a local `.env` containing strong `POSTGRES_PASSWORD` and `JWT_SECRET`
+values, then build and start:
+
+```sh
+docker compose build --pull
+docker compose up -d
+docker compose ps
+```
+
+Put an HTTPS proxy in front of port 8877. Do not publish PostgreSQL. The
+application runs as non-root with Linux capabilities dropped. The image
+liveness probe uses `/api/health`; the load balancer should use `/api/ready`.
+
+## Release gates
+
+Every release must pass:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm exec prisma validate
+pnpm db:generate
+pnpm lint
+pnpm typecheck
+pnpm test:coverage
+pnpm build
+pnpm audit --prod --audit-level high
+docker build --target migration .
+docker build --target runner .
+```
+
+Also prove migration from the current production schema on a restored database,
+two-tenant isolation tests, authentication/authorization tests, and an HTTPS
+browser smoke test covering registration recovery-code capture, owner recovery,
+login, refresh, logout, and one critical ERP flow.
+
+## Backups and recovery
+
+- Enable encrypted daily base backups and continuous WAL archiving or the
+  managed PostgreSQL equivalent.
+- Define business-approved RPO and RTO values before launch.
+- Keep backups in a separate account or security boundary with retention locks.
+- Perform and record a restore drill at least quarterly and before destructive
+  migrations.
+- Treat database backups as secrets because they contain password hashes,
+  refresh-token hashes, customer data, and financial records.
+
+See `docs/RUNBOOK.md` for health checks, incident response, rollback, and
+session revocation.

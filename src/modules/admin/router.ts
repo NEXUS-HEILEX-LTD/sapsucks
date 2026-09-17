@@ -1,0 +1,306 @@
+import { z } from 'zod';
+import { Prisma } from '@prisma/client';
+import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
+import { db } from '@/shared/db/client';
+import { DomainError } from '@/shared/domain';
+import { writeAudit } from '@/shared/db/erp';
+import { passwordStrengthError } from '@/core/auth/password';
+import { AdminUserService, isSupportedPermission } from './user-service';
+
+const roleSchema = z.enum(['OWNER', 'ADMIN', 'SALES_MANAGER', 'SALES_REP', 'WAREHOUSE', 'ACCOUNTANT', 'VIEWER']);
+const documentPrefixSchema = z
+  .string()
+  .trim()
+  .regex(
+    /^[A-Z0-9][A-Z0-9-]{0,9}$/,
+    'Document prefixes must contain 1-10 uppercase letters, numbers, or hyphens'
+  );
+const permissionSchema = z
+  .string()
+  .trim()
+  .refine(isSupportedPermission, 'Invalid permission format');
+const strongPasswordSchema = z.string().superRefine((password, ctx) => {
+  const message = passwordStrengthError(password);
+  if (message) ctx.addIssue({ code: 'custom', message });
+});
+const settingsSchema = z.object({
+  currency: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z]{3}$/, 'Currency must be a three-letter ISO code')
+    .transform((currency) => currency.toUpperCase())
+    .optional(),
+  locale: z.string().min(2).optional(),
+  timezone: z.string().min(1).optional(),
+  fiscalYearStartMonth: z.number().int().min(1).max(12).optional(),
+  taxRate: z.number().min(0).max(100).optional(),
+  defaultWarehouseId: z.string().nullable().optional(),
+  defaultPriceListId: z.string().nullable().optional(),
+  documentPrefixes: z
+    .object({
+      quote: documentPrefixSchema.optional(),
+      order: documentPrefixSchema.optional(),
+      invoice: documentPrefixSchema.optional(),
+      purchaseOrder: documentPrefixSchema.optional(),
+    })
+    .strict()
+    .optional(),
+}).strict();
+const slugSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(63)
+  .regex(
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
+    'Slug must use lowercase kebab-case'
+  );
+
+const adminUserService = new AdminUserService();
+
+function settingsRecord(settings: Prisma.JsonValue): Record<string, unknown> {
+  return typeof settings === 'object' && settings && !Array.isArray(settings)
+    ? (settings as Record<string, unknown>)
+    : {};
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'P2002'
+  );
+}
+
+const organizationRouter = createTRPCRouter({
+  get: permissionProcedure('settings.read').query(({ ctx }) => db.organization.findUniqueOrThrow({ where: { id: ctx.user.orgId } })),
+  update: permissionProcedure('settings.update')
+    .input(z.object({
+      name: z.string().trim().min(1).optional(),
+      slug: slugSchema.optional(),
+      settings: settingsSchema.optional(),
+    }).strict())
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await db.$transaction(async (tx) => {
+          const existing = await tx.organization.findUniqueOrThrow({
+            where: { id: ctx.user.orgId },
+          });
+          if (input.slug && input.slug !== existing.slug) {
+            const conflict = await tx.organization.findUnique({
+              where: { slug: input.slug },
+              select: { id: true },
+            });
+            if (conflict) {
+              throw new DomainError('Organization slug is already in use', 'CONFLICT');
+            }
+          }
+          if (input.settings?.defaultWarehouseId) {
+            const warehouse = await tx.invWarehouse.findFirst({
+              where: {
+                id: input.settings.defaultWarehouseId,
+                orgId: ctx.user.orgId,
+                isActive: true,
+                deletedAt: null,
+              },
+            });
+            if (!warehouse) throw new DomainError('Default warehouse not found', 'NOT_FOUND');
+          }
+          if (input.settings?.defaultPriceListId) {
+            const list = await tx.salesPriceList.findFirst({
+              where: {
+                id: input.settings.defaultPriceListId,
+                orgId: ctx.user.orgId,
+                isActive: true,
+              },
+            });
+            if (!list) throw new DomainError('Default price list not found', 'NOT_FOUND');
+          }
+
+          const currentSettings = settingsRecord(existing.settings);
+          const currentCurrency =
+            typeof currentSettings.currency === 'string' &&
+            /^[A-Za-z]{3}$/.test(currentSettings.currency.trim())
+              ? currentSettings.currency.trim().toUpperCase()
+              : 'USD';
+          const requestedCurrency = input.settings?.currency;
+          if (requestedCurrency && requestedCurrency !== currentCurrency) {
+            const currencyBearingRecords = await Promise.all([
+              tx.salesQuote.findFirst({
+                where: { orgId: ctx.user.orgId },
+                select: { id: true },
+              }),
+              tx.salesOrder.findFirst({
+                where: { orgId: ctx.user.orgId },
+                select: { id: true },
+              }),
+              tx.salesInvoice.findFirst({
+                where: { orgId: ctx.user.orgId },
+                select: { id: true },
+              }),
+              tx.salesPriceList.findFirst({
+                where: { orgId: ctx.user.orgId },
+                select: { id: true },
+              }),
+              tx.purOrder.findFirst({
+                where: { orgId: ctx.user.orgId },
+                select: { id: true },
+              }),
+              tx.purBill.findFirst({
+                where: { orgId: ctx.user.orgId },
+                select: { id: true },
+              }),
+              tx.finJournal.findFirst({
+                where: { orgId: ctx.user.orgId },
+                select: { id: true },
+              }),
+            ]);
+            if (currencyBearingRecords.some(Boolean)) {
+              throw new DomainError(
+                'Base currency cannot change after pricing or transaction activity exists',
+                'CONFLICT'
+              );
+            }
+          }
+
+          const currentPrefixes = settingsRecord(
+            currentSettings.documentPrefixes as Prisma.JsonValue
+          );
+          const nextSettings = input.settings
+            ? {
+                ...currentSettings,
+                ...input.settings,
+                ...(input.settings.documentPrefixes
+                  ? {
+                      documentPrefixes: {
+                        ...currentPrefixes,
+                        ...input.settings.documentPrefixes,
+                      },
+                    }
+                  : {}),
+              }
+            : undefined;
+          const updated = await tx.organization.update({
+            where: { id: ctx.user.orgId },
+            data: {
+              name: input.name,
+              slug: input.slug,
+              settings: nextSettings as Prisma.InputJsonValue | undefined,
+            },
+          });
+          await writeAudit(tx, {
+            orgId: ctx.user.orgId,
+            userId: ctx.user.id,
+            entityType: 'Organization',
+            entityId: ctx.user.orgId,
+            action: 'UPDATE',
+            oldValues: { slug: existing.slug, currency: currentCurrency },
+            newValues: {
+              slug: updated.slug,
+              currency: requestedCurrency ?? currentCurrency,
+            },
+          });
+          return updated;
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      } catch (error) {
+        if (isUniqueConstraintError(error)) {
+          throw new DomainError('Organization slug is already in use', 'CONFLICT');
+        }
+        throw error;
+      }
+    }),
+});
+
+const usersRouter = createTRPCRouter({
+  list: permissionProcedure('users.read')
+    .input(z.object({ search: z.string().optional(), isActive: z.boolean().optional() }).default({}))
+    .query(({ ctx, input }) => db.user.findMany({
+      where: {
+        orgId: ctx.user.orgId,
+        ...(input.isActive === undefined ? {} : { isActive: input.isActive }),
+        ...(input.search ? { OR: [
+          { name: { contains: input.search, mode: 'insensitive' } },
+          { email: { contains: input.search, mode: 'insensitive' } },
+        ] } : {}),
+      },
+      select: { id: true, email: true, name: true, role: true, permissions: true, isActive: true, mustChangePassword: true, lastLoginAt: true, createdAt: true },
+      orderBy: { name: 'asc' },
+    })),
+  create: permissionProcedure('users.create')
+    .input(z.object({
+      email: z.string().trim().email().max(254),
+      name: z.string().trim().min(1).max(120),
+      password: strongPasswordSchema,
+      role: roleSchema.default('VIEWER'),
+      permissions: z.array(permissionSchema).max(100).default([]),
+    }).strict())
+    .mutation(({ ctx, input }) => adminUserService.create(
+      { id: ctx.user.id, orgId: ctx.user.orgId },
+      input
+    )),
+  update: permissionProcedure('users.update')
+    .input(z.object({
+      id: z.string(),
+      name: z.string().trim().min(1).max(120).optional(),
+      role: roleSchema.optional(),
+      permissions: z.array(permissionSchema).max(100).optional(),
+      isActive: z.boolean().optional(),
+    }).strict())
+    .mutation(({ ctx, input }) => adminUserService.update(
+      { id: ctx.user.id, orgId: ctx.user.orgId },
+      input
+    )),
+  deactivate: permissionProcedure('users.update')
+    .input(z.object({ id: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      await adminUserService.deactivate(
+        { id: ctx.user.id, orgId: ctx.user.orgId },
+        input.id
+      );
+      return { success: true };
+    }),
+  resetPassword: permissionProcedure('users.update')
+    .input(z.object({
+      id: z.string(),
+      temporaryPassword: strongPasswordSchema.optional(),
+    }).strict())
+    .mutation(async ({ ctx, input }) => {
+      const result = await adminUserService.resetPassword(
+        { id: ctx.user.id, orgId: ctx.user.orgId },
+        input
+      );
+      return {
+        userId: result.user.id,
+        mustChangePassword: result.user.mustChangePassword,
+        temporaryPassword: result.temporaryPassword,
+      };
+    }),
+});
+
+const auditRouter = createTRPCRouter({
+  list: permissionProcedure('audit.read')
+    .input(z.object({
+      page: z.number().int().min(1).default(1),
+      pageSize: z.number().int().min(1).max(100).default(50),
+      entityType: z.string().optional(),
+      userId: z.string().optional(),
+      fromDate: z.date().optional(),
+      toDate: z.date().optional(),
+    }))
+    .query(async ({ ctx, input }) => {
+      const where: Prisma.AuditLogWhereInput = {
+        orgId: ctx.user.orgId,
+        ...(input.entityType ? { entityType: input.entityType } : {}),
+        ...(input.userId ? { userId: input.userId } : {}),
+        ...(input.fromDate || input.toDate ? { timestamp: { ...(input.fromDate ? { gte: input.fromDate } : {}), ...(input.toDate ? { lte: input.toDate } : {}) } } : {}),
+      };
+      const [data, total] = await Promise.all([
+        db.auditLog.findMany({ where, include: { user: { select: { id: true, name: true, email: true } } }, orderBy: { timestamp: 'desc' }, skip: (input.page - 1) * input.pageSize, take: input.pageSize }),
+        db.auditLog.count({ where }),
+      ]);
+      return { data, total, page: input.page, pageSize: input.pageSize, totalPages: Math.ceil(total / input.pageSize) };
+    }),
+});
+
+export const adminRouter = createTRPCRouter({ organization: organizationRouter, users: usersRouter, audit: auditRouter });

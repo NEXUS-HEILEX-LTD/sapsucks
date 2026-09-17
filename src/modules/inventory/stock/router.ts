@@ -1,13 +1,29 @@
 import { z } from 'zod';
-import { createTRPCRouter, protectedProcedure } from '@/server/trpc/trpc';
+import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { StockService } from './service';
+import { DomainError } from '@/shared/domain';
 
 const stockService = new StockService();
 
-const movementTypeSchema = z.enum(['IN', 'OUT', 'TRANSFER', 'ADJUSTMENT']);
+const adjustmentMovementTypeSchema = z.enum(['IN', 'OUT', 'ADJUSTMENT']);
+const movementTypeSchema = z.enum([
+  'IN',
+  'OUT',
+  'TRANSFER',
+  'ADJUSTMENT',
+  'RESERVE',
+  'UNRESERVE',
+]);
+
+const referenceFields = {
+  reason: z.string().max(500).optional(),
+  notes: z.string().max(2_000).optional(),
+  referenceId: z.string().optional(),
+  referenceType: z.string().max(100).optional(),
+};
 
 export const stockRouter = createTRPCRouter({
-  getStock: protectedProcedure
+  getStock: permissionProcedure('inventory.stock.read')
     .input(
       z.object({
         warehouseId: z.string(),
@@ -18,86 +34,65 @@ export const stockRouter = createTRPCRouter({
       return stockService.getStock(ctx.user.orgId, input.warehouseId, input.productId);
     }),
 
-  getStockByProduct: protectedProcedure
+  getStockByProduct: permissionProcedure('inventory.stock.read')
     .input(z.object({ productId: z.string() }))
     .query(async ({ ctx, input }) => {
       return stockService.getStockByProduct(ctx.user.orgId, input.productId);
     }),
 
-  getStockByWarehouse: protectedProcedure
+  getStockByWarehouse: permissionProcedure('inventory.stock.read')
     .input(z.object({ warehouseId: z.string() }))
     .query(async ({ ctx, input }) => {
       return stockService.getStockByWarehouse(ctx.user.orgId, input.warehouseId);
     }),
 
-  adjust: protectedProcedure
+  adjust: permissionProcedure('inventory.stock.adjust')
     .input(
       z.object({
         warehouseId: z.string(),
         productId: z.string(),
-        quantity: z.number().min(0.01, 'Quantity must be positive'),
-        type: movementTypeSchema,
-        reason: z.string().optional(),
-        referenceId: z.string().optional(),
-        referenceType: z.string().optional(),
+        quantity: z.number().finite(),
+        type: adjustmentMovementTypeSchema,
+        ...referenceFields,
+      }).superRefine((input, context) => {
+        if (input.quantity === 0) {
+          context.addIssue({
+            code: 'custom',
+            path: ['quantity'],
+            message: 'Quantity must be non-zero',
+          });
+        }
+        if (input.type !== 'ADJUSTMENT' && input.quantity < 0) {
+          context.addIssue({
+            code: 'custom',
+            path: ['quantity'],
+            message: 'Quantity must be positive',
+          });
+        }
       })
     )
     .mutation(async ({ ctx, input }) => {
-      return stockService.adjustStock(ctx.user.orgId, input);
+      return stockService.adjustStock(ctx.user.orgId, ctx.user.id, input);
     }),
 
-  reserve: protectedProcedure
-    .input(
-      z.object({
-        warehouseId: z.string(),
-        productId: z.string(),
-        quantity: z.number().min(0.01, 'Quantity must be positive'),
-      })
-    )
-    .mutation(async ({ ctx, input }) => {
-      return stockService.reserve(
-        ctx.user.orgId,
-        input.warehouseId,
-        input.productId,
-        input.quantity
-      );
-    }),
-
-  release: protectedProcedure
-    .input(
-      z.object({
-        warehouseId: z.string(),
-        productId: z.string(),
-        quantity: z.number().min(0.01, 'Quantity must be positive'),
-      })
-    )
-    .mutation(async ({ ctx, input }) => {
-      return stockService.release(
-        ctx.user.orgId,
-        input.warehouseId,
-        input.productId,
-        input.quantity
-      );
-    }),
-
-  transfer: protectedProcedure
+  transfer: permissionProcedure('inventory.stock.transfer')
     .input(
       z.object({
         fromWarehouseId: z.string(),
         toWarehouseId: z.string(),
         productId: z.string(),
         quantity: z.number().min(0.01, 'Quantity must be positive'),
-        reason: z.string().optional(),
+        ...referenceFields,
       })
     )
     .mutation(async ({ ctx, input }) => {
       if (input.fromWarehouseId === input.toWarehouseId) {
-        throw new Error('Cannot transfer to the same warehouse');
+        throw new DomainError('Cannot transfer to the same warehouse');
       }
       return stockService.transfer(ctx.user.orgId, input);
     }),
 
-  getMovements: protectedProcedure
+  getMovements: permissionProcedure('inventory.stock.read')
     .input(
       z.object({
         productId: z.string().optional(),

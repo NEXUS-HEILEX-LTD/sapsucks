@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { hasPermission, ROLE_PERMISSIONS } from './index';
+import {
+  getEffectivePermissions,
+  hasPermission,
+  ROLE_PERMISSIONS,
+} from './index';
 
 describe('permissions', () => {
   describe('hasPermission', () => {
@@ -83,6 +87,15 @@ describe('permissions', () => {
       expect(hasPermission(permissions, 'finance.ar.read')).toBe(true);
       expect(hasPermission(permissions, 'finance.journals.post')).toBe(false);
     });
+
+    it('treats a module read shorthand as read access to module entities', () => {
+      expect(
+        hasPermission(['inventory.read'], 'inventory.products.read')
+      ).toBe(true);
+      expect(
+        hasPermission(['inventory.read'], 'inventory.products.update')
+      ).toBe(false);
+    });
   });
 
   describe('ROLE_PERMISSIONS', () => {
@@ -106,6 +119,18 @@ describe('permissions', () => {
       const accountant = ROLE_PERMISSIONS.ACCOUNTANT;
 
       expect(accountant).toContain('finance.*');
+    });
+  });
+
+  describe('getEffectivePermissions', () => {
+    it('merges role and explicit user permissions without duplicates', () => {
+      expect(
+        getEffectivePermissions('VIEWER', [
+          '*.read',
+          'sales.orders.create',
+          '',
+        ])
+      ).toEqual(['*.read', 'sales.orders.create']);
     });
   });
 });

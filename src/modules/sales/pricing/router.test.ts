@@ -84,9 +84,11 @@ describe('pricing router', () => {
         });
 
         expect(result.id).toBe('pl-789');
-        expect(mockCreatePriceList).toHaveBeenCalledWith('org-456', {
-          name: 'Standard',
-        });
+        expect(mockCreatePriceList).toHaveBeenCalledWith(
+          'org-456',
+          { name: 'Standard' },
+          'user-123'
+        );
       });
     });
 
@@ -169,9 +171,12 @@ describe('pricing router', () => {
         });
 
         expect(result.name).toBe('Updated');
-        expect(mockUpdatePriceList).toHaveBeenCalledWith('org-456', 'pl-123', {
-          name: 'Updated',
-        });
+        expect(mockUpdatePriceList).toHaveBeenCalledWith(
+          'org-456',
+          'pl-123',
+          { name: 'Updated' },
+          'user-123'
+        );
       });
     });
 
@@ -186,7 +191,7 @@ describe('pricing router', () => {
         });
 
         expect(result.success).toBe(true);
-        expect(mockDeletePriceList).toHaveBeenCalledWith('org-456', 'pl-123');
+        expect(mockDeletePriceList).toHaveBeenCalledWith('org-456', 'pl-123', 'user-123');
       });
     });
   });
@@ -212,10 +217,13 @@ describe('pricing router', () => {
         });
 
         expect(result.unitPrice).toBe(29.99);
-        expect(mockSetPrice).toHaveBeenCalledWith('pl-1', 'prod-1', {
-          unitPrice: 29.99,
-          minQuantity: 1,
-        });
+        expect(mockSetPrice).toHaveBeenCalledWith(
+          'org-456',
+          'pl-1',
+          'prod-1',
+          { unitPrice: 29.99, minQuantity: 1 },
+          'user-123'
+        );
       });
     });
 
@@ -236,7 +244,7 @@ describe('pricing router', () => {
         });
 
         expect(result?.unitPrice).toBe(25.0);
-        expect(mockGetPrice).toHaveBeenCalledWith('pl-1', 'prod-1', 15);
+        expect(mockGetPrice).toHaveBeenCalledWith('org-456', 'pl-1', 'prod-1', 15);
       });
     });
 
@@ -269,7 +277,7 @@ describe('pricing router', () => {
         });
 
         expect(result.success).toBe(true);
-        expect(mockRemovePrice).toHaveBeenCalledWith('price-1');
+        expect(mockRemovePrice).toHaveBeenCalledWith('org-456', 'price-1', 'user-123');
       });
     });
 
@@ -289,10 +297,15 @@ describe('pricing router', () => {
 
         expect(result.success).toBe(true);
         expect(result.count).toBe(2);
-        expect(mockBulkSetPrices).toHaveBeenCalledWith('pl-1', [
-          { productId: 'prod-1', unitPrice: 10, minQuantity: 1 },
-          { productId: 'prod-2', unitPrice: 20, minQuantity: 1 },
-        ]);
+        expect(mockBulkSetPrices).toHaveBeenCalledWith(
+          'org-456',
+          'pl-1',
+          [
+            { productId: 'prod-1', unitPrice: 10, minQuantity: 1 },
+            { productId: 'prod-2', unitPrice: 20, minQuantity: 1 },
+          ],
+          'user-123'
+        );
       });
     });
   });

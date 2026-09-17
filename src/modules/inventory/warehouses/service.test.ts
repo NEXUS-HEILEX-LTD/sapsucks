@@ -83,7 +83,7 @@ describe('WarehouseService', () => {
         isActive: true,
       };
 
-      vi.mocked(db.invWarehouse.create).mockResolvedValue(mockWarehouse as any);
+      vi.mocked(db.invWarehouse.create).mockResolvedValue(mockWarehouse as never);
 
       const result = await service.create(orgId, input);
 
@@ -103,7 +103,7 @@ describe('WarehouseService', () => {
         orgId,
         ...input,
         isActive: true,
-      } as any);
+      } as never);
 
       await service.create(orgId, input);
 
@@ -123,7 +123,7 @@ describe('WarehouseService', () => {
         code: 'WH-MAIN',
       };
 
-      vi.mocked(db.invWarehouse.findUnique).mockResolvedValue(mockWarehouse as any);
+      vi.mocked(db.invWarehouse.findUnique).mockResolvedValue(mockWarehouse as never);
 
       const result = await service.getById(orgId, 'wh-1');
 
@@ -141,7 +141,7 @@ describe('WarehouseService', () => {
         code: 'WH-MAIN',
       };
 
-      vi.mocked(db.invWarehouse.findUnique).mockResolvedValue(mockWarehouse as any);
+      vi.mocked(db.invWarehouse.findUnique).mockResolvedValue(mockWarehouse as never);
 
       const result = await service.getByCode(orgId, 'WH-MAIN');
 
@@ -160,7 +160,7 @@ describe('WarehouseService', () => {
         isDefault: true,
       };
 
-      vi.mocked(db.invWarehouse.findFirst).mockResolvedValue(mockWarehouse as any);
+      vi.mocked(db.invWarehouse.findFirst).mockResolvedValue(mockWarehouse as never);
 
       const result = await service.getDefault(orgId);
 
@@ -178,7 +178,7 @@ describe('WarehouseService', () => {
         { id: 'wh-2', name: 'Warehouse B' },
       ];
 
-      vi.mocked(db.invWarehouse.findMany).mockResolvedValue(mockWarehouses as any);
+      vi.mocked(db.invWarehouse.findMany).mockResolvedValue(mockWarehouses as never);
 
       const result = await service.list(orgId);
 
@@ -208,7 +208,7 @@ describe('WarehouseService', () => {
         name: 'Updated Name',
       };
 
-      vi.mocked(db.invWarehouse.update).mockResolvedValue(mockUpdated as any);
+      vi.mocked(db.invWarehouse.update).mockResolvedValue(mockUpdated as never);
 
       const result = await service.update(orgId, 'wh-1', {
         name: 'Updated Name',
@@ -226,7 +226,7 @@ describe('WarehouseService', () => {
       vi.mocked(db.invWarehouse.update).mockResolvedValue({
         id: 'wh-1',
         isDefault: true,
-      } as any);
+      } as never);
 
       await service.update(orgId, 'wh-1', { isDefault: true });
 
@@ -242,7 +242,7 @@ describe('WarehouseService', () => {
       vi.mocked(db.invWarehouse.update).mockResolvedValue({
         id: 'wh-1',
         deletedAt: new Date(),
-      } as any);
+      } as never);
 
       await service.delete(orgId, 'wh-1');
 
@@ -258,7 +258,7 @@ describe('WarehouseService', () => {
       vi.mocked(db.invWarehouse.update).mockResolvedValue({
         id: 'wh-1',
         deletedAt: null,
-      } as any);
+      } as never);
 
       await service.restore(orgId, 'wh-1');
 

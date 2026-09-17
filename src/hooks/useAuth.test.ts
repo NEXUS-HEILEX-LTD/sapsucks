@@ -1,142 +1,96 @@
 /**
  * @vitest-environment jsdom
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { renderHook, act, waitFor } from '@testing-library/react';
-import { useAuth, AuthProvider } from './useAuth';
 import React from 'react';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Mock localStorage
-const localStorageMock = (() => {
-  let store: Record<string, string> = {};
-  return {
-    getItem: vi.fn((key: string) => store[key] || null),
-    setItem: vi.fn((key: string, value: string) => {
-      store[key] = value;
-    }),
-    removeItem: vi.fn((key: string) => {
-      delete store[key];
-    }),
-    clear: vi.fn(() => {
-      store = {};
-    }),
-  };
-})();
+const refreshMutation = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/trpc/session-client', () => ({
+  getSessionClient: () => ({
+    auth: { refresh: { mutate: refreshMutation } },
+  }),
+}));
 
-Object.defineProperty(window, 'localStorage', { value: localStorageMock });
+import { AuthProvider, useAuth } from './useAuth';
+
+const session = {
+  user: {
+    id: 'user-1',
+    email: 'test@example.com',
+    name: 'Test User',
+    orgId: 'org-1',
+    role: 'ADMIN',
+    permissions: ['sales.*'],
+    mustChangePassword: false,
+  },
+  accessToken:
+    'eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDB9.signature-placeholder',
+};
+
+const wrapper = ({ children }: { children: React.ReactNode }) =>
+  React.createElement(AuthProvider, null, children);
 
 describe('useAuth', () => {
   beforeEach(() => {
-    localStorageMock.clear();
     vi.clearAllMocks();
+    localStorage.clear();
   });
 
-  afterEach(() => {
-    localStorageMock.clear();
+  it('starts loading, then remains anonymous when no cookie session exists', async () => {
+    refreshMutation.mockRejectedValue(new Error('UNAUTHORIZED'));
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    expect(result.current.isLoading).toBe(true);
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.user).toBeNull();
+    expect(result.current.isAuthenticated).toBe(false);
   });
 
-  const wrapper = ({ children }: { children: React.ReactNode }) =>
-    React.createElement(AuthProvider, null, children);
+  it('restores a cookie-backed session without writing either token to localStorage', async () => {
+    localStorage.setItem('accessToken', 'legacy-access-token');
+    localStorage.setItem('refreshToken', 'legacy-refresh-token');
+    refreshMutation.mockResolvedValue(session);
 
-  describe('initial state', () => {
-    it('starts with no user when no token in storage', () => {
-      const { result } = renderHook(() => useAuth(), { wrapper });
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.isAuthenticated).toBe(true));
 
-      expect(result.current.user).toBeNull();
-      expect(result.current.isAuthenticated).toBe(false);
-      expect(result.current.isLoading).toBe(false);
-    });
+    expect(result.current.user).toEqual(session.user);
+    expect(result.current.getAccessToken()).toBe(session.accessToken);
+    expect(localStorage.getItem('accessToken')).toBeNull();
+    expect(localStorage.getItem('refreshToken')).toBeNull();
   });
 
-  describe('setAuth', () => {
-    it('stores tokens and user', () => {
-      const { result } = renderHook(() => useAuth(), { wrapper });
+  it('keeps a newly issued access token in memory only', async () => {
+    refreshMutation.mockRejectedValue(new Error('UNAUTHORIZED'));
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
 
-      act(() => {
-        result.current.setAuth({
-          user: {
-            id: 'user-123',
-            email: 'test@example.com',
-            name: 'Test User',
-            orgId: 'org-456',
-            role: 'ADMIN',
-          },
-          accessToken: 'access-token',
-          refreshToken: 'refresh-token',
-        });
-      });
+    act(() => result.current.setAuth(session));
 
-      expect(result.current.user).toEqual({
-        id: 'user-123',
-        email: 'test@example.com',
-        name: 'Test User',
-        orgId: 'org-456',
-        role: 'ADMIN',
-      });
-      expect(result.current.isAuthenticated).toBe(true);
-      expect(localStorageMock.setItem).toHaveBeenCalledWith(
-        'accessToken',
-        'access-token'
-      );
-      expect(localStorageMock.setItem).toHaveBeenCalledWith(
-        'refreshToken',
-        'refresh-token'
-      );
-    });
+    expect(result.current.user).toEqual(session.user);
+    expect(result.current.getAccessToken()).toBe(session.accessToken);
+    expect(localStorage.length).toBe(0);
   });
 
-  describe('clearAuth', () => {
-    it('clears tokens and user', () => {
-      const { result } = renderHook(() => useAuth(), { wrapper });
+  it('clears in-memory authority without needing access to the HttpOnly cookie', async () => {
+    refreshMutation.mockResolvedValue(session);
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.isAuthenticated).toBe(true));
 
-      act(() => {
-        result.current.setAuth({
-          user: {
-            id: 'user-123',
-            email: 'test@example.com',
-            name: 'Test User',
-            orgId: 'org-456',
-            role: 'ADMIN',
-          },
-          accessToken: 'access-token',
-          refreshToken: 'refresh-token',
-        });
-      });
+    act(() => result.current.clearAuth());
 
-      act(() => {
-        result.current.clearAuth();
-      });
-
-      expect(result.current.user).toBeNull();
-      expect(result.current.isAuthenticated).toBe(false);
-      expect(localStorageMock.removeItem).toHaveBeenCalledWith('accessToken');
-      expect(localStorageMock.removeItem).toHaveBeenCalledWith('refreshToken');
-    });
+    expect(result.current.user).toBeNull();
+    expect(result.current.getAccessToken()).toBeNull();
   });
 
-  describe('getAccessToken', () => {
-    it('returns stored access token', () => {
-      localStorageMock.setItem('accessToken', 'stored-token');
+  it('exposes an explicit refresh operation for a live cookie session', async () => {
+    refreshMutation.mockRejectedValueOnce(new Error('UNAUTHORIZED'));
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    refreshMutation.mockResolvedValueOnce(session);
 
-      const { result } = renderHook(() => useAuth(), { wrapper });
-
-      expect(result.current.getAccessToken()).toBe('stored-token');
-    });
-
-    it('returns null when no token stored', () => {
-      const { result } = renderHook(() => useAuth(), { wrapper });
-
-      expect(result.current.getAccessToken()).toBeNull();
-    });
-  });
-
-  describe('getRefreshToken', () => {
-    it('returns stored refresh token', () => {
-      localStorageMock.setItem('refreshToken', 'stored-refresh');
-
-      const { result } = renderHook(() => useAuth(), { wrapper });
-
-      expect(result.current.getRefreshToken()).toBe('stored-refresh');
-    });
+    await expect(result.current.refreshAuth()).resolves.toBe(true);
+    await waitFor(() => expect(result.current.user).toEqual(session.user));
   });
 });

@@ -1,0 +1,503 @@
+import { randomUUID } from 'node:crypto';
+import { PrismaClient } from '@prisma/client';
+import { afterAll, describe, expect, it } from 'vitest';
+import { db } from '@/shared/db/client';
+import { appRouter } from '@/server/trpc/root';
+import { createCallerFactory, type Context } from '@/server/trpc/trpc';
+
+const createCaller = createCallerFactory(appRouter);
+const createdOrganizationIds = new Set<string>();
+
+async function databaseIsAvailable(): Promise<boolean> {
+  if (!process.env.DATABASE_URL) return false;
+
+  const probe = new PrismaClient({ log: [] });
+
+  try {
+    await probe.$queryRaw`SELECT 1`;
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await probe.$disconnect();
+  }
+}
+
+const databaseAvailable = await databaseIsAvailable();
+
+function requestContext(user: Context['user'] = null): Context {
+  return {
+    user,
+    clientIp: '127.0.0.1',
+    refreshToken: null,
+    requestId: `integration-${randomUUID()}`,
+    responseHeaders: new Headers(),
+    userAgent: 'vitest-postgresql-integration',
+  };
+}
+
+function numeric(value: unknown): number {
+  return Number(String(value));
+}
+
+function expectBalancedJournals(
+  journals: Array<{
+    totalDebits: unknown;
+    totalCredits: unknown;
+    lines: Array<{ debit: unknown; credit: unknown }>;
+  }>
+): void {
+  expect(journals.length).toBeGreaterThan(0);
+
+  for (const journal of journals) {
+    const lineDebits = journal.lines.reduce(
+      (total, line) => total + numeric(line.debit),
+      0
+    );
+    const lineCredits = journal.lines.reduce(
+      (total, line) => total + numeric(line.credit),
+      0
+    );
+
+    expect(journal.lines.length).toBeGreaterThanOrEqual(2);
+    expect(lineDebits).toBeCloseTo(lineCredits, 4);
+    expect(numeric(journal.totalDebits)).toBeCloseTo(lineDebits, 4);
+    expect(numeric(journal.totalCredits)).toBeCloseTo(lineCredits, 4);
+  }
+}
+
+afterAll(async () => {
+  try {
+    if (databaseAvailable && createdOrganizationIds.size > 0) {
+      await db.organization.deleteMany({
+        where: { id: { in: [...createdOrganizationIds] } },
+      });
+    }
+  } finally {
+    await db.$disconnect();
+  }
+});
+
+describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
+  it(
+    'preserves tenant, inventory, receivable, payable, journal, and payment invariants',
+    async () => {
+      const runId = randomUUID();
+      const registrationCaller = createCaller(requestContext());
+      const tenantARegistration = await registrationCaller.auth.register({
+        email: `owner-a-${runId}@integration.example`,
+        password: 'Integration-Test-Password-2026!',
+        name: 'Integration Owner A',
+        orgName: `Integration Tenant A ${runId}`,
+      });
+      createdOrganizationIds.add(tenantARegistration.user.orgId);
+
+      const tenantBRegistration = await createCaller(
+        requestContext()
+      ).auth.register({
+        email: `owner-b-${runId}@integration.example`,
+        password: 'Integration-Test-Password-2026!',
+        name: 'Integration Owner B',
+        orgName: `Integration Tenant B ${runId}`,
+      });
+      createdOrganizationIds.add(tenantBRegistration.user.orgId);
+
+      const tenantA = createCaller(requestContext(tenantARegistration.user));
+      const tenantB = createCaller(requestContext(tenantBRegistration.user));
+      const orgId = tenantARegistration.user.orgId;
+
+      const systemAccountCodes = await db.finAccount.findMany({
+        where: { orgId, isSystem: true },
+        select: { id: true, code: true },
+      });
+      expect(systemAccountCodes.map(({ code }) => code)).toEqual(
+        expect.arrayContaining([
+          '1000',
+          '1100',
+          '1200',
+          '1300',
+          '2000',
+          '2100',
+          '2200',
+          '4000',
+          '5000',
+          '5100',
+        ])
+      );
+
+      const warehouse = await tenantA.inventory.warehouses.create({
+        code: `MAIN-${runId.slice(0, 8)}`,
+        name: 'Integration Main Warehouse',
+        isDefault: true,
+      });
+      const product = await tenantA.inventory.products.create({
+        sku: `SKU-${runId}`,
+        name: 'Integration Widget',
+        unit: 'EA',
+        cost: 10,
+      });
+      const customer = await tenantA.sales.customers.create({
+        name: 'Integration Customer',
+        email: `customer-${runId}@integration.example`,
+      });
+      const vendor = await tenantA.purchasing.vendors.create({
+        code: `V-${runId.slice(0, 12)}`,
+        name: 'Integration Vendor',
+        email: `vendor-${runId}@integration.example`,
+      });
+
+      await tenantA.inventory.stock.adjust({
+        warehouseId: warehouse.id,
+        productId: product.id,
+        quantity: 20,
+        type: 'IN',
+        reason: 'Integration opening stock',
+      });
+
+      const order = await tenantA.sales.orders.create({
+        customerId: customer.id,
+        warehouseId: warehouse.id,
+        taxRate: 10,
+        lines: [{ productId: product.id, quantity: 4, unitPrice: 25 }],
+      });
+      expect(numeric(order.total)).toBe(110);
+
+      await tenantA.sales.orders.updateStatus({
+        id: order.id,
+        status: 'CONFIRMED',
+      });
+      const reservedStock = await tenantA.inventory.stock.getStock({
+        warehouseId: warehouse.id,
+        productId: product.id,
+      });
+      expect(numeric(reservedStock?.quantity)).toBe(20);
+      expect(numeric(reservedStock?.reserved)).toBe(4);
+      expect(numeric(reservedStock?.available)).toBe(16);
+
+      await tenantA.sales.orders.updateStatus({
+        id: order.id,
+        status: 'SHIPPED',
+      });
+      const shippedStock = await tenantA.inventory.stock.getStock({
+        warehouseId: warehouse.id,
+        productId: product.id,
+      });
+      expect(numeric(shippedStock?.quantity)).toBe(16);
+      expect(numeric(shippedStock?.reserved)).toBe(0);
+      expect(numeric(shippedStock?.available)).toBe(16);
+
+      const correctedOrder = await tenantA.sales.orders.reverseShipment({
+        id: order.id,
+        reason: 'Integration shipment correction',
+      });
+      expect(correctedOrder.status).toBe('CONFIRMED');
+      const correctedStock = await tenantA.inventory.stock.getStock({
+        warehouseId: warehouse.id,
+        productId: product.id,
+      });
+      expect(numeric(correctedStock?.quantity)).toBe(20);
+      expect(numeric(correctedStock?.reserved)).toBe(4);
+      expect(numeric(correctedStock?.available)).toBe(16);
+
+      await tenantA.sales.orders.updateStatus({
+        id: order.id,
+        status: 'SHIPPED',
+      });
+      const reshippedStock = await tenantA.inventory.stock.getStock({
+        warehouseId: warehouse.id,
+        productId: product.id,
+      });
+      expect(numeric(reshippedStock?.quantity)).toBe(16);
+      expect(numeric(reshippedStock?.reserved)).toBe(0);
+      expect(numeric(reshippedStock?.available)).toBe(16);
+
+      const dueDate = new Date(Date.now() + 30 * 86_400_000);
+      const invoice = await tenantA.sales.invoices.createFromOrder({
+        orderId: order.id,
+        dueDate,
+      });
+      expect(numeric(invoice.total)).toBe(110);
+      await tenantA.sales.invoices.updateStatus({
+        id: invoice.id,
+        status: 'SENT',
+      });
+
+      const openReceivables = await tenantA.finance.receivables.list({
+        page: 1,
+        pageSize: 20,
+        customerId: customer.id,
+      });
+      expect(openReceivables.total).toBe(1);
+      expect(numeric(openReceivables.data[0]?.balance)).toBe(110);
+      expect(
+        (
+          await tenantB.finance.receivables.list({
+            page: 1,
+            pageSize: 20,
+          })
+        ).total
+      ).toBe(0);
+
+      const customerPayment = await tenantA.finance.payments.createCustomer({
+        customerId: customer.id,
+        amount: 110,
+        method: 'ACH',
+        reference: `AR-${runId}`,
+        date: new Date(),
+        applications: [{ invoiceId: invoice.id, amount: 110 }],
+      });
+      expect(customerPayment.type).toBe('CUSTOMER_PAYMENT');
+      expect(numeric(customerPayment.amount)).toBe(110);
+
+      const paidInvoice = await tenantA.sales.invoices.getById({
+        id: invoice.id,
+      });
+      expect(paidInvoice.status).toBe('PAID');
+      expect(numeric(paidInvoice.paidAmount)).toBe(110);
+      expect(
+        (
+          await tenantA.finance.receivables.list({
+            page: 1,
+            pageSize: 20,
+            customerId: customer.id,
+          })
+        ).total
+      ).toBe(0);
+
+      const purchaseOrder = await tenantA.purchasing.purchaseOrders.create({
+        vendorId: vendor.id,
+        warehouseId: warehouse.id,
+        taxRate: 10,
+        lines: [{ productId: product.id, quantity: 5, unitCost: 8 }],
+      });
+      expect(numeric(purchaseOrder.total)).toBe(44);
+      await tenantA.purchasing.purchaseOrders.updateStatus({
+        id: purchaseOrder.id,
+        status: 'PENDING',
+      });
+      await tenantA.purchasing.purchaseOrders.updateStatus({
+        id: purchaseOrder.id,
+        status: 'APPROVED',
+      });
+      await tenantA.purchasing.purchaseOrders.updateStatus({
+        id: purchaseOrder.id,
+        status: 'SENT',
+      });
+
+      const receiptResult = await tenantA.purchasing.purchaseOrders.receive({
+        id: purchaseOrder.id,
+        warehouseId: warehouse.id,
+        lines: [
+          { lineId: purchaseOrder.lines[0].id, quantity: 5 },
+        ],
+        notes: 'Integration receipt',
+      });
+      expect(receiptResult.order.status).toBe('RECEIVED');
+      expect(numeric(receiptResult.receipt.lines[0].quantityReceived)).toBe(5);
+
+      const receivedStock = await tenantA.inventory.stock.getStock({
+        warehouseId: warehouse.id,
+        productId: product.id,
+      });
+      expect(numeric(receivedStock?.quantity)).toBe(21);
+      expect(numeric(receivedStock?.available)).toBe(21);
+      const receivedProduct = await tenantA.inventory.products.getById({
+        id: product.id,
+      });
+      expect(numeric(receivedProduct?.cost)).toBeCloseTo(9.5238, 4);
+
+      const bill = await tenantA.purchasing.bills.create({
+        vendorId: vendor.id,
+        orderId: purchaseOrder.id,
+        billNumber: `BILL-${runId}`,
+        issueDate: new Date(),
+        dueDate,
+        taxRate: 10,
+        lines: [
+          {
+            orderLineId: purchaseOrder.lines[0].id,
+            quantity: 5,
+            unitCost: 8,
+          },
+        ],
+      });
+      expect(bill.status).toBe('RECEIVED');
+      expect(numeric(bill.total)).toBe(44);
+      const matchedOrderLine = await db.purOrderLine.findUniqueOrThrow({
+        where: { id: purchaseOrder.lines[0].id },
+      });
+      expect(numeric(matchedOrderLine.quantityReceived)).toBe(5);
+      expect(numeric(matchedOrderLine.quantityBilled)).toBe(5);
+
+      const openPayables = await tenantA.finance.payables.list({
+        page: 1,
+        pageSize: 20,
+        vendorId: vendor.id,
+      });
+      expect(openPayables.total).toBe(1);
+      expect(numeric(openPayables.data[0]?.balance)).toBe(44);
+      expect(
+        (
+          await tenantB.finance.payables.list({
+            page: 1,
+            pageSize: 20,
+          })
+        ).total
+      ).toBe(0);
+
+      const vendorPayment = await tenantA.finance.payments.createVendor({
+        vendorId: vendor.id,
+        amount: 44,
+        method: 'ACH',
+        reference: `AP-${runId}`,
+        date: new Date(),
+        applications: [{ billId: bill.id, amount: 44 }],
+      });
+      expect(vendorPayment.type).toBe('VENDOR_PAYMENT');
+      expect(numeric(vendorPayment.amount)).toBe(44);
+
+      const paidBill = await tenantA.purchasing.bills.getById({ id: bill.id });
+      expect(paidBill.status).toBe('PAID');
+      expect(numeric(paidBill.paidAmount)).toBe(44);
+      expect(
+        (
+          await tenantA.finance.payables.list({
+            page: 1,
+            pageSize: 20,
+            vendorId: vendor.id,
+          })
+        ).total
+      ).toBe(0);
+
+      const journals = await db.finJournal.findMany({
+        where: { orgId, status: 'POSTED' },
+        include: { lines: true },
+        orderBy: { createdAt: 'asc' },
+      });
+      expect(journals).toHaveLength(8);
+      expectBalancedJournals(journals);
+
+      const inventoryAccount = systemAccountCodes.find(({ code }) => code === '1200');
+      const equityAccount = systemAccountCodes.find(({ code }) => code === '3000');
+      expect(inventoryAccount).toBeDefined();
+      expect(equityAccount).toBeDefined();
+      await expect(
+        db.$transaction((tx) => tx.finJournal.create({
+          data: {
+            orgId,
+            journalNumber: `INVALID-${runId}`,
+            date: new Date(),
+            status: 'POSTED',
+            description: 'Intentional integration constraint probe',
+            referenceType: 'INTEGRATION_CONSTRAINT_PROBE',
+            referenceId: runId,
+            totalDebits: 1,
+            totalCredits: 1,
+            createdBy: tenantARegistration.user.id,
+            postedAt: new Date(),
+            lines: {
+              create: [
+                { lineNumber: 1, accountId: inventoryAccount!.id, debit: 2, credit: 0 },
+                { lineNumber: 2, accountId: equityAccount!.id, debit: 0, credit: 2 },
+              ],
+            },
+          },
+        }))
+      ).rejects.toThrow(/header\/line totals are inconsistent/);
+
+      const trialBalance = await tenantA.finance.reports.trialBalance({});
+      expect(trialBalance.totalDebit).toBeCloseTo(
+        trialBalance.totalCredit,
+        4
+      );
+      expect(trialBalance.totalDebit).toBe(668);
+      expect(
+        trialBalance.rows.find(({ code }) => code === '1200')?.balance
+      ).toBe(200);
+      expect(
+        trialBalance.rows.find(({ code }) => code === '2200')?.balance
+      ).toBe(0);
+
+      const inventoryValuation = await tenantA.finance.reports.inventoryValuation();
+      expect(inventoryValuation.totalValue).toBe(200);
+
+      const movements = await tenantA.inventory.stock.getMovements({
+        productId: product.id,
+        warehouseId: warehouse.id,
+        limit: 100,
+      });
+      expect(movements.map(({ type }) => type)).toEqual(
+        expect.arrayContaining(['IN', 'RESERVE', 'OUT'])
+      );
+      expect(
+        movements.some(
+          ({ referenceType }) => referenceType === 'PURCHASE_RECEIPT'
+        )
+      ).toBe(true);
+
+      expect(
+        await tenantB.inventory.products.getById({ id: product.id })
+      ).toBeNull();
+      expect(
+        await tenantB.inventory.stock.getStock({
+          warehouseId: warehouse.id,
+          productId: product.id,
+        })
+      ).toBeNull();
+      await expect(
+        tenantB.sales.customers.getById({ id: customer.id })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(
+        tenantB.sales.orders.getById({ id: order.id })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(
+        tenantB.sales.invoices.getById({ id: invoice.id })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(
+        await tenantB.purchasing.vendors.getById({ id: vendor.id })
+      ).toBeNull();
+      expect(
+        await tenantB.purchasing.purchaseOrders.getById({
+          id: purchaseOrder.id,
+        })
+      ).toBeNull();
+      await expect(
+        tenantB.purchasing.bills.getById({ id: bill.id })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(
+        tenantB.finance.payments.getById({ id: customerPayment.id })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+      await expect(
+        tenantB.sales.orders.create({
+          customerId: customer.id,
+          warehouseId: warehouse.id,
+          lines: [{ productId: product.id, quantity: 1, unitPrice: 25 }],
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(
+        tenantB.purchasing.purchaseOrders.create({
+          vendorId: vendor.id,
+          warehouseId: warehouse.id,
+          lines: [{ productId: product.id, quantity: 1, unitCost: 8 }],
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(
+        tenantB.finance.payments.createCustomer({
+          customerId: customer.id,
+          amount: 1,
+          method: 'ACH',
+          date: new Date(),
+          applications: [{ invoiceId: invoice.id, amount: 1 }],
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+      const tenantBTrialBalance = await tenantB.finance.reports.trialBalance(
+        {}
+      );
+      expect(tenantBTrialBalance.totalDebit).toBe(0);
+      expect(tenantBTrialBalance.totalCredit).toBe(0);
+    },
+    60_000
+  );
+});

@@ -5,8 +5,6 @@ const {
   mockGetStockByProduct,
   mockGetStockByWarehouse,
   mockAdjustStock,
-  mockReserve,
-  mockRelease,
   mockTransfer,
   mockGetMovements,
 } = vi.hoisted(() => ({
@@ -14,8 +12,6 @@ const {
   mockGetStockByProduct: vi.fn(),
   mockGetStockByWarehouse: vi.fn(),
   mockAdjustStock: vi.fn(),
-  mockReserve: vi.fn(),
-  mockRelease: vi.fn(),
   mockTransfer: vi.fn(),
   mockGetMovements: vi.fn(),
 }));
@@ -26,8 +22,6 @@ vi.mock('./service', () => ({
     getStockByProduct = mockGetStockByProduct;
     getStockByWarehouse = mockGetStockByWarehouse;
     adjustStock = mockAdjustStock;
-    reserve = mockReserve;
-    release = mockRelease;
     transfer = mockTransfer;
     getMovements = mockGetMovements;
   },
@@ -35,6 +29,7 @@ vi.mock('./service', () => ({
 
 import { appRouter } from '@/server/trpc/root';
 import { createCallerFactory } from '@/server/trpc/trpc';
+import { stockRouter } from './router';
 
 describe('stockRouter', () => {
   const createCaller = createCallerFactory(appRouter);
@@ -49,6 +44,11 @@ describe('stockRouter', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('does not expose aggregate reserve or release mutations', () => {
+    expect(stockRouter._def.procedures).not.toHaveProperty('reserve');
+    expect(stockRouter._def.procedures).not.toHaveProperty('release');
   });
 
   describe('getStock', () => {
@@ -133,7 +133,7 @@ describe('stockRouter', () => {
       });
 
       expect(result.quantity).toBe(150);
-      expect(mockAdjustStock).toHaveBeenCalledWith(orgId, {
+      expect(mockAdjustStock).toHaveBeenCalledWith(orgId, authenticatedUser.id, {
         warehouseId: 'wh-1',
         productId: 'prod-1',
         quantity: 50,
@@ -174,50 +174,6 @@ describe('stockRouter', () => {
           type: 'IN',
         })
       ).rejects.toThrow();
-    });
-  });
-
-  describe('reserve', () => {
-    it('reserves available stock', async () => {
-      const caller = createCaller({ user: authenticatedUser });
-      const mockResult = {
-        id: 'stock-1',
-        reserved: 30,
-        available: 70,
-      };
-
-      mockReserve.mockResolvedValue(mockResult);
-
-      const result = await caller.inventory.stock.reserve({
-        warehouseId: 'wh-1',
-        productId: 'prod-1',
-        quantity: 20,
-      });
-
-      expect(result.reserved).toBe(30);
-      expect(mockReserve).toHaveBeenCalledWith(orgId, 'wh-1', 'prod-1', 20);
-    });
-  });
-
-  describe('release', () => {
-    it('releases reserved stock', async () => {
-      const caller = createCaller({ user: authenticatedUser });
-      const mockResult = {
-        id: 'stock-1',
-        reserved: 10,
-        available: 90,
-      };
-
-      mockRelease.mockResolvedValue(mockResult);
-
-      const result = await caller.inventory.stock.release({
-        warehouseId: 'wh-1',
-        productId: 'prod-1',
-        quantity: 20,
-      });
-
-      expect(result.reserved).toBe(10);
-      expect(mockRelease).toHaveBeenCalledWith(orgId, 'wh-1', 'prod-1', 20);
     });
   });
 

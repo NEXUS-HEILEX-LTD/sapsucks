@@ -1,221 +1,189 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { JournalEntryService } from './service';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const posting = vi.hoisted(() => ({ postJournal: vi.fn(), reverseJournal: vi.fn() }));
+const { tx, writeAudit } = vi.hoisted(() => ({
+  tx: { finJournal: { findFirst: vi.fn(), update: vi.fn() } },
+  writeAudit: vi.fn(),
+}));
 
 vi.mock('@/shared/db/client', () => ({
   db: {
-    finJournalEntry: {
-      create: vi.fn(),
-      findUnique: vi.fn(),
-      findMany: vi.fn(),
-      update: vi.fn(),
-      count: vi.fn(),
-    },
-    finJournalLine: {
-      createMany: vi.fn(),
-    },
-    $transaction: vi.fn((callback) => callback({
-      finJournalEntry: {
-        create: vi.fn(),
-        update: vi.fn(),
-      },
-      finJournalLine: {
-        createMany: vi.fn(),
-      },
-    })),
+    $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
+    finJournal: { findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), count: vi.fn() },
   },
 }));
 
+vi.mock('@/shared/db/erp', () => ({ writeAudit }));
+vi.mock('@/modules/finance/posting', () => posting);
+
 import { db } from '@/shared/db/client';
+import { JournalEntryService } from './service';
 
 describe('JournalEntryService', () => {
+  const orgId = 'org-a';
+  const actorId = 'user-a';
   let service: JournalEntryService;
-  const orgId = 'org-123';
 
   beforeEach(() => {
     service = new JournalEntryService();
     vi.clearAllMocks();
   });
 
-  describe('create', () => {
-    it('creates a journal entry with balanced lines', async () => {
-      const input = {
-        date: new Date('2024-12-01'),
-        description: 'Cash sale',
-        lines: [
-          { accountId: 'acc-cash', debit: 1000, credit: 0 },
-          { accountId: 'acc-revenue', debit: 0, credit: 1000 },
-        ],
-      };
+  it('delegates draft creation to the canonical posting engine', async () => {
+    const date = new Date('2026-08-27T00:00:00.000Z');
+    const input = {
+      date,
+      description: 'Accrual',
+      referenceType: 'MANUAL',
+      referenceId: 'source-1',
+      lines: [
+        { accountId: 'expense', debit: 100 },
+        { accountId: 'payable', credit: 100 },
+      ],
+    };
+    posting.postJournal.mockResolvedValue({ id: 'journal-1', status: 'DRAFT' });
 
-      const mockEntry = {
-        id: 'je-1',
-        orgId,
-        entryNumber: 'JE-0001',
-        status: 'DRAFT',
-        ...input,
-      };
+    const result = await service.create(orgId, actorId, input);
 
-      vi.mocked(db.$transaction).mockImplementation(async (callback: any) => {
-        return mockEntry;
-      });
-
-      const result = await service.create(orgId, input);
-
-      expect(result.entryNumber).toBe('JE-0001');
-      expect(result.status).toBe('DRAFT');
-    });
-
-    it('throws error for unbalanced entry', async () => {
-      const input = {
-        date: new Date('2024-12-01'),
-        description: 'Unbalanced entry',
-        lines: [
-          { accountId: 'acc-cash', debit: 1000, credit: 0 },
-          { accountId: 'acc-revenue', debit: 0, credit: 500 }, // Unbalanced!
-        ],
-      };
-
-      await expect(service.create(orgId, input)).rejects.toThrow('Entry must be balanced');
-    });
-
-    it('throws error for entries with no lines', async () => {
-      const input = {
-        date: new Date('2024-12-01'),
-        description: 'Empty entry',
-        lines: [],
-      };
-
-      await expect(service.create(orgId, input)).rejects.toThrow('At least two lines required');
+    expect(result).toMatchObject({ id: 'journal-1', status: 'DRAFT' });
+    expect(posting.postJournal).toHaveBeenCalledWith(tx, {
+      orgId,
+      createdBy: actorId,
+      date,
+      description: 'Accrual',
+      referenceType: 'MANUAL',
+      referenceId: 'source-1',
+      status: 'DRAFT',
+      lines: input.lines,
     });
   });
 
-  describe('getById', () => {
-    it('returns journal entry with lines', async () => {
-      const mockEntry = {
-        id: 'je-1',
-        entryNumber: 'JE-0001',
-        lines: [
-          { accountId: 'acc-cash', debit: 1000, credit: 0 },
-          { accountId: 'acc-revenue', debit: 0, credit: 1000 },
-        ],
-      };
-
-      vi.mocked(db.finJournalEntry.findUnique).mockResolvedValue(mockEntry as any);
-
-      const result = await service.getById(orgId, 'je-1');
-
-      expect(result?.entryNumber).toBe('JE-0001');
-      expect(db.finJournalEntry.findUnique).toHaveBeenCalledWith({
-        where: { id: 'je-1', orgId },
-        include: { lines: { include: { account: true } } },
-      });
-    });
-  });
-
-  describe('getByNumber', () => {
-    it('returns journal entry by number', async () => {
-      const mockEntry = {
-        id: 'je-1',
-        entryNumber: 'JE-0001',
-      };
-
-      vi.mocked(db.finJournalEntry.findUnique).mockResolvedValue(mockEntry as any);
-
-      const result = await service.getByNumber(orgId, 'JE-0001');
-
-      expect(result?.entryNumber).toBe('JE-0001');
-    });
-  });
-
-  describe('list', () => {
-    it('returns paginated journal entries', async () => {
-      const mockEntries = [
-        { id: 'je-1', entryNumber: 'JE-0001' },
-        { id: 'je-2', entryNumber: 'JE-0002' },
-      ];
-
-      vi.mocked(db.finJournalEntry.findMany).mockResolvedValue(mockEntries as any);
-      vi.mocked(db.finJournalEntry.count).mockResolvedValue(2);
-
-      const result = await service.list(orgId, { page: 1, pageSize: 20 });
-
-      expect(result.data).toHaveLength(2);
-      expect(result.total).toBe(2);
-    });
-
-    it('filters by status', async () => {
-      vi.mocked(db.finJournalEntry.findMany).mockResolvedValue([]);
-      vi.mocked(db.finJournalEntry.count).mockResolvedValue(0);
-
-      await service.list(orgId, { page: 1, pageSize: 20, status: 'POSTED' });
-
-      expect(db.finJournalEntry.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ status: 'POSTED' }),
+  it.each(['PURCHASE_RECEIPT', 'OPENING_INVENTORY'])(
+    'blocks manual creation with the domain-owned %s reference',
+    async (referenceType) => {
+      await expect(
+        service.create(orgId, actorId, {
+          date: new Date('2026-08-27T00:00:00.000Z'),
+          description: 'Spoofed operational journal',
+          referenceType,
+          referenceId: 'owned-reference',
+          lines: [
+            { accountId: 'inventory', debit: 100 },
+            { accountId: 'offset', credit: 100 },
+          ],
         })
-      );
-    });
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(posting.postJournal).not.toHaveBeenCalled();
+    }
+  );
 
-    it('filters by date range', async () => {
-      vi.mocked(db.finJournalEntry.findMany).mockResolvedValue([]);
-      vi.mocked(db.finJournalEntry.count).mockResolvedValue(0);
+  it('does not disclose a journal from another tenant', async () => {
+    vi.mocked(db.finJournal.findFirst).mockResolvedValue(null);
 
-      const fromDate = new Date('2024-01-01');
-      const toDate = new Date('2024-12-31');
-
-      await service.list(orgId, { page: 1, pageSize: 20, fromDate, toDate });
-
-      expect(db.finJournalEntry.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            date: { gte: fromDate, lte: toDate },
-          }),
-        })
-      );
-    });
+    await expect(service.getById(orgId, 'journal-from-org-b')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(db.finJournal.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'journal-from-org-b', orgId } })
+    );
   });
 
-  describe('post', () => {
-    it('changes status to POSTED', async () => {
-      const mockPosted = {
-        id: 'je-1',
-        status: 'POSTED',
-        postedAt: new Date(),
-      };
+  it('uses the tenant compound key for journal-number lookup', async () => {
+    vi.mocked(db.finJournal.findUnique).mockResolvedValue({ id: 'journal-1' } as never);
 
-      vi.mocked(db.finJournalEntry.update).mockResolvedValue(mockPosted as any);
+    await service.getByNumber(orgId, 'JE-000001');
 
-      const result = await service.post(orgId, 'je-1');
-
-      expect(result.status).toBe('POSTED');
-      expect(db.finJournalEntry.update).toHaveBeenCalledWith({
-        where: { id: 'je-1', orgId },
-        data: { status: 'POSTED', postedAt: expect.any(Date) },
-      });
-    });
+    expect(db.finJournal.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { orgId_journalNumber: { orgId, journalNumber: 'JE-000001' } } })
+    );
   });
 
-  describe('void', () => {
-    it('changes status to VOIDED', async () => {
-      const mockVoided = {
-        id: 'je-1',
-        status: 'VOIDED',
-        voidedAt: new Date(),
-      };
+  it('builds tenant-scoped account, date, status, and search filters', async () => {
+    vi.mocked(db.finJournal.findMany).mockResolvedValue([]);
+    vi.mocked(db.finJournal.count).mockResolvedValue(31);
+    const fromDate = new Date('2026-01-01');
+    const toDate = new Date('2026-06-30');
 
-      vi.mocked(db.finJournalEntry.update).mockResolvedValue(mockVoided as any);
-
-      const result = await service.void(orgId, 'je-1', 'Error in entry');
-
-      expect(result.status).toBe('VOIDED');
-      expect(db.finJournalEntry.update).toHaveBeenCalledWith({
-        where: { id: 'je-1', orgId },
-        data: {
-          status: 'VOIDED',
-          voidedAt: expect.any(Date),
-          voidReason: 'Error in entry',
-        },
-      });
+    const result = await service.list(orgId, {
+      page: 2,
+      pageSize: 25,
+      status: 'POSTED',
+      accountId: 'account-1',
+      fromDate,
+      toDate,
+      search: 'accrual',
     });
+
+    expect(db.finJournal.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          orgId,
+          status: 'POSTED',
+          lines: { some: { accountId: 'account-1' } },
+          date: { gte: fromDate, lte: toDate },
+        }),
+        skip: 25,
+        take: 25,
+      })
+    );
+    expect(result.totalPages).toBe(2);
   });
+
+  it('posts only a tenant-owned draft and audits the transition', async () => {
+    tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1', status: 'DRAFT', lines: [{ id: 'line-1' }] });
+    tx.finJournal.update.mockResolvedValue({ id: 'journal-1', status: 'POSTED' });
+
+    await service.post(orgId, 'journal-1', actorId);
+
+    expect(tx.finJournal.findFirst).toHaveBeenCalledWith({
+      where: { id: 'journal-1', orgId },
+      include: { lines: true },
+    });
+    expect(tx.finJournal.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: 'POSTED', postedAt: expect.any(Date) } })
+    );
+    expect(writeAudit).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ action: 'POST', entityId: 'journal-1', userId: actorId })
+    );
+  });
+
+  it('refuses to post an already posted journal', async () => {
+    tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1', status: 'POSTED', lines: [] });
+
+    await expect(service.post(orgId, 'journal-1', actorId)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(tx.finJournal.update).not.toHaveBeenCalled();
+  });
+
+  it('delegates reversal with tenant, actor, and reason intact', async () => {
+    tx.finJournal.findFirst.mockResolvedValue({ referenceType: 'MANUAL' });
+    posting.reverseJournal.mockResolvedValue({ id: 'journal-reversal' });
+
+    const result = await service.reverse(orgId, 'journal-1', 'Duplicate entry', actorId);
+
+    expect(result).toEqual({ id: 'journal-reversal' });
+    expect(posting.reverseJournal).toHaveBeenCalledWith(
+      tx,
+      orgId,
+      'journal-1',
+      actorId,
+      'Duplicate entry'
+    );
+  });
+
+  it.each([
+    'PURCHASE_RECEIPT',
+    'INVENTORY_ADJUSTMENT',
+    'OPENING_INVENTORY',
+    'STOCK_ADJUSTMENT',
+  ])(
+    'blocks direct reversal of %s journals',
+    async (referenceType) => {
+      tx.finJournal.findFirst.mockResolvedValue({ referenceType });
+
+      await expect(
+        service.reverse(orgId, 'journal-1', 'Bypass domain workflow', actorId)
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+      expect(posting.reverseJournal).not.toHaveBeenCalled();
+    }
+  );
 });

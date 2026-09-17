@@ -1,6 +1,19 @@
 'use client';
 
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from 'react';
+import {
+  clearClientAccessToken,
+  getAccessTokenExpiry,
+  getClientAccessToken,
+  setClientAccessToken,
+} from '@/core/auth/client-session';
+import { getSessionClient } from '@/lib/trpc/session-client';
 
 interface User {
   id: string;
@@ -8,12 +21,13 @@ interface User {
   name: string;
   orgId: string;
   role: string;
+  permissions: string[];
+  mustChangePassword: boolean;
 }
 
 interface AuthResult {
   user: User;
   accessToken: string;
-  refreshToken: string;
 }
 
 interface AuthContextValue {
@@ -23,40 +37,106 @@ interface AuthContextValue {
   setAuth: (auth: AuthResult) => void;
   clearAuth: () => void;
   getAccessToken: () => string | null;
-  getRefreshToken: () => string | null;
+  refreshAuth: () => Promise<boolean>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+let refreshInFlight: Promise<AuthResult> | null = null;
+
+function requestSessionRefresh(): Promise<AuthResult> {
+  if (!refreshInFlight) {
+    refreshInFlight = getSessionClient()
+      .auth.refresh.mutate()
+      .finally(() => {
+        refreshInFlight = null;
+      });
+  }
+  return refreshInFlight;
+}
+
+function removeLegacyStoredTokens(): void {
+  // Remove tokens written by versions prior to the HttpOnly-cookie migration.
+  localStorage.removeItem('accessToken');
+  localStorage.removeItem('refreshToken');
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [accessTokenExpiresAt, setAccessTokenExpiresAt] = useState<number | null>(
+    null
+  );
 
   const setAuth = useCallback((auth: AuthResult) => {
     setUser(auth.user);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('accessToken', auth.accessToken);
-      localStorage.setItem('refreshToken', auth.refreshToken);
-    }
+    setClientAccessToken(auth.accessToken);
+    setAccessTokenExpiresAt(getAccessTokenExpiry(auth.accessToken));
+    if (typeof window !== 'undefined') removeLegacyStoredTokens();
   }, []);
 
   const clearAuth = useCallback(() => {
     setUser(null);
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('accessToken');
-      localStorage.removeItem('refreshToken');
+    clearClientAccessToken();
+    setAccessTokenExpiresAt(null);
+    if (typeof window !== 'undefined') removeLegacyStoredTokens();
+  }, []);
+
+  const refreshAuth = useCallback(async () => {
+    try {
+      const session = await requestSessionRefresh();
+      setAuth(session);
+      return true;
+    } catch {
+      clearAuth();
+      return false;
     }
-  }, []);
+  }, [clearAuth, setAuth]);
 
-  const getAccessToken = useCallback(() => {
-    if (typeof window === 'undefined') return null;
-    return localStorage.getItem('accessToken');
-  }, []);
+  useEffect(() => {
+    let active = true;
+    removeLegacyStoredTokens();
 
-  const getRefreshToken = useCallback(() => {
-    if (typeof window === 'undefined') return null;
-    return localStorage.getItem('refreshToken');
-  }, []);
+    void requestSessionRefresh()
+      .then((session) => {
+        if (active) setAuth(session);
+      })
+      .catch(() => {
+        if (active) clearAuth();
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [clearAuth, setAuth]);
+
+  useEffect(() => {
+    if (!user) return;
+    const refreshAt = (accessTokenExpiresAt ?? Date.now() + 10 * 60_000) - 60_000;
+    const delay = Math.min(
+      2_147_000_000,
+      Math.max(5_000, refreshAt - Date.now())
+    );
+    const timeout = window.setTimeout(() => void refreshAuth(), delay);
+    return () => window.clearTimeout(timeout);
+  }, [accessTokenExpiresAt, refreshAuth, user]);
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        user &&
+        (!accessTokenExpiresAt || accessTokenExpiresAt - Date.now() < 120_000)
+      ) {
+        void refreshAuth();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () =>
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [accessTokenExpiresAt, refreshAuth, user]);
 
   const value: AuthContextValue = {
     user,
@@ -64,8 +144,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     isLoading,
     setAuth,
     clearAuth,
-    getAccessToken,
-    getRefreshToken,
+    getAccessToken: getClientAccessToken,
+    refreshAuth,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

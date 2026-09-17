@@ -82,7 +82,7 @@ describe('vendorsRouter', () => {
         code: 'VEND-002',
         email: 'orders@partsplus.com',
         phone: '555-1234',
-        paymentTerms: 45,
+        paymentTerms: 'Net 45',
       };
 
       mockCreate.mockResolvedValue(mockVendor);
@@ -92,7 +92,7 @@ describe('vendorsRouter', () => {
         code: 'VEND-002',
         email: 'orders@partsplus.com',
         phone: '555-1234',
-        paymentTerms: 45,
+        paymentTerms: 'Net 45',
       });
 
       expect(result.email).toBe('orders@partsplus.com');

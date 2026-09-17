@@ -1,19 +1,19 @@
 import { z } from 'zod';
-import { createTRPCRouter, protectedProcedure } from '@/server/trpc/trpc';
+import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { WarehouseService } from './service';
 
 const warehouseService = new WarehouseService();
 
 const addressSchema = z.object({
-  street: z.string(),
-  city: z.string(),
-  state: z.string(),
-  zip: z.string(),
-  country: z.string(),
-});
+  street: z.string().max(200),
+  city: z.string().max(100),
+  state: z.string().max(100),
+  zip: z.string().max(30),
+  country: z.string().max(100),
+}).partial();
 
 export const warehousesRouter = createTRPCRouter({
-  create: protectedProcedure
+  create: permissionProcedure('inventory.warehouses.create')
     .input(
       z.object({
         name: z.string().min(1, 'Name is required'),
@@ -26,23 +26,23 @@ export const warehousesRouter = createTRPCRouter({
       return warehouseService.create(ctx.user.orgId, input);
     }),
 
-  getById: protectedProcedure
+  getById: permissionProcedure('inventory.warehouses.read')
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
       return warehouseService.getById(ctx.user.orgId, input.id);
     }),
 
-  getByCode: protectedProcedure
+  getByCode: permissionProcedure('inventory.warehouses.read')
     .input(z.object({ code: z.string() }))
     .query(async ({ ctx, input }) => {
       return warehouseService.getByCode(ctx.user.orgId, input.code);
     }),
 
-  getDefault: protectedProcedure.query(async ({ ctx }) => {
+  getDefault: permissionProcedure('inventory.warehouses.read').query(async ({ ctx }) => {
     return warehouseService.getDefault(ctx.user.orgId);
   }),
 
-  list: protectedProcedure
+  list: permissionProcedure('inventory.warehouses.read')
     .input(
       z.object({
         isActive: z.boolean().optional(),
@@ -52,7 +52,7 @@ export const warehousesRouter = createTRPCRouter({
       return warehouseService.list(ctx.user.orgId, input);
     }),
 
-  update: protectedProcedure
+  update: permissionProcedure('inventory.warehouses.update')
     .input(
       z.object({
         id: z.string(),
@@ -67,13 +67,13 @@ export const warehousesRouter = createTRPCRouter({
       return warehouseService.update(ctx.user.orgId, id, data);
     }),
 
-  delete: protectedProcedure
+  delete: permissionProcedure('inventory.warehouses.delete')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       return warehouseService.delete(ctx.user.orgId, input.id);
     }),
 
-  restore: protectedProcedure
+  restore: permissionProcedure('inventory.warehouses.update')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       return warehouseService.restore(ctx.user.orgId, input.id);

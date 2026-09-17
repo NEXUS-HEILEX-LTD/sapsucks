@@ -4,6 +4,8 @@ import { salesRouter } from '@/modules/sales/router';
 import { inventoryRouter } from '@/modules/inventory/router';
 import { purchasingRouter } from '@/modules/purchasing/router';
 import { financeRouter } from '@/modules/finance/router';
+import { dashboardRouter } from '@/modules/dashboard/router';
+import { adminRouter } from '@/modules/admin/router';
 
 export const appRouter = createTRPCRouter({
   auth: authRouter,
@@ -11,6 +13,8 @@ export const appRouter = createTRPCRouter({
   inventory: inventoryRouter,
   purchasing: purchasingRouter,
   finance: financeRouter,
+  dashboard: dashboardRouter,
+  admin: adminRouter,
 });
 
 export type AppRouter = typeof appRouter;

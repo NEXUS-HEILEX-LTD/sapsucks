@@ -77,10 +77,14 @@ describe('quotes router', () => {
       });
 
       expect(result.id).toBe('quote-789');
-      expect(mockCreate).toHaveBeenCalledWith('org-456', {
-        customerId: 'cust-1',
-        lines: [{ productId: 'prod-1', quantity: 1, unitPrice: 10 }],
-      });
+      expect(mockCreate).toHaveBeenCalledWith(
+        'org-456',
+        {
+          customerId: 'cust-1',
+          lines: [{ productId: 'prod-1', quantity: 1, unitPrice: 10 }],
+        },
+        'user-123'
+      );
     });
 
     it('validates at least one line is required', async () => {
@@ -203,7 +207,7 @@ describe('quotes router', () => {
       });
 
       expect(result.status).toBe('SENT');
-      expect(mockUpdateStatus).toHaveBeenCalledWith('org-456', 'quote-123', 'SENT');
+      expect(mockUpdateStatus).toHaveBeenCalledWith('org-456', 'quote-123', 'SENT', 'user-123');
     });
 
     it('validates status is valid enum value', async () => {
@@ -212,7 +216,7 @@ describe('quotes router', () => {
       await expect(
         caller.sales.quotes.updateStatus({
           id: 'quote-123',
-          status: 'INVALID' as any,
+          status: 'INVALID' as never,
         })
       ).rejects.toThrow();
     });
@@ -236,10 +240,15 @@ describe('quotes router', () => {
       });
 
       expect(result.total).toBe(95);
-      expect(mockUpdateLines).toHaveBeenCalledWith('org-456', 'quote-123', [
-        { productId: 'prod-1', quantity: 3, unitPrice: 15 },
-        { productId: 'prod-2', quantity: 1, unitPrice: 50 },
-      ]);
+      expect(mockUpdateLines).toHaveBeenCalledWith(
+        'org-456',
+        'quote-123',
+        [
+          { productId: 'prod-1', quantity: 3, unitPrice: 15 },
+          { productId: 'prod-2', quantity: 1, unitPrice: 50 },
+        ],
+        'user-123'
+      );
     });
   });
 
@@ -261,10 +270,12 @@ describe('quotes router', () => {
       });
 
       expect(result.notes).toBe('Updated');
-      expect(mockUpdate).toHaveBeenCalledWith('org-456', 'quote-123', {
-        validUntil,
-        notes: 'Updated',
-      });
+      expect(mockUpdate).toHaveBeenCalledWith(
+        'org-456',
+        'quote-123',
+        { validUntil, notes: 'Updated' },
+        'user-123'
+      );
     });
   });
 });

@@ -54,6 +54,7 @@ describe('invoices router', () => {
       await expect(
         caller.sales.invoices.create({
           customerId: 'cust-1',
+          orderId: 'order-1',
           dueDate: new Date('2024-12-31'),
           lines: [{ productId: 'prod-1', quantity: 1, unitPrice: 10 }],
         })
@@ -76,16 +77,22 @@ describe('invoices router', () => {
 
       const result = await caller.sales.invoices.create({
         customerId: 'cust-1',
+        orderId: 'order-1',
         dueDate,
         lines: [{ productId: 'prod-1', quantity: 1, unitPrice: 10 }],
       });
 
       expect(result.id).toBe('inv-789');
-      expect(mockCreate).toHaveBeenCalledWith('org-456', {
-        customerId: 'cust-1',
-        dueDate,
-        lines: [{ productId: 'prod-1', quantity: 1, unitPrice: 10 }],
-      });
+      expect(mockCreate).toHaveBeenCalledWith(
+        'org-456',
+        {
+          customerId: 'cust-1',
+          orderId: 'order-1',
+          dueDate,
+          lines: [{ productId: 'prod-1', quantity: 1, unitPrice: 10 }],
+        },
+        'user-123'
+      );
     });
 
     it('validates at least one line is required', async () => {
@@ -94,6 +101,7 @@ describe('invoices router', () => {
       await expect(
         caller.sales.invoices.create({
           customerId: 'cust-1',
+          orderId: 'order-1',
           dueDate: new Date('2024-12-31'),
           lines: [],
         })
@@ -194,6 +202,7 @@ describe('invoices router', () => {
       });
 
       expect(result.status).toBe('SENT');
+      expect(mockUpdateStatus).toHaveBeenCalledWith('org-456', 'inv-123', 'SENT', 'user-123');
     });
 
     it('validates status is valid enum value', async () => {
@@ -202,7 +211,7 @@ describe('invoices router', () => {
       await expect(
         caller.sales.invoices.updateStatus({
           id: 'inv-123',
-          status: 'INVALID' as any,
+          status: 'INVALID' as never,
         })
       ).rejects.toThrow();
     });
@@ -224,7 +233,7 @@ describe('invoices router', () => {
       });
 
       expect(result.paidAmount).toBe(50);
-      expect(mockRecordPayment).toHaveBeenCalledWith('org-456', 'inv-123', 50);
+      expect(mockRecordPayment).toHaveBeenCalledWith('org-456', 'inv-123', 50, 'user-123');
     });
 
     it('validates amount is positive', async () => {
@@ -257,6 +266,12 @@ describe('invoices router', () => {
       });
 
       expect(result.notes).toBe('Updated');
+      expect(mockUpdate).toHaveBeenCalledWith(
+        'org-456',
+        'inv-123',
+        { dueDate, notes: 'Updated' },
+        'user-123'
+      );
     });
   });
 });

@@ -1,72 +1,85 @@
 import { z } from 'zod';
-import { createTRPCRouter, protectedProcedure } from '@/server/trpc/trpc';
+import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { JournalEntryService } from './service';
 
 const journalEntryService = new JournalEntryService();
 
 const journalLineSchema = z.object({
   accountId: z.string(),
-  debit: z.number().min(0),
-  credit: z.number().min(0),
+  debit: z.number().finite().min(0).multipleOf(0.01).default(0),
+  credit: z.number().finite().min(0).multipleOf(0.01).default(0),
   description: z.string().optional(),
+}).refine((line) => (line.debit > 0) !== (line.credit > 0), {
+  message: 'Enter either a debit or a credit on each line',
 });
 
-const journalStatusSchema = z.enum(['DRAFT', 'POSTED', 'VOIDED']);
+const journalStatusSchema = z.enum(['DRAFT', 'POSTED', 'REVERSED']);
 
 export const journalEntriesRouter = createTRPCRouter({
-  create: protectedProcedure
+  create: permissionProcedure('finance.journals.create')
     .input(
       z.object({
         date: z.date(),
         description: z.string().min(1, 'Description is required'),
-        reference: z.string().optional(),
+        referenceType: z.string().optional(),
+        referenceId: z.string().optional(),
         lines: z.array(journalLineSchema).min(2, 'At least two lines required'),
+      }).superRefine((input, context) => {
+        if (Boolean(input.referenceType) !== Boolean(input.referenceId)) {
+          context.addIssue({
+            code: 'custom',
+            path: ['referenceId'],
+            message: 'Reference type and reference ID must be provided together',
+          });
+        }
       })
     )
     .mutation(async ({ ctx, input }) => {
-      return journalEntryService.create(ctx.user.orgId, input);
+      return journalEntryService.create(ctx.user.orgId, ctx.user.id, input);
     }),
 
-  getById: protectedProcedure
+  getById: permissionProcedure('finance.journals.read')
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
       return journalEntryService.getById(ctx.user.orgId, input.id);
     }),
 
-  getByNumber: protectedProcedure
-    .input(z.object({ entryNumber: z.string() }))
+  getByNumber: permissionProcedure('finance.journals.read')
+    .input(z.object({ journalNumber: z.string() }))
     .query(async ({ ctx, input }) => {
-      return journalEntryService.getByNumber(ctx.user.orgId, input.entryNumber);
+      return journalEntryService.getByNumber(ctx.user.orgId, input.journalNumber);
     }),
 
-  list: protectedProcedure
+  list: permissionProcedure('finance.journals.read')
     .input(
       z.object({
         page: z.number().min(1).default(1),
         pageSize: z.number().min(1).max(100).default(20),
         status: journalStatusSchema.optional(),
+        accountId: z.string().optional(),
         fromDate: z.date().optional(),
         toDate: z.date().optional(),
+        search: z.string().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
       return journalEntryService.list(ctx.user.orgId, input);
     }),
 
-  post: protectedProcedure
+  post: permissionProcedure('finance.journals.post')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      return journalEntryService.post(ctx.user.orgId, input.id);
+      return journalEntryService.post(ctx.user.orgId, input.id, ctx.user.id);
     }),
 
-  void: protectedProcedure
+  reverse: permissionProcedure('finance.journals.reverse')
     .input(
       z.object({
         id: z.string(),
-        reason: z.string().min(1, 'Void reason is required'),
+        reason: z.string().min(1, 'Reversal reason is required'),
       })
     )
     .mutation(async ({ ctx, input }) => {
-      return journalEntryService.void(ctx.user.orgId, input.id, input.reason);
+      return journalEntryService.reverse(ctx.user.orgId, input.id, input.reason, ctx.user.id);
     }),
 });

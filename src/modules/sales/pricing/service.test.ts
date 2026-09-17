@@ -1,326 +1,182 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { PricingService } from './service';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/shared/db/client', () => ({
-  db: {
+const helpers = vi.hoisted(() => ({ assertBaseCurrency: vi.fn(), assertProducts: vi.fn(), writeAudit: vi.fn() }));
+const { tx } = vi.hoisted(() => ({
+  tx: {
     salesPriceList: {
       create: vi.fn(),
-      findUnique: vi.fn(),
-      findMany: vi.fn(),
       findFirst: vi.fn(),
+      updateMany: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
     },
-    salesPrice: {
-      create: vi.fn(),
-      findMany: vi.fn(),
-      findFirst: vi.fn(),
-      update: vi.fn(),
-      delete: vi.fn(),
-      deleteMany: vi.fn(),
-      upsert: vi.fn(),
-    },
+    salesPrice: { findFirst: vi.fn(), upsert: vi.fn(), delete: vi.fn() },
   },
 }));
 
+vi.mock('@/shared/db/client', () => ({
+  db: {
+    $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
+    salesPriceList: { findFirst: vi.fn(), findMany: vi.fn() },
+    salesPrice: { findFirst: vi.fn(), findMany: vi.fn() },
+  },
+}));
+
+vi.mock('@/shared/db/erp', () => helpers);
+
 import { db } from '@/shared/db/client';
+import { PricingService } from './service';
 
 describe('PricingService', () => {
+  const orgId = 'org-a';
+  const actorId = 'user-a';
   let service: PricingService;
-  const orgId = 'org-123';
 
   beforeEach(() => {
     service = new PricingService();
     vi.clearAllMocks();
+    helpers.assertBaseCurrency.mockResolvedValue('USD');
   });
 
-  describe('Price Lists', () => {
-    describe('createPriceList', () => {
-      it('creates a price list with required fields', async () => {
-        const input = { name: 'Standard Pricing' };
+  it('atomically clears the old default before creating a new default list', async () => {
+    tx.salesPriceList.create.mockResolvedValue({ id: 'list-1', name: 'Standard', isDefault: true });
 
-        const mockPriceList = {
-          id: 'pl-1',
-          orgId,
-          name: 'Standard Pricing',
-          currency: 'USD',
-          isDefault: false,
-          isActive: true,
-          validFrom: null,
-          validTo: null,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        };
+    await service.createPriceList(orgId, { name: '  Standard  ', isDefault: true }, actorId);
 
-        vi.mocked(db.salesPriceList.create).mockResolvedValue(mockPriceList);
-
-        const result = await service.createPriceList(orgId, input);
-
-        expect(result).toEqual(mockPriceList);
-        expect(db.salesPriceList.create).toHaveBeenCalledWith({
-          data: {
-            orgId,
-            name: 'Standard Pricing',
-            currency: undefined,
-            isDefault: undefined,
-            validFrom: undefined,
-            validTo: undefined,
-          },
-        });
-      });
-
-      it('creates a price list with all optional fields', async () => {
-        const validFrom = new Date('2024-01-01');
-        const validTo = new Date('2024-12-31');
-        const input = {
-          name: 'Holiday Pricing',
-          currency: 'EUR',
-          isDefault: true,
-          validFrom,
-          validTo,
-        };
-
-        const mockPriceList = {
-          id: 'pl-2',
-          orgId,
-          ...input,
-          isActive: true,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        };
-
-        vi.mocked(db.salesPriceList.create).mockResolvedValue(mockPriceList);
-
-        const result = await service.createPriceList(orgId, input);
-
-        expect(result.currency).toBe('EUR');
-        expect(result.isDefault).toBe(true);
-      });
+    expect(tx.salesPriceList.updateMany).toHaveBeenCalledWith({
+      where: { orgId, isDefault: true },
+      data: { isDefault: false },
     });
-
-    describe('getPriceListById', () => {
-      it('returns price list with prices', async () => {
-        const mockPriceList = {
-          id: 'pl-1',
-          orgId,
-          name: 'Standard Pricing',
-          prices: [
-            { id: 'price-1', productId: 'prod-1', unitPrice: 10 },
-          ],
-        };
-
-        vi.mocked(db.salesPriceList.findUnique).mockResolvedValue(mockPriceList as any);
-
-        const result = await service.getPriceListById(orgId, 'pl-1');
-
-        expect(result).toEqual(mockPriceList);
-        expect(db.salesPriceList.findUnique).toHaveBeenCalledWith({
-          where: { id: 'pl-1', orgId },
-          include: { prices: { include: { product: true } } },
-        });
-      });
+    expect(tx.salesPriceList.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ orgId, name: 'Standard', currency: 'USD', isDefault: true }),
     });
-
-    describe('listPriceLists', () => {
-      it('returns all price lists for org', async () => {
-        const mockPriceLists = [
-          { id: 'pl-1', name: 'Standard' },
-          { id: 'pl-2', name: 'Premium' },
-        ];
-
-        vi.mocked(db.salesPriceList.findMany).mockResolvedValue(mockPriceLists as any);
-
-        const result = await service.listPriceLists(orgId);
-
-        expect(result).toHaveLength(2);
-        expect(db.salesPriceList.findMany).toHaveBeenCalledWith({
-          where: { orgId },
-          orderBy: { name: 'asc' },
-        });
-      });
-
-      it('filters by isActive', async () => {
-        vi.mocked(db.salesPriceList.findMany).mockResolvedValue([]);
-
-        await service.listPriceLists(orgId, { isActive: true });
-
-        expect(db.salesPriceList.findMany).toHaveBeenCalledWith({
-          where: { orgId, isActive: true },
-          orderBy: { name: 'asc' },
-        });
-      });
-    });
-
-    describe('getDefaultPriceList', () => {
-      it('returns the default price list', async () => {
-        const mockPriceList = {
-          id: 'pl-1',
-          name: 'Standard',
-          isDefault: true,
-        };
-
-        vi.mocked(db.salesPriceList.findFirst).mockResolvedValue(mockPriceList as any);
-
-        const result = await service.getDefaultPriceList(orgId);
-
-        expect(result?.isDefault).toBe(true);
-        expect(db.salesPriceList.findFirst).toHaveBeenCalledWith({
-          where: { orgId, isDefault: true, isActive: true },
-          include: { prices: { include: { product: true } } },
-        });
-      });
-    });
-
-    describe('updatePriceList', () => {
-      it('updates price list fields', async () => {
-        const mockUpdated = {
-          id: 'pl-1',
-          name: 'Updated Pricing',
-          isActive: false,
-        };
-
-        vi.mocked(db.salesPriceList.update).mockResolvedValue(mockUpdated as any);
-
-        const result = await service.updatePriceList(orgId, 'pl-1', {
-          name: 'Updated Pricing',
-          isActive: false,
-        });
-
-        expect(result.name).toBe('Updated Pricing');
-        expect(db.salesPriceList.update).toHaveBeenCalledWith({
-          where: { id: 'pl-1', orgId },
-          data: { name: 'Updated Pricing', isActive: false },
-        });
-      });
-    });
-
-    describe('deletePriceList', () => {
-      it('deletes price list and its prices', async () => {
-        vi.mocked(db.salesPriceList.delete).mockResolvedValue({} as any);
-
-        await service.deletePriceList(orgId, 'pl-1');
-
-        expect(db.salesPriceList.delete).toHaveBeenCalledWith({
-          where: { id: 'pl-1', orgId },
-        });
-      });
-    });
+    expect(helpers.writeAudit).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ entityId: 'list-1', action: 'CREATE', userId: actorId })
+    );
   });
 
-  describe('Prices', () => {
-    describe('setPrice', () => {
-      it('creates or updates price for product in price list', async () => {
-        const mockPrice = {
-          id: 'price-1',
-          priceListId: 'pl-1',
-          productId: 'prod-1',
-          unitPrice: 29.99,
-          minQuantity: 1,
-        };
+  it('rejects inverted validity dates without mutating data', async () => {
+    await expect(
+      service.createPriceList(orgId, {
+        name: 'Invalid',
+        validFrom: new Date('2026-12-31'),
+        validTo: new Date('2026-01-01'),
+      })
+    ).rejects.toThrow('Valid-from date must precede');
+    expect(tx.salesPriceList.create).not.toHaveBeenCalled();
+  });
 
-        vi.mocked(db.salesPrice.upsert).mockResolvedValue(mockPrice as any);
+  it('scopes list lookup and the default lookup to the tenant', async () => {
+    vi.mocked(db.salesPriceList.findMany).mockResolvedValue([]);
+    vi.mocked(db.salesPriceList.findFirst).mockResolvedValue(null);
 
-        const result = await service.setPrice('pl-1', 'prod-1', {
-          unitPrice: 29.99,
-          minQuantity: 1,
-        });
+    await service.listPriceLists(orgId, { isActive: true });
+    await service.getDefaultPriceList(orgId);
 
-        expect(result).toEqual(mockPrice);
-        expect(db.salesPrice.upsert).toHaveBeenCalledWith({
-          where: {
-            priceListId_productId_minQuantity: {
-              priceListId: 'pl-1',
-              productId: 'prod-1',
-              minQuantity: 1,
-            },
-          },
-          create: {
-            priceListId: 'pl-1',
-            productId: 'prod-1',
-            unitPrice: 29.99,
-            minQuantity: 1,
-          },
-          update: {
-            unitPrice: 29.99,
-          },
-        });
-      });
+    expect(db.salesPriceList.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { orgId, isActive: true } })
+    );
+    expect(db.salesPriceList.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { orgId, isDefault: true, isActive: true } })
+    );
+  });
+
+  it('does not disclose a price list from another tenant', async () => {
+    vi.mocked(db.salesPriceList.findFirst).mockResolvedValue(null);
+
+    await expect(service.getPriceListById(orgId, 'list-from-org-b')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
     });
+    expect(db.salesPriceList.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'list-from-org-b', orgId } })
+    );
+  });
 
-    describe('getPrice', () => {
-      it('returns price for product considering quantity tiers', async () => {
-        const mockPrice = {
-          id: 'price-1',
-          priceListId: 'pl-1',
-          productId: 'prod-1',
-          unitPrice: 25.00,
+  it('validates the tenant and product before upserting a quantity tier', async () => {
+    tx.salesPriceList.findFirst.mockResolvedValue({ id: 'list-1', orgId, isActive: true });
+    tx.salesPrice.upsert.mockResolvedValue({ id: 'price-1', unitPrice: 19.99 });
+
+    await service.setPrice(
+      orgId,
+      'list-1',
+      'product-1',
+      { unitPrice: 19.99, minQuantity: 10 },
+      actorId
+    );
+
+    expect(tx.salesPriceList.findFirst).toHaveBeenCalledWith({
+      where: { id: 'list-1', orgId, isActive: true },
+    });
+    expect(helpers.assertProducts).toHaveBeenCalledWith(tx, orgId, ['product-1']);
+    expect(tx.salesPrice.upsert).toHaveBeenCalledWith({
+      where: {
+        priceListId_productId_minQuantity: {
+          priceListId: 'list-1',
+          productId: 'product-1',
           minQuantity: 10,
-        };
-
-        vi.mocked(db.salesPrice.findFirst).mockResolvedValue(mockPrice as any);
-
-        const result = await service.getPrice('pl-1', 'prod-1', 15);
-
-        expect(result?.unitPrice).toBe(25.00);
-        expect(db.salesPrice.findFirst).toHaveBeenCalledWith({
-          where: {
-            priceListId: 'pl-1',
-            productId: 'prod-1',
-            minQuantity: { lte: 15 },
-          },
-          orderBy: { minQuantity: 'desc' },
-        });
-      });
+        },
+      },
+      create: { priceListId: 'list-1', productId: 'product-1', unitPrice: 19.99, minQuantity: 10 },
+      update: { unitPrice: 19.99 },
     });
+  });
 
-    describe('getPricesForProduct', () => {
-      it('returns all prices for a product across price lists', async () => {
-        const mockPrices = [
-          { id: 'price-1', priceListId: 'pl-1', unitPrice: 30 },
-          { id: 'price-2', priceListId: 'pl-2', unitPrice: 28 },
-        ];
+  it('selects the best eligible active tier within the tenant', async () => {
+    vi.mocked(db.salesPrice.findFirst).mockResolvedValue({ id: 'price-2' } as never);
 
-        vi.mocked(db.salesPrice.findMany).mockResolvedValue(mockPrices as any);
+    await service.getPrice(orgId, 'list-1', 'product-1', 25);
 
-        const result = await service.getPricesForProduct(orgId, 'prod-1');
-
-        expect(result).toHaveLength(2);
-        expect(db.salesPrice.findMany).toHaveBeenCalledWith({
-          where: {
-            productId: 'prod-1',
-            priceList: { orgId },
-          },
-          include: { priceList: true },
-          orderBy: { minQuantity: 'asc' },
-        });
-      });
+    expect(db.salesPrice.findFirst).toHaveBeenCalledWith({
+      where: {
+        priceListId: 'list-1',
+        productId: 'product-1',
+        minQuantity: { lte: 25 },
+        priceList: { orgId, isActive: true },
+      },
+      orderBy: { minQuantity: 'desc' },
+      include: { priceList: true, product: true },
     });
+  });
 
-    describe('removePrice', () => {
-      it('removes price from price list', async () => {
-        vi.mocked(db.salesPrice.delete).mockResolvedValue({} as any);
+  it('prevents deleting a default price list', async () => {
+    tx.salesPriceList.findFirst.mockResolvedValue({ id: 'list-1', isDefault: true });
 
-        await service.removePrice('price-1');
-
-        expect(db.salesPrice.delete).toHaveBeenCalledWith({
-          where: { id: 'price-1' },
-        });
-      });
+    await expect(service.deletePriceList(orgId, 'list-1', actorId)).rejects.toMatchObject({
+      code: 'CONFLICT',
     });
+    expect(tx.salesPriceList.delete).not.toHaveBeenCalled();
+  });
 
-    describe('bulkSetPrices', () => {
-      it('sets multiple prices at once', async () => {
-        const prices = [
-          { productId: 'prod-1', unitPrice: 10, minQuantity: 1 },
-          { productId: 'prod-2', unitPrice: 20, minQuantity: 1 },
-        ];
+  it('removes a price only after a tenant-scoped relation lookup', async () => {
+    tx.salesPrice.findFirst.mockResolvedValue({ id: 'price-1' });
 
-        vi.mocked(db.salesPrice.upsert).mockResolvedValue({} as any);
+    await service.removePrice(orgId, 'price-1', actorId);
 
-        await service.bulkSetPrices('pl-1', prices);
-
-        expect(db.salesPrice.upsert).toHaveBeenCalledTimes(2);
-      });
+    expect(tx.salesPrice.findFirst).toHaveBeenCalledWith({
+      where: { id: 'price-1', priceList: { orgId } },
     });
+    expect(tx.salesPrice.delete).toHaveBeenCalledWith({ where: { id: 'price-1' } });
+  });
+
+  it('bulk-upserts all tiers after one tenant and product validation pass', async () => {
+    tx.salesPriceList.findFirst.mockResolvedValue({ id: 'list-1' });
+    tx.salesPrice.upsert
+      .mockResolvedValueOnce({ id: 'price-1' })
+      .mockResolvedValueOnce({ id: 'price-2' });
+    const prices = [
+      { productId: 'product-1', unitPrice: 20, minQuantity: 1 },
+      { productId: 'product-2', unitPrice: 15, minQuantity: 5 },
+    ];
+
+    const result = await service.bulkSetPrices(orgId, 'list-1', prices, actorId);
+
+    expect(helpers.assertProducts).toHaveBeenCalledWith(tx, orgId, ['product-1', 'product-2']);
+    expect(tx.salesPrice.upsert).toHaveBeenCalledTimes(2);
+    expect(result).toHaveLength(2);
+    expect(helpers.writeAudit).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ action: 'BULK_SET_PRICES', newValues: { count: 2 } })
+    );
   });
 });

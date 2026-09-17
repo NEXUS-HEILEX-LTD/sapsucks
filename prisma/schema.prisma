@@ -15,12 +15,15 @@ datasource db {
 // ============================================================================
 
 model Organization {
-  id        String   @id @default(cuid())
-  name      String
-  slug      String   @unique
-  settings  Json     @default("{}")
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  id                         String    @id @default(cuid())
+  name                       String
+  slug                       String    @unique
+  settings                   Json      @default("{}")
+  ownerRecoveryCodeHash      String?   @map("owner_recovery_code_hash")
+  ownerRecoveryCodeVersion   Int       @default(0) @map("owner_recovery_code_version")
+  ownerRecoveryCodeRotatedAt DateTime? @map("owner_recovery_code_rotated_at")
+  createdAt                  DateTime  @default(now()) @map("created_at")
+  updatedAt                  DateTime  @updatedAt @map("updated_at")
 
   // Relations
   users            User[]
@@ -48,33 +51,37 @@ model Organization {
   arEntries        FinArEntry[]
   apEntries        FinApEntry[]
   payments         FinPayment[]
+  sequences        DocumentSequence[]
 
   @@map("organizations")
 }
 
 model User {
-  id           String    @id @default(cuid())
-  orgId        String    @map("org_id")
-  email        String
-  passwordHash String?   @map("password_hash")
-  name         String
-  role         UserRole  @default(VIEWER)
-  permissions  String[]  @default([])
-  isActive     Boolean   @default(true) @map("is_active")
-  lastLoginAt  DateTime? @map("last_login_at")
-  createdAt    DateTime  @default(now()) @map("created_at")
-  updatedAt    DateTime  @updatedAt @map("updated_at")
-  deletedAt    DateTime? @map("deleted_at")
+  id                 String    @id @default(cuid())
+  orgId              String    @map("org_id")
+  email              String    @unique
+  passwordHash       String?   @map("password_hash")
+  name               String
+  role               UserRole  @default(VIEWER)
+  permissions        String[]  @default([])
+  mustChangePassword Boolean   @default(false) @map("must_change_password")
+  isActive           Boolean   @default(true) @map("is_active")
+  lastLoginAt        DateTime? @map("last_login_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+  deletedAt          DateTime? @map("deleted_at")
 
   // Relations
-  org               Organization    @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  auditLogs         AuditLog[]
-  refreshTokens     RefreshToken[]
+  org                Organization    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  auditLogs          AuditLog[]
+  refreshTokens      RefreshToken[]
   createdAdjustments InvAdjustment[] @relation("AdjustmentCreatedBy")
-  receivedReceipts  PurReceipt[]    @relation("ReceiptReceivedBy")
-  createdJournals   FinJournal[]    @relation("JournalCreatedBy")
+  receivedReceipts   PurReceipt[]    @relation("ReceiptReceivedBy")
+  reversedReceipts   PurReceipt[]    @relation("ReceiptReversedBy")
+  createdJournals    FinJournal[]    @relation("JournalCreatedBy")
+  createdPayments    FinPayment[]    @relation("PaymentCreatedBy")
 
-  @@unique([orgId, email])
+  @@index([orgId, email])
   @@map("users")
 }
 
@@ -89,15 +96,31 @@ enum UserRole {
 }
 
 model RefreshToken {
-  id        String   @id @default(cuid())
-  userId    String   @map("user_id")
-  token     String   @unique
-  expiresAt DateTime @map("expires_at")
-  createdAt DateTime @default(now()) @map("created_at")
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  tokenHash String    @unique @map("token_hash")
+  family    String    @map("family")
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("refresh_tokens")
+}
+
+model DocumentSequence {
+  id        String   @id @default(cuid())
+  orgId     String   @map("org_id")
+  type      String
+  nextValue Int      @default(2) @map("next_value")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, type])
+  @@map("document_sequences")
 }
 
 model AuditLog {
@@ -159,6 +182,7 @@ model SalesQuote {
   status      QuoteStatus @default(DRAFT)
   subtotal    Decimal     @default(0) @db.Decimal(19, 4)
   taxAmount   Decimal     @default(0) @map("tax_amount") @db.Decimal(19, 4)
+  taxRate     Decimal     @default(0) @map("tax_rate") @db.Decimal(7, 4)
   total       Decimal     @default(0) @db.Decimal(19, 4)
   currency    String      @default("USD")
   validUntil  DateTime?   @map("valid_until")
@@ -205,21 +229,25 @@ model SalesOrder {
   orgId       String      @map("org_id")
   customerId  String      @map("customer_id")
   quoteId     String?     @map("quote_id")
+  warehouseId String?     @map("warehouse_id")
   orderNumber String      @map("order_number")
   status      OrderStatus @default(DRAFT)
   subtotal    Decimal     @default(0) @db.Decimal(19, 4)
   taxAmount   Decimal     @default(0) @map("tax_amount") @db.Decimal(19, 4)
+  taxRate     Decimal     @default(0) @map("tax_rate") @db.Decimal(7, 4)
   total       Decimal     @default(0) @db.Decimal(19, 4)
   currency    String      @default("USD")
   notes       String?
+  fulfilledAt DateTime?   @map("fulfilled_at")
   createdAt   DateTime    @default(now()) @map("created_at")
   updatedAt   DateTime    @updatedAt @map("updated_at")
 
-  org      Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  customer SalesCustomer    @relation(fields: [customerId], references: [id])
-  quote    SalesQuote?      @relation(fields: [quoteId], references: [id])
-  lines    SalesOrderLine[]
-  invoices SalesInvoice[]
+  org       Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  customer  SalesCustomer    @relation(fields: [customerId], references: [id])
+  quote     SalesQuote?      @relation(fields: [quoteId], references: [id])
+  warehouse InvWarehouse?    @relation(fields: [warehouseId], references: [id])
+  lines     SalesOrderLine[]
+  invoices  SalesInvoice[]
 
   @@unique([orgId, orderNumber])
   @@index([orgId, status])
@@ -236,13 +264,16 @@ enum OrderStatus {
 }
 
 model SalesOrderLine {
-  id        String  @id @default(cuid())
-  orderId   String  @map("order_id")
-  productId String  @map("product_id")
-  quantity  Decimal @db.Decimal(19, 4)
-  unitPrice Decimal @map("unit_price") @db.Decimal(19, 4)
-  discount  Decimal @default(0) @db.Decimal(5, 2)
-  total     Decimal @db.Decimal(19, 4)
+  id                  String   @id @default(cuid())
+  orderId             String   @map("order_id")
+  productId           String   @map("product_id")
+  quantity            Decimal  @db.Decimal(19, 4)
+  unitPrice           Decimal  @map("unit_price") @db.Decimal(19, 4)
+  discount            Decimal  @default(0) @db.Decimal(5, 2)
+  total               Decimal  @db.Decimal(19, 4)
+  quantityReserved    Decimal  @default(0) @map("quantity_reserved") @db.Decimal(19, 4)
+  quantityFulfilled   Decimal  @default(0) @map("quantity_fulfilled") @db.Decimal(19, 4)
+  fulfillmentUnitCost Decimal? @map("fulfillment_unit_cost") @db.Decimal(19, 4)
 
   order   SalesOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product InvProduct @relation(fields: [productId], references: [id])
@@ -254,25 +285,29 @@ model SalesInvoice {
   id            String        @id @default(cuid())
   orgId         String        @map("org_id")
   customerId    String        @map("customer_id")
-  orderId       String?       @map("order_id")
+  orderId       String        @map("order_id")
   invoiceNumber String        @map("invoice_number")
   status        InvoiceStatus @default(DRAFT)
   subtotal      Decimal       @default(0) @db.Decimal(19, 4)
   taxAmount     Decimal       @default(0) @map("tax_amount") @db.Decimal(19, 4)
+  taxRate       Decimal       @default(0) @map("tax_rate") @db.Decimal(7, 4)
   total         Decimal       @default(0) @db.Decimal(19, 4)
   currency      String        @default("USD")
   issueDate     DateTime      @default(now()) @map("issue_date")
   dueDate       DateTime      @map("due_date")
   paidAmount    Decimal       @default(0) @map("paid_amount") @db.Decimal(19, 4)
+  sentAt        DateTime?     @map("sent_at")
+  paidAt        DateTime?     @map("paid_at")
   notes         String?
   createdAt     DateTime      @default(now()) @map("created_at")
   updatedAt     DateTime      @updatedAt @map("updated_at")
 
-  org       Organization       @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  customer  SalesCustomer      @relation(fields: [customerId], references: [id])
-  order     SalesOrder?        @relation(fields: [orderId], references: [id])
-  lines     SalesInvoiceLine[]
-  arEntries FinArEntry[]
+  org                 Organization            @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  customer            SalesCustomer           @relation(fields: [customerId], references: [id])
+  order               SalesOrder              @relation(fields: [orderId], references: [id])
+  lines               SalesInvoiceLine[]
+  arEntries           FinArEntry[]
+  paymentApplications FinPaymentApplication[]
 
   @@unique([orgId, invoiceNumber])
   @@index([orgId, status])
@@ -354,17 +389,17 @@ model InvProduct {
   updatedAt   DateTime  @updatedAt @map("updated_at")
   deletedAt   DateTime? @map("deleted_at")
 
-  org              Organization       @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  stock            InvStock[]
-  movements        InvMovement[]
-  adjustmentLines  InvAdjustmentLine[]
-  quoteLines       SalesQuoteLine[]
-  orderLines       SalesOrderLine[]
-  invoiceLines     SalesInvoiceLine[]
-  prices           SalesPrice[]
-  purchaseLines    PurOrderLine[]
-  receiptLines     PurReceiptLine[]
-  billLines        PurBillLine[]
+  org             Organization        @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  stock           InvStock[]
+  movements       InvMovement[]
+  adjustmentLines InvAdjustmentLine[]
+  quoteLines      SalesQuoteLine[]
+  orderLines      SalesOrderLine[]
+  invoiceLines    SalesInvoiceLine[]
+  prices          SalesPrice[]
+  purchaseLines   PurOrderLine[]
+  receiptLines    PurReceiptLine[]
+  billLines       PurBillLine[]
 
   @@unique([orgId, sku])
   @@index([orgId, name])
@@ -384,23 +419,27 @@ model InvWarehouse {
   updatedAt DateTime  @updatedAt @map("updated_at")
   deletedAt DateTime? @map("deleted_at")
 
-  org         Organization    @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  stock       InvStock[]
-  movements   InvMovement[]
-  adjustments InvAdjustment[]
-  receipts    PurReceipt[]
+  org            Organization    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  stock          InvStock[]
+  movements      InvMovement[]
+  adjustments    InvAdjustment[]
+  receipts       PurReceipt[]
+  purchaseOrders PurOrder[]
+  salesOrders    SalesOrder[]
 
   @@unique([orgId, code])
   @@map("inv_warehouses")
 }
 
 model InvStock {
-  id          String  @id @default(cuid())
-  orgId       String  @map("org_id")
-  productId   String  @map("product_id")
-  warehouseId String  @map("warehouse_id")
-  quantity    Decimal @default(0) @db.Decimal(19, 4)
-  reserved    Decimal @default(0) @db.Decimal(19, 4)
+  id          String   @id @default(cuid())
+  orgId       String   @map("org_id")
+  productId   String   @map("product_id")
+  warehouseId String   @map("warehouse_id")
+  quantity    Decimal  @default(0) @db.Decimal(19, 4)
+  reserved    Decimal  @default(0) @db.Decimal(19, 4)
+  available   Decimal  @default(0) @db.Decimal(19, 4)
+  updatedAt   DateTime @updatedAt @map("updated_at")
 
   org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
   product   InvProduct   @relation(fields: [productId], references: [id])
@@ -411,23 +450,26 @@ model InvStock {
 }
 
 model InvMovement {
-  id            String       @id @default(cuid())
-  orgId         String       @map("org_id")
-  productId     String       @map("product_id")
-  warehouseId   String       @map("warehouse_id")
-  type          MovementType
-  quantity      Decimal      @db.Decimal(19, 4)
-  referenceType String?      @map("reference_type")
-  referenceId   String?      @map("reference_id")
-  notes         String?
-  timestamp     DateTime     @default(now())
+  id             String       @id @default(cuid())
+  orgId          String       @map("org_id")
+  productId      String       @map("product_id")
+  warehouseId    String       @map("warehouse_id")
+  type           MovementType
+  quantity       Decimal      @db.Decimal(19, 4)
+  referenceType  String?      @map("reference_type")
+  referenceId    String?      @map("reference_id")
+  notes          String?
+  reason         String?
+  quantityBefore Decimal      @default(0) @map("quantity_before") @db.Decimal(19, 4)
+  quantityAfter  Decimal      @default(0) @map("quantity_after") @db.Decimal(19, 4)
+  createdAt      DateTime     @default(now()) @map("created_at")
 
   org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
   product   InvProduct   @relation(fields: [productId], references: [id])
   warehouse InvWarehouse @relation(fields: [warehouseId], references: [id])
 
   @@index([orgId, productId])
-  @@index([orgId, timestamp])
+  @@index([orgId, createdAt])
   @@index([referenceType, referenceId])
   @@map("inv_movements")
 }
@@ -486,6 +528,7 @@ model InvAdjustmentLine {
 model PurVendor {
   id           String    @id @default(cuid())
   orgId        String    @map("org_id")
+  code         String
   name         String
   email        String?
   phone        String?
@@ -503,6 +546,7 @@ model PurVendor {
   bills     PurBill[]
   apEntries FinApEntry[]
 
+  @@unique([orgId, code])
   @@index([orgId, name])
   @@map("pur_vendors")
 }
@@ -511,10 +555,12 @@ model PurOrder {
   id           String         @id @default(cuid())
   orgId        String         @map("org_id")
   vendorId     String         @map("vendor_id")
+  warehouseId  String         @map("warehouse_id")
   orderNumber  String         @map("order_number")
   status       PurOrderStatus @default(DRAFT)
   subtotal     Decimal        @default(0) @db.Decimal(19, 4)
   taxAmount    Decimal        @default(0) @map("tax_amount") @db.Decimal(19, 4)
+  taxRate      Decimal        @default(0) @map("tax_rate") @db.Decimal(7, 4)
   total        Decimal        @default(0) @db.Decimal(19, 4)
   currency     String         @default("USD")
   expectedDate DateTime?      @map("expected_date")
@@ -522,11 +568,12 @@ model PurOrder {
   createdAt    DateTime       @default(now()) @map("created_at")
   updatedAt    DateTime       @updatedAt @map("updated_at")
 
-  org      Organization   @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  vendor   PurVendor      @relation(fields: [vendorId], references: [id])
-  lines    PurOrderLine[]
-  receipts PurReceipt[]
-  bills    PurBill[]
+  org       Organization   @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  vendor    PurVendor      @relation(fields: [vendorId], references: [id])
+  warehouse InvWarehouse   @relation(fields: [warehouseId], references: [id])
+  lines     PurOrderLine[]
+  receipts  PurReceipt[]
+  bills     PurBill[]
 
   @@unique([orgId, orderNumber])
   @@index([orgId, status])
@@ -535,6 +582,8 @@ model PurOrder {
 
 enum PurOrderStatus {
   DRAFT
+  PENDING
+  APPROVED
   SENT
   PARTIAL
   RECEIVED
@@ -542,45 +591,62 @@ enum PurOrderStatus {
 }
 
 model PurOrderLine {
-  id        String  @id @default(cuid())
-  orderId   String  @map("order_id")
-  productId String  @map("product_id")
-  quantity  Decimal @db.Decimal(19, 4)
-  unitCost  Decimal @map("unit_cost") @db.Decimal(19, 4)
-  total     Decimal @db.Decimal(19, 4)
+  id               String  @id @default(cuid())
+  orderId          String  @map("order_id")
+  productId        String  @map("product_id")
+  lineNumber       Int     @map("line_number")
+  quantity         Decimal @db.Decimal(19, 4)
+  unitCost         Decimal @map("unit_cost") @db.Decimal(19, 4)
+  total            Decimal @db.Decimal(19, 4)
+  quantityReceived Decimal @default(0) @map("quantity_received") @db.Decimal(19, 4)
+  quantityBilled   Decimal @default(0) @map("quantity_billed") @db.Decimal(19, 4)
 
-  order   PurOrder   @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  product InvProduct @relation(fields: [productId], references: [id])
+  order        PurOrder         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product      InvProduct       @relation(fields: [productId], references: [id])
+  receiptLines PurReceiptLine[]
+  billLines    PurBillLine[]
 
   @@map("pur_order_lines")
 }
 
 model PurReceipt {
-  id          String   @id @default(cuid())
-  orgId       String   @map("org_id")
-  orderId     String   @map("order_id")
-  warehouseId String   @map("warehouse_id")
-  receivedAt  DateTime @default(now()) @map("received_at")
-  receivedBy  String   @map("received_by")
-  notes       String?
+  id                String         @id @default(cuid())
+  orgId             String         @map("org_id")
+  orderId           String         @map("order_id")
+  warehouseId       String         @map("warehouse_id")
+  receivedAt        DateTime       @default(now()) @map("received_at")
+  receivedBy        String         @map("received_by")
+  orderStatusBefore PurOrderStatus @map("order_status_before")
+  notes             String?
+  createdAt         DateTime       @default(now()) @map("created_at")
+  reversedAt        DateTime?      @map("reversed_at")
+  reversedBy        String?        @map("reversed_by")
+  reversalReason    String?        @map("reversal_reason")
 
   org       Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
   order     PurOrder         @relation(fields: [orderId], references: [id])
   warehouse InvWarehouse     @relation(fields: [warehouseId], references: [id])
   receiver  User             @relation("ReceiptReceivedBy", fields: [receivedBy], references: [id])
+  reverser  User?            @relation("ReceiptReversedBy", fields: [reversedBy], references: [id], onDelete: Restrict)
   lines     PurReceiptLine[]
 
+  @@index([orgId, createdAt])
   @@map("pur_receipts")
 }
 
 model PurReceiptLine {
-  id               String  @id @default(cuid())
-  receiptId        String  @map("receipt_id")
-  productId        String  @map("product_id")
-  quantityReceived Decimal @map("quantity_received") @db.Decimal(19, 4)
+  id                String  @id @default(cuid())
+  receiptId         String  @map("receipt_id")
+  orderLineId       String  @map("order_line_id")
+  productId         String  @map("product_id")
+  quantityReceived  Decimal @map("quantity_received") @db.Decimal(19, 4)
+  unitCost          Decimal @map("unit_cost") @db.Decimal(19, 4)
+  productCostBefore Decimal @map("product_cost_before") @db.Decimal(19, 4)
+  productCostAfter  Decimal @map("product_cost_after") @db.Decimal(19, 4)
 
-  receipt PurReceipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
-  product InvProduct @relation(fields: [productId], references: [id])
+  receipt   PurReceipt   @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  orderLine PurOrderLine @relation(fields: [orderLineId], references: [id])
+  product   InvProduct   @relation(fields: [productId], references: [id])
 
   @@map("pur_receipt_lines")
 }
@@ -589,25 +655,28 @@ model PurBill {
   id         String     @id @default(cuid())
   orgId      String     @map("org_id")
   vendorId   String     @map("vendor_id")
-  orderId    String?    @map("order_id")
+  orderId    String     @map("order_id")
   billNumber String     @map("bill_number")
   status     BillStatus @default(DRAFT)
   subtotal   Decimal    @default(0) @db.Decimal(19, 4)
   taxAmount  Decimal    @default(0) @map("tax_amount") @db.Decimal(19, 4)
+  taxRate    Decimal    @default(0) @map("tax_rate") @db.Decimal(7, 4)
   total      Decimal    @default(0) @db.Decimal(19, 4)
   currency   String     @default("USD")
   issueDate  DateTime   @default(now()) @map("issue_date")
   dueDate    DateTime   @map("due_date")
   paidAmount Decimal    @default(0) @map("paid_amount") @db.Decimal(19, 4)
+  paidAt     DateTime?  @map("paid_at")
   notes      String?
   createdAt  DateTime   @default(now()) @map("created_at")
   updatedAt  DateTime   @updatedAt @map("updated_at")
 
-  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  vendor    PurVendor    @relation(fields: [vendorId], references: [id])
-  order     PurOrder?    @relation(fields: [orderId], references: [id])
-  lines     PurBillLine[]
-  apEntries FinApEntry[]
+  org                 Organization            @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  vendor              PurVendor               @relation(fields: [vendorId], references: [id])
+  order               PurOrder                @relation(fields: [orderId], references: [id])
+  lines               PurBillLine[]
+  apEntries           FinApEntry[]
+  paymentApplications FinPaymentApplication[]
 
   @@unique([orgId, billNumber])
   @@index([orgId, status])
@@ -624,16 +693,19 @@ enum BillStatus {
 }
 
 model PurBillLine {
-  id        String  @id @default(cuid())
-  billId    String  @map("bill_id")
-  productId String  @map("product_id")
-  quantity  Decimal @db.Decimal(19, 4)
-  unitCost  Decimal @map("unit_cost") @db.Decimal(19, 4)
-  total     Decimal @db.Decimal(19, 4)
+  id          String  @id @default(cuid())
+  billId      String  @map("bill_id")
+  orderLineId String  @map("order_line_id")
+  productId   String  @map("product_id")
+  quantity    Decimal @db.Decimal(19, 4)
+  unitCost    Decimal @map("unit_cost") @db.Decimal(19, 4)
+  total       Decimal @db.Decimal(19, 4)
 
-  bill    PurBill    @relation(fields: [billId], references: [id], onDelete: Cascade)
-  product InvProduct @relation(fields: [productId], references: [id])
+  bill      PurBill      @relation(fields: [billId], references: [id], onDelete: Cascade)
+  orderLine PurOrderLine @relation(fields: [orderLineId], references: [id])
+  product   InvProduct   @relation(fields: [productId], references: [id])
 
+  @@index([orderLineId])
   @@map("pur_bill_lines")
 }
 
@@ -642,21 +714,23 @@ model PurBillLine {
 // ============================================================================
 
 model FinAccount {
-  id        String      @id @default(cuid())
-  orgId     String      @map("org_id")
-  code      String
-  name      String
-  type      AccountType
-  parentId  String?     @map("parent_id")
-  isSystem  Boolean     @default(false) @map("is_system")
-  isActive  Boolean     @default(true) @map("is_active")
-  createdAt DateTime    @default(now()) @map("created_at")
-  updatedAt DateTime    @updatedAt @map("updated_at")
+  id          String      @id @default(cuid())
+  orgId       String      @map("org_id")
+  code        String
+  name        String
+  description String?
+  type        AccountType
+  parentId    String?     @map("parent_id")
+  isSystem    Boolean     @default(false) @map("is_system")
+  isActive    Boolean     @default(true) @map("is_active")
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
 
   org          Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
   parent       FinAccount?      @relation("AccountHierarchy", fields: [parentId], references: [id])
   children     FinAccount[]     @relation("AccountHierarchy")
   journalLines FinJournalLine[]
+  payments     FinPayment[]
 
   @@unique([orgId, code])
   @@index([orgId, type])
@@ -680,17 +754,24 @@ model FinJournal {
   description   String?
   referenceType String?       @map("reference_type")
   referenceId   String?       @map("reference_id")
+  totalDebits   Decimal       @default(0) @map("total_debits") @db.Decimal(19, 4)
+  totalCredits  Decimal       @default(0) @map("total_credits") @db.Decimal(19, 4)
   createdBy     String        @map("created_by")
+  postedAt      DateTime?     @map("posted_at")
+  reversedAt    DateTime?     @map("reversed_at")
+  reversalOfId  String?       @map("reversal_of_id")
   createdAt     DateTime      @default(now()) @map("created_at")
   updatedAt     DateTime      @updatedAt @map("updated_at")
 
-  org     Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  creator User             @relation("JournalCreatedBy", fields: [createdBy], references: [id])
-  lines   FinJournalLine[]
+  org        Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  creator    User             @relation("JournalCreatedBy", fields: [createdBy], references: [id])
+  lines      FinJournalLine[]
+  reversalOf FinJournal?      @relation("JournalReversal", fields: [reversalOfId], references: [id])
+  reversals  FinJournal[]     @relation("JournalReversal")
 
   @@unique([orgId, journalNumber])
+  @@unique([orgId, referenceType, referenceId])
   @@index([orgId, date])
-  @@index([referenceType, referenceId])
   @@map("fin_journals")
 }
 
@@ -703,6 +784,7 @@ enum JournalStatus {
 model FinJournalLine {
   id          String  @id @default(cuid())
   journalId   String  @map("journal_id")
+  lineNumber  Int     @map("line_number")
   accountId   String  @map("account_id")
   debit       Decimal @default(0) @db.Decimal(19, 4)
   credit      Decimal @default(0) @db.Decimal(19, 4)
@@ -711,6 +793,7 @@ model FinJournalLine {
   journal FinJournal @relation(fields: [journalId], references: [id], onDelete: Cascade)
   account FinAccount @relation(fields: [accountId], references: [id])
 
+  @@unique([journalId, lineNumber])
   @@map("fin_journal_lines")
 }
 
@@ -725,23 +808,24 @@ model FinArEntry {
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @updatedAt @map("updated_at")
 
-  org      Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  org      Organization  @relation(fields: [orgId], references: [id], onDelete: Cascade)
   customer SalesCustomer @relation(fields: [customerId], references: [id])
   invoice  SalesInvoice  @relation(fields: [invoiceId], references: [id])
 
+  @@unique([invoiceId])
   @@index([orgId, customerId])
   @@index([orgId, dueDate])
   @@map("fin_ar_entries")
 }
 
 model FinApEntry {
-  id       String   @id @default(cuid())
-  orgId    String   @map("org_id")
-  vendorId String   @map("vendor_id")
-  billId   String   @map("bill_id")
-  amount   Decimal  @db.Decimal(19, 4)
-  balance  Decimal  @db.Decimal(19, 4)
-  dueDate  DateTime @map("due_date")
+  id        String   @id @default(cuid())
+  orgId     String   @map("org_id")
+  vendorId  String   @map("vendor_id")
+  billId    String   @map("bill_id")
+  amount    Decimal  @db.Decimal(19, 4)
+  balance   Decimal  @db.Decimal(19, 4)
+  dueDate   DateTime @map("due_date")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -749,28 +833,54 @@ model FinApEntry {
   vendor PurVendor    @relation(fields: [vendorId], references: [id])
   bill   PurBill      @relation(fields: [billId], references: [id])
 
+  @@unique([billId])
   @@index([orgId, vendorId])
   @@index([orgId, dueDate])
   @@map("fin_ap_entries")
 }
 
 model FinPayment {
-  id        String      @id @default(cuid())
-  orgId     String      @map("org_id")
-  type      PaymentType
-  entityId  String      @map("entity_id")
-  amount    Decimal     @db.Decimal(19, 4)
-  method    String
-  reference String?
-  date      DateTime    @db.Date
-  notes     String?
-  createdAt DateTime    @default(now()) @map("created_at")
+  id             String      @id @default(cuid())
+  orgId          String      @map("org_id")
+  type           PaymentType
+  entityId       String      @map("entity_id")
+  accountId      String?     @map("account_id")
+  amount         Decimal     @db.Decimal(19, 4)
+  method         String
+  reference      String?
+  date           DateTime    @db.Date
+  notes          String?
+  createdBy      String      @map("created_by")
+  reversedAt     DateTime?   @map("reversed_at")
+  reversalReason String?     @map("reversal_reason")
+  createdAt      DateTime    @default(now()) @map("created_at")
 
-  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  org          Organization            @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  account      FinAccount?             @relation(fields: [accountId], references: [id])
+  creator      User                    @relation("PaymentCreatedBy", fields: [createdBy], references: [id])
+  applications FinPaymentApplication[]
 
   @@index([orgId, type, entityId])
   @@index([orgId, date])
   @@map("fin_payments")
+}
+
+model FinPaymentApplication {
+  id        String   @id @default(cuid())
+  paymentId String   @map("payment_id")
+  invoiceId String?  @map("invoice_id")
+  billId    String?  @map("bill_id")
+  amount    Decimal  @db.Decimal(19, 4)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  payment FinPayment    @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  invoice SalesInvoice? @relation(fields: [invoiceId], references: [id])
+  bill    PurBill?      @relation(fields: [billId], references: [id])
+
+  @@index([paymentId])
+  @@index([invoiceId])
+  @@index([billId])
+  @@map("fin_payment_applications")
 }
 
 enum PaymentType {

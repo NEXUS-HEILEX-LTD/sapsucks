@@ -1,0 +1,330 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/shared/db/client', () => ({
+  db: {
+    $transaction: vi.fn(),
+    organization: {
+      findUnique: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
+      update: vi.fn(),
+    },
+    invWarehouse: { findFirst: vi.fn() },
+    salesQuote: { findFirst: vi.fn() },
+    salesOrder: { findFirst: vi.fn() },
+    salesPriceList: { findFirst: vi.fn() },
+    salesInvoice: { findFirst: vi.fn() },
+    purOrder: { findFirst: vi.fn() },
+    purBill: { findFirst: vi.fn() },
+    finJournal: { findFirst: vi.fn() },
+    user: {
+      findMany: vi.fn(),
+      findFirst: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      count: vi.fn(),
+    },
+    refreshToken: { updateMany: vi.fn() },
+    auditLog: { create: vi.fn(), findMany: vi.fn(), count: vi.fn() },
+  },
+}));
+
+vi.mock('@/core/auth/password', () => ({
+  generateTemporaryPassword: vi.fn(() => 'GeneratedPassword456!'),
+  hashPassword: vi.fn(async () => 'temporary-password-hash'),
+  passwordStrengthError: vi.fn(() => null),
+  verifyPassword: vi.fn(async () => false),
+}));
+
+import { db } from '@/shared/db/client';
+import { createCallerFactory, type Context } from '@/server/trpc/trpc';
+import { adminRouter } from './router';
+
+const orgId = 'org-1';
+const currentOrganization = {
+  id: orgId,
+  name: 'Current Organization',
+  slug: 'current-org',
+  settings: {
+    currency: 'USD',
+    locale: 'en-US',
+    documentPrefixes: { quote: 'QT', order: 'SO' },
+  },
+};
+
+function ownerContext(): Context {
+  return {
+    user: {
+      id: 'owner-1',
+      email: 'owner@example.com',
+      name: 'Owner',
+      orgId,
+      role: 'OWNER',
+      permissions: ['*'],
+      mustChangePassword: false,
+    },
+  };
+}
+
+function adminContext(): Context {
+  return {
+    user: {
+      id: 'admin-1',
+      email: 'admin@example.com',
+      name: 'Admin',
+      orgId,
+      role: 'ADMIN',
+      permissions: ['users.*'],
+      mustChangePassword: false,
+    },
+  };
+}
+
+describe('admin organization settings', () => {
+  const createCaller = createCallerFactory(adminRouter);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(db.$transaction).mockImplementation(async (callback: any) =>
+      callback(db)
+    );
+    vi.mocked(db.organization.findUniqueOrThrow).mockResolvedValue(
+      currentOrganization as any
+    );
+    vi.mocked(db.organization.findUnique).mockResolvedValue(null);
+    vi.mocked(db.organization.update).mockResolvedValue({
+      ...currentOrganization,
+      slug: 'updated-organization',
+    } as any);
+    vi.mocked(db.salesQuote.findFirst).mockResolvedValue(null);
+    vi.mocked(db.salesOrder.findFirst).mockResolvedValue(null);
+    vi.mocked(db.salesPriceList.findFirst).mockResolvedValue(null);
+    vi.mocked(db.salesInvoice.findFirst).mockResolvedValue(null);
+    vi.mocked(db.purOrder.findFirst).mockResolvedValue(null);
+    vi.mocked(db.purBill.findFirst).mockResolvedValue(null);
+    vi.mocked(db.finJournal.findFirst).mockResolvedValue(null);
+    vi.mocked(db.auditLog.create).mockResolvedValue({} as any);
+  });
+
+  it.each([
+    { slug: 'Not-Lowercase' },
+    { slug: 'has spaces' },
+    { settings: { documentPrefixes: { quote: 'lower' } } },
+    { settings: { documentPrefixes: { invoice: 'TOO-LONG-123' } } },
+    { settings: { documentPrefixes: { journal: 'JE' } } },
+    { settings: { unsupportedSetting: true } },
+  ])('rejects invalid or unknown settings input %#', async (input) => {
+    await expect(
+      createCaller(ownerContext()).organization.update(input as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('normalizes currency, accepts a unique kebab slug, and merges document prefixes', async () => {
+    const result = await createCaller(ownerContext()).organization.update({
+      name: ' Updated Organization ',
+      slug: 'updated-organization',
+      settings: {
+        currency: 'eur',
+        documentPrefixes: {
+          quote: 'Q-1',
+          invoice: 'INV2',
+          purchaseOrder: 'PO',
+        },
+      },
+    });
+
+    expect(db.organization.update).toHaveBeenCalledWith({
+      where: { id: orgId },
+      data: {
+        name: 'Updated Organization',
+        slug: 'updated-organization',
+        settings: expect.objectContaining({
+          currency: 'EUR',
+          documentPrefixes: {
+            quote: 'Q-1',
+            order: 'SO',
+            invoice: 'INV2',
+            purchaseOrder: 'PO',
+          },
+        }),
+      },
+    });
+    expect(result.slug).toBe('updated-organization');
+  });
+
+  it('rejects a slug already owned by another organization', async () => {
+    vi.mocked(db.organization.findUnique).mockResolvedValue({
+      id: 'org-2',
+    } as any);
+
+    await expect(
+      createCaller(ownerContext()).organization.update({ slug: 'taken-org' })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(db.organization.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'quote',
+    'order',
+    'invoice',
+    'priceList',
+    'purchaseOrder',
+    'bill',
+    'journal',
+  ] as const)(
+    'forbids changing base currency after a currency-bearing %s exists',
+    async (recordType) => {
+      if (recordType === 'quote') {
+        vi.mocked(db.salesQuote.findFirst).mockResolvedValue({ id: 'quote-1' } as any);
+      }
+      if (recordType === 'order') {
+        vi.mocked(db.salesOrder.findFirst).mockResolvedValue({ id: 'order-1' } as any);
+      }
+      if (recordType === 'invoice') {
+        vi.mocked(db.salesInvoice.findFirst).mockResolvedValue({ id: 'inv-1' } as any);
+      }
+      if (recordType === 'priceList') {
+        vi.mocked(db.salesPriceList.findFirst).mockResolvedValue({ id: 'list-1' } as any);
+      }
+      if (recordType === 'purchaseOrder') {
+        vi.mocked(db.purOrder.findFirst).mockResolvedValue({ id: 'po-1' } as any);
+      }
+      if (recordType === 'bill') {
+        vi.mocked(db.purBill.findFirst).mockResolvedValue({ id: 'bill-1' } as any);
+      }
+      if (recordType === 'journal') {
+        vi.mocked(db.finJournal.findFirst).mockResolvedValue({ id: 'journal-1' } as any);
+      }
+
+      await expect(
+        createCaller(ownerContext()).organization.update({
+          settings: { currency: 'EUR' },
+        })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(db.organization.update).not.toHaveBeenCalled();
+    }
+  );
+
+  it('allows re-saving the normalized current currency after activity', async () => {
+    vi.mocked(db.salesInvoice.findFirst).mockResolvedValue({ id: 'inv-1' } as any);
+
+    await expect(
+      createCaller(ownerContext()).organization.update({
+        settings: { currency: 'usd' },
+      })
+    ).resolves.toBeTruthy();
+    expect(db.salesInvoice.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('maps a concurrent unique-slug conflict to CONFLICT', async () => {
+    vi.mocked(db.$transaction).mockRejectedValue({ code: 'P2002' });
+
+    await expect(
+      createCaller(ownerContext()).organization.update({
+        slug: 'racing-slug',
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+});
+
+describe('admin user routes', () => {
+  const createCaller = createCallerFactory(adminRouter);
+  const adminState = {
+    id: 'admin-1',
+    orgId,
+    role: 'ADMIN',
+    permissions: [],
+    isActive: true,
+    deletedAt: null,
+    mustChangePassword: false,
+  };
+  const ownerState = {
+    id: 'owner-1',
+    role: 'OWNER',
+    permissions: [],
+    isActive: true,
+    mustChangePassword: false,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(db.$transaction).mockImplementation(async (callback: any) =>
+      callback(db)
+    );
+  });
+
+  it('blocks the original admin-to-owner creation path through the router', async () => {
+    vi.mocked(db.user.findFirst).mockResolvedValue(adminState as any);
+
+    await expect(
+      createCaller(adminContext()).users.create({
+        email: 'new-owner@example.com',
+        name: 'New Owner',
+        password: 'TemporaryPassword123!',
+        role: 'OWNER',
+        permissions: [],
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(db.user.create).not.toHaveBeenCalled();
+  });
+
+  it('blocks a non-owner from deactivating an owner through the alias route', async () => {
+    vi.mocked(db.user.findFirst)
+      .mockResolvedValueOnce(adminState as any)
+      .mockResolvedValueOnce(ownerState as any);
+
+    await expect(
+      createCaller(adminContext()).users.deactivate({ id: ownerState.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(db.user.update).not.toHaveBeenCalled();
+  });
+
+  it('returns a generated temporary password once for an owner-authorized reset', async () => {
+    const viewerState = {
+      id: 'viewer-1',
+      email: 'viewer@example.com',
+      role: 'VIEWER',
+      passwordHash: 'old-password-hash',
+    };
+    vi.mocked(db.user.findFirst)
+      .mockResolvedValueOnce({
+        ...ownerState,
+        orgId,
+        deletedAt: null,
+      } as any)
+      .mockResolvedValueOnce(viewerState as any);
+    vi.mocked(db.user.update).mockResolvedValue({
+      ...viewerState,
+      name: 'Viewer',
+      permissions: [],
+      isActive: true,
+      mustChangePassword: true,
+    } as any);
+    vi.mocked(db.refreshToken.updateMany).mockResolvedValue({ count: 2 });
+    vi.mocked(db.auditLog.create).mockResolvedValue({} as any);
+
+    await expect(
+      createCaller(ownerContext()).users.resetPassword({ id: viewerState.id })
+    ).resolves.toEqual({
+      userId: viewerState.id,
+      mustChangePassword: true,
+      temporaryPassword: 'GeneratedPassword456!',
+    });
+  });
+
+  it('blocks a non-owner from the password-reset alias', async () => {
+    vi.mocked(db.user.findFirst)
+      .mockResolvedValueOnce(adminState as any)
+      .mockResolvedValueOnce({
+        id: 'viewer-1',
+        email: 'viewer@example.com',
+        role: 'VIEWER',
+        passwordHash: 'old-password-hash',
+      } as any);
+
+    await expect(
+      createCaller(adminContext()).users.resetPassword({ id: 'viewer-1' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(db.user.update).not.toHaveBeenCalled();
+  });
+});

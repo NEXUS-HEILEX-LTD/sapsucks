@@ -1,0 +1,65 @@
+# Operations runbook
+
+## Service checks
+
+- `GET /api/health` is a process liveness check and does not touch dependencies.
+- `GET /api/ready` verifies auth configuration and access to the migrated user
+  table. Remove an instance from service whenever it returns 503.
+- Every API response includes `X-Request-Id`. Application logs are JSON and use
+  the same `requestId`; credential-like fields are redacted.
+
+Alert on sustained readiness failures, HTTP 5xx rate, latency, authentication
+rate-limit events, container restarts, database saturation, disk/WAL growth,
+backup failure, and replication lag. Forward stdout/stderr to a protected log
+platform with an explicit retention policy.
+
+## Triage
+
+1. Record the deployment version, first failure time, request IDs, affected
+   tenant(s), and whether data integrity may be involved.
+2. Check `/api/health`, `/api/ready`, recent structured error events, container
+   state, PostgreSQL health, connection usage, and the last migration job.
+3. Remove unhealthy instances from the load balancer. Do not repeatedly restart
+   a process if a migration or data-integrity failure is suspected.
+4. Preserve relevant logs and database evidence with access restricted to the
+   incident team.
+
+## Authentication incident
+
+- Suspected refresh-token theft: deactivate the affected user or revoke all of
+  that user's refresh-token families, then investigate access logs. Protected
+  requests revalidate both the user and a live session family.
+- Broad token-signing compromise: replace `JWT_SECRET`, deploy all instances,
+  revoke active refresh sessions as appropriate, and require reauthentication.
+- Repeated sign-in attacks: confirm edge rate limits and `TRUST_PROXY` behavior;
+  never trust client-supplied forwarded headers without a controlled proxy.
+- Sole-owner password loss: direct the owner to `/recover-account` and require
+  the saved recovery code. Successful recovery revokes all sessions and returns
+  a replacement code that must be stored immediately. Verify the
+  `OWNER_CREDENTIAL_RECOVERY` audit event; never request, log, or transmit the
+  plaintext code through a support ticket.
+- Lost password and recovery code: there is deliberately no support override.
+  Escalate to the approved database recovery process with dual control and a
+  complete audit trail.
+
+## Rollback
+
+Application rollback is allowed only while the database remains compatible
+with the previous release. Do not reverse a migration by editing the Prisma
+migration table. For an incompatible or destructive migration, stop writes and
+follow the reviewed database recovery plan, normally restoring to a new
+database and validating it before switching traffic.
+
+After rollback, run `/api/ready`, authentication smoke tests, tenant-isolation
+tests, and the critical ERP transaction smoke test before restoring traffic.
+
+## Restore drill
+
+1. Restore the latest base backup and WAL stream into an isolated network.
+2. Validate the expected recovery timestamp and migration state.
+3. Start one application instance against the restored database with temporary
+   secrets and no outbound integrations.
+4. Run readiness, tenant-count reconciliation, financial-control totals, and
+   representative read-only workflows.
+5. Destroy the drill environment securely and record achieved RPO/RTO, errors,
+   and follow-up owners.

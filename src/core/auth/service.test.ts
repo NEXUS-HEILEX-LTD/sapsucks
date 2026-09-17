@@ -1,397 +1,573 @@
-import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
-import { AuthService, AuthError } from './service';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '@/shared/db/client';
+import { hashRefreshToken, verifyAccessToken } from './jwt';
+import { AuthService } from './service';
+import {
+  generateOwnerRecoveryCode,
+  hashOwnerRecoveryCode,
+} from './recovery-code';
+import {
+  hashPassword,
+  passwordStrengthError,
+  verifyPassword,
+} from './password';
 
-// Mock the database
 vi.mock('@/shared/db/client', () => ({
   db: {
     $transaction: vi.fn(),
+    finAccount: { createMany: vi.fn() },
     organization: {
       create: vi.fn(),
       findUnique: vi.fn(),
+      updateMany: vi.fn(),
     },
     user: {
-      create: vi.fn(),
       findUnique: vi.fn(),
       findFirst: vi.fn(),
+      count: vi.fn(),
+      create: vi.fn(),
       update: vi.fn(),
     },
     refreshToken: {
       create: vi.fn(),
       findUnique: vi.fn(),
-      delete: vi.fn(),
-      deleteMany: vi.fn(),
-      update: vi.fn(),
+      updateMany: vi.fn(),
     },
+    auditLog: { create: vi.fn() },
   },
 }));
 
+vi.mock('./password', () => ({
+  hashPassword: vi.fn(),
+  verifyPassword: vi.fn(),
+  passwordStrengthError: vi.fn(() => null),
+}));
+
+const strongPassword = 'StrongPassword123!';
+
+const user = {
+  id: 'user-1',
+  orgId: 'org-1',
+  email: 'owner@example.com',
+  name: 'Owner',
+  role: 'OWNER',
+  permissions: [],
+  passwordHash: 'password-hash',
+  isActive: true,
+  deletedAt: null,
+  mustChangePassword: false,
+};
+
 describe('AuthService', () => {
-  let authService: AuthService;
+  let service: AuthService;
 
   beforeEach(() => {
-    authService = new AuthService();
     vi.clearAllMocks();
+    service = new AuthService();
+    vi.mocked(hashPassword).mockResolvedValue('password-hash');
+    vi.mocked(verifyPassword).mockResolvedValue(true);
+    vi.mocked(passwordStrengthError).mockReturnValue(null);
+    vi.mocked(db.$transaction).mockImplementation(async (callback: any) =>
+      callback(db)
+    );
+    vi.mocked(db.refreshToken.create).mockResolvedValue({} as any);
+    vi.mocked(db.refreshToken.updateMany).mockResolvedValue({ count: 0 });
+    vi.mocked(db.organization.updateMany).mockResolvedValue({ count: 1 });
+    vi.mocked(db.user.count).mockResolvedValue(1);
+    vi.mocked(db.auditLog.create).mockResolvedValue({} as any);
+    vi.mocked(db.user.update).mockResolvedValue(user as any);
   });
 
-  afterEach(() => {
-    vi.resetAllMocks();
+  it('registers with a normalized globally unique email and hashes the password', async () => {
+    vi.mocked(db.user.findUnique).mockResolvedValue(null);
+    vi.mocked(db.organization.create).mockResolvedValue({ id: 'org-1' } as any);
+    vi.mocked(db.user.create).mockResolvedValue(user as any);
+
+    const result = await service.register({
+      email: ' OWNER@Example.com ',
+      password: strongPassword,
+      name: ' Owner ',
+      orgName: ' Example Org ',
+    });
+
+    expect(db.user.findUnique).toHaveBeenCalledWith({
+      where: { email: 'owner@example.com' },
+    });
+    expect(hashPassword).toHaveBeenCalledWith(strongPassword);
+    expect(db.user.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        email: 'owner@example.com',
+        passwordHash: 'password-hash',
+        role: 'OWNER',
+        mustChangePassword: false,
+      }),
+    });
+    expect(db.finAccount.createMany).toHaveBeenCalledWith({
+      data: expect.arrayContaining([
+        expect.objectContaining({ orgId: 'org-1', code: '1000', isSystem: true }),
+        expect.objectContaining({ orgId: 'org-1', code: '1100', isSystem: true }),
+        expect.objectContaining({ orgId: 'org-1', code: '1200', isSystem: true }),
+        expect.objectContaining({ orgId: 'org-1', code: '2000', isSystem: true }),
+        expect.objectContaining({ orgId: 'org-1', code: '2100', isSystem: true }),
+        expect.objectContaining({ orgId: 'org-1', code: '2200', isSystem: true }),
+        expect.objectContaining({ orgId: 'org-1', code: '4000', isSystem: true }),
+        expect.objectContaining({ orgId: 'org-1', code: '5000', isSystem: true }),
+      ]),
+    });
+    expect(result.user.permissions).toEqual(['*']);
+    expect(result.user.mustChangePassword).toBe(false);
+    expect(result.recoveryCode).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const organizationInput = vi.mocked(db.organization.create).mock.calls[0][0];
+    expect(organizationInput.data).toMatchObject({
+      ownerRecoveryCodeHash: hashOwnerRecoveryCode(result.recoveryCode),
+      ownerRecoveryCodeVersion: 1,
+      ownerRecoveryCodeRotatedAt: expect.any(Date),
+    });
+    expect(JSON.stringify(organizationInput)).not.toContain(result.recoveryCode);
   });
 
-  describe('register', () => {
-    const registerInput = {
-      email: 'test@example.com',
-      password: 'SecurePass123!',
-      name: 'Test User',
-      orgName: 'Test Organization',
+  it('rejects an email that already belongs to a user', async () => {
+    vi.mocked(db.user.findUnique).mockResolvedValue(user as any);
+
+    await expect(
+      service.register({
+        email: user.email,
+        password: strongPassword,
+        name: user.name,
+        orgName: 'Example Org',
+      })
+    ).rejects.toMatchObject({ code: 'EMAIL_EXISTS' });
+  });
+
+  it('creates only a refresh-token hash and ties the access token to its family', async () => {
+    vi.mocked(db.user.findUnique).mockResolvedValue(user as any);
+
+    const result = await service.login({
+      email: user.email,
+      password: strongPassword,
+    });
+
+    const createInput = vi.mocked(db.refreshToken.create).mock.calls[0][0] as any;
+    expect(createInput.data).not.toHaveProperty('token');
+    expect(createInput.data.tokenHash).toBe(
+      hashRefreshToken(result.refreshToken)
+    );
+    expect(createInput.data.tokenHash).not.toBe(result.refreshToken);
+    expect(verifyAccessToken(result.accessToken)).toEqual({
+      sub: user.id,
+      sid: createInput.data.family,
+    });
+    expect(result.user.mustChangePassword).toBe(false);
+  });
+
+  it('rejects invalid, inactive, deleted, and passwordless users generically', async () => {
+    vi.mocked(db.user.findUnique).mockResolvedValue({
+      ...user,
+      isActive: false,
+    } as any);
+
+    await expect(
+      service.login({ email: user.email, password: 'wrong' })
+    ).rejects.toMatchObject({
+      code: 'INVALID_CREDENTIALS',
+      message: 'Invalid email or password',
+    });
+    expect(db.refreshToken.create).not.toHaveBeenCalled();
+  });
+
+  it('atomically rotates a live token within the same family', async () => {
+    const record = {
+      id: 'refresh-1',
+      userId: user.id,
+      tokenHash: hashRefreshToken('old-refresh-token'),
+      family: 'family-1',
+      expiresAt: new Date(Date.now() + 60_000),
+      revokedAt: null,
+      user,
     };
+    vi.mocked(db.refreshToken.findUnique).mockResolvedValue(record as any);
+    vi.mocked(db.refreshToken.updateMany).mockResolvedValue({ count: 1 });
 
-    it('creates a new organization and user', async () => {
-      const mockOrg = { id: 'org-123', name: 'Test Organization' };
-      const mockUser = {
-        id: 'user-456',
-        email: 'test@example.com',
-        name: 'Test User',
-        orgId: 'org-123',
-        role: 'OWNER',
-      };
+    const result = await service.refreshTokens('old-refresh-token');
 
-      vi.mocked(db.user.findFirst).mockResolvedValue(null);
-      vi.mocked(db.$transaction).mockImplementation(async (fn) => {
-        if (typeof fn === 'function') {
-          return fn(db);
-        }
-        return fn;
-      });
-      vi.mocked(db.organization.create).mockResolvedValue(mockOrg as any);
-      vi.mocked(db.user.create).mockResolvedValue(mockUser as any);
-      vi.mocked(db.refreshToken.create).mockResolvedValue({
-        id: 'rt-789',
-        token: 'refresh-token',
-        userId: 'user-456',
-        expiresAt: new Date(),
-      } as any);
-
-      const result = await authService.register(registerInput);
-
-      expect(result.user.email).toBe(registerInput.email);
-      expect(result.user.name).toBe(registerInput.name);
-      expect(result.accessToken).toBeDefined();
-      expect(result.refreshToken).toBeDefined();
+    expect(db.refreshToken.findUnique).toHaveBeenCalledWith({
+      where: { tokenHash: hashRefreshToken('old-refresh-token') },
+      include: { user: true },
     });
-
-    it('throws error if email already exists', async () => {
-      vi.mocked(db.user.findFirst).mockResolvedValue({
-        id: 'existing-user',
-        email: 'test@example.com',
-      } as any);
-
-      await expect(authService.register(registerInput)).rejects.toThrow(
-        AuthError
-      );
-      await expect(authService.register(registerInput)).rejects.toThrow(
-        'Email already registered'
-      );
+    expect(db.refreshToken.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: record.id, revokedAt: null }),
+        data: { revokedAt: expect.any(Date) },
+      })
+    );
+    expect(db.refreshToken.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        family: record.family,
+        userId: user.id,
+        tokenHash: hashRefreshToken(result.refreshToken),
+      }),
     });
+    expect(result.refreshToken).not.toBe('old-refresh-token');
+  });
 
-    it('hashes the password before storing', async () => {
-      const mockOrg = { id: 'org-123', name: 'Test Organization' };
-      const mockUser = {
-        id: 'user-456',
-        email: 'test@example.com',
-        name: 'Test User',
-        orgId: 'org-123',
-        role: 'OWNER',
-        passwordHash: '',
-      };
+  it('revokes the family and refuses refresh for a deactivated user', async () => {
+    vi.mocked(db.refreshToken.findUnique).mockResolvedValue({
+      id: 'refresh-1',
+      userId: user.id,
+      family: 'family-1',
+      expiresAt: new Date(Date.now() + 60_000),
+      revokedAt: null,
+      user: { ...user, isActive: false },
+    } as any);
+    vi.mocked(db.refreshToken.updateMany).mockResolvedValue({ count: 1 });
 
-      vi.mocked(db.user.findFirst).mockResolvedValue(null);
-      vi.mocked(db.$transaction).mockImplementation(async (fn) => {
-        if (typeof fn === 'function') {
-          return fn(db);
-        }
-        return fn;
-      });
-      vi.mocked(db.organization.create).mockResolvedValue(mockOrg as any);
-      vi.mocked(db.user.create).mockImplementation(async (args: any) => {
-        mockUser.passwordHash = args.data.passwordHash;
-        return mockUser as any;
-      });
-      vi.mocked(db.refreshToken.create).mockResolvedValue({
-        id: 'rt-789',
-        token: 'refresh-token',
-        userId: 'user-456',
-        expiresAt: new Date(),
-      } as any);
-
-      await authService.register(registerInput);
-
-      // Password should be hashed, not plain text
-      const createCall = vi.mocked(db.user.create).mock.calls[0][0] as any;
-      expect(createCall.data.passwordHash).not.toBe(registerInput.password);
-      expect(createCall.data.passwordHash.length).toBeGreaterThan(20);
+    await expect(service.refreshTokens('refresh-token')).rejects.toMatchObject({
+      code: 'INVALID_REFRESH_TOKEN',
     });
-
-    it('assigns OWNER role to first user of organization', async () => {
-      const mockOrg = { id: 'org-123', name: 'Test Organization' };
-      const mockUser = {
-        id: 'user-456',
-        email: 'test@example.com',
-        name: 'Test User',
-        orgId: 'org-123',
-        role: 'OWNER',
-      };
-
-      vi.mocked(db.user.findFirst).mockResolvedValue(null);
-      vi.mocked(db.$transaction).mockImplementation(async (fn) => {
-        if (typeof fn === 'function') {
-          return fn(db);
-        }
-        return fn;
-      });
-      vi.mocked(db.organization.create).mockResolvedValue(mockOrg as any);
-      vi.mocked(db.user.create).mockResolvedValue(mockUser as any);
-      vi.mocked(db.refreshToken.create).mockResolvedValue({
-        id: 'rt-789',
-        token: 'refresh-token',
-        userId: 'user-456',
-        expiresAt: new Date(),
-      } as any);
-
-      const result = await authService.register(registerInput);
-
-      expect(result.user.role).toBe('OWNER');
+    expect(db.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: { userId: user.id, family: 'family-1', revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
     });
   });
 
-  describe('login', () => {
-    const loginInput = {
-      email: 'test@example.com',
-      password: 'SecurePass123!',
-    };
+  it('detects reuse of an already-revoked token and revokes its family', async () => {
+    vi.mocked(db.refreshToken.findUnique).mockResolvedValue({
+      id: 'refresh-1',
+      userId: user.id,
+      family: 'family-1',
+      expiresAt: new Date(Date.now() + 60_000),
+      revokedAt: new Date(),
+      user,
+    } as any);
+    vi.mocked(db.refreshToken.updateMany).mockResolvedValue({ count: 1 });
 
-    it('returns tokens for valid credentials', async () => {
-      // Create a real hash for the password
-      const bcrypt = await import('bcryptjs');
-      const passwordHash = await bcrypt.hash(loginInput.password, 10);
-
-      const mockUser = {
-        id: 'user-456',
-        email: 'test@example.com',
-        name: 'Test User',
-        orgId: 'org-123',
-        role: 'ADMIN',
-        passwordHash,
-        isActive: true,
-      };
-
-      vi.mocked(db.user.findFirst).mockResolvedValue(mockUser as any);
-      vi.mocked(db.refreshToken.create).mockResolvedValue({
-        id: 'rt-789',
-        token: 'refresh-token',
-        userId: 'user-456',
-        expiresAt: new Date(),
-      } as any);
-
-      const result = await authService.login(loginInput);
-
-      expect(result.user.email).toBe(loginInput.email);
-      expect(result.accessToken).toBeDefined();
-      expect(result.refreshToken).toBeDefined();
+    await expect(service.refreshTokens('replayed-token')).rejects.toMatchObject({
+      code: 'INVALID_REFRESH_TOKEN',
     });
-
-    it('throws error for non-existent user', async () => {
-      vi.mocked(db.user.findFirst).mockResolvedValue(null);
-
-      await expect(authService.login(loginInput)).rejects.toThrow(AuthError);
-      await expect(authService.login(loginInput)).rejects.toThrow(
-        'Invalid email or password'
-      );
-    });
-
-    it('throws error for incorrect password', async () => {
-      const bcrypt = await import('bcryptjs');
-      const passwordHash = await bcrypt.hash('differentPassword', 10);
-
-      const mockUser = {
-        id: 'user-456',
-        email: 'test@example.com',
-        passwordHash,
-        isActive: true,
-      };
-
-      vi.mocked(db.user.findFirst).mockResolvedValue(mockUser as any);
-
-      await expect(authService.login(loginInput)).rejects.toThrow(AuthError);
-      await expect(authService.login(loginInput)).rejects.toThrow(
-        'Invalid email or password'
-      );
-    });
-
-    it('throws error for inactive user', async () => {
-      const bcrypt = await import('bcryptjs');
-      const passwordHash = await bcrypt.hash(loginInput.password, 10);
-
-      const mockUser = {
-        id: 'user-456',
-        email: 'test@example.com',
-        passwordHash,
-        isActive: false,
-      };
-
-      vi.mocked(db.user.findFirst).mockResolvedValue(mockUser as any);
-
-      await expect(authService.login(loginInput)).rejects.toThrow(AuthError);
-      await expect(authService.login(loginInput)).rejects.toThrow(
-        'Account is deactivated'
-      );
+    expect(db.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: { userId: user.id, family: 'family-1', revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
     });
   });
 
-  describe('refreshTokens', () => {
-    it('returns new tokens for valid refresh token', async () => {
-      const mockRefreshToken = {
-        id: 'rt-789',
-        token: 'valid-refresh-token',
-        userId: 'user-456',
-        expiresAt: new Date(Date.now() + 86400000), // 1 day in future
-        user: {
-          id: 'user-456',
-          email: 'test@example.com',
-          name: 'Test User',
-          orgId: 'org-123',
-          role: 'ADMIN',
-          isActive: true,
-        },
-      };
+  it('treats a lost compare-and-swap race as invalid and revokes the family', async () => {
+    vi.mocked(db.refreshToken.findUnique).mockResolvedValue({
+      id: 'refresh-1',
+      userId: user.id,
+      family: 'family-1',
+      expiresAt: new Date(Date.now() + 60_000),
+      revokedAt: null,
+      user,
+    } as any);
+    vi.mocked(db.refreshToken.updateMany)
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
 
-      vi.mocked(db.refreshToken.findUnique).mockResolvedValue(
-        mockRefreshToken as any
-      );
-      vi.mocked(db.refreshToken.delete).mockResolvedValue({} as any);
-      vi.mocked(db.refreshToken.create).mockResolvedValue({
-        id: 'rt-new',
-        token: 'new-refresh-token',
-        userId: 'user-456',
-        expiresAt: new Date(),
-      } as any);
+    await expect(service.refreshTokens('racing-token')).rejects.toMatchObject({
+      code: 'INVALID_REFRESH_TOKEN',
+    });
+    expect(db.refreshToken.create).not.toHaveBeenCalled();
+    expect(db.refreshToken.updateMany).toHaveBeenCalledTimes(2);
+  });
 
-      const result = await authService.refreshTokens('valid-refresh-token');
+  it('changes a verified password, clears the rotation flag, and revokes every session', async () => {
+    vi.mocked(db.user.findFirst).mockResolvedValue({
+      id: user.id,
+      passwordHash: user.passwordHash,
+    } as any);
+    vi.mocked(verifyPassword)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    vi.mocked(hashPassword).mockResolvedValue('new-password-hash');
+    vi.mocked(db.refreshToken.updateMany).mockResolvedValue({ count: 3 });
 
-      expect(result.accessToken).toBeDefined();
-      expect(result.refreshToken).toBeDefined();
-      expect(result.user.id).toBe('user-456');
+    await service.changePassword(user.id, {
+      currentPassword: 'TemporaryPassword123!',
+      newPassword: 'PrivatePassword456!',
     });
 
-    it('throws error for invalid refresh token', async () => {
-      vi.mocked(db.refreshToken.findUnique).mockResolvedValue(null);
-
-      await expect(
-        authService.refreshTokens('invalid-refresh-token')
-      ).rejects.toThrow(AuthError);
-      await expect(
-        authService.refreshTokens('invalid-refresh-token')
-      ).rejects.toThrow('Invalid refresh token');
+    expect(db.user.update).toHaveBeenCalledWith({
+      where: { id: user.id },
+      data: {
+        passwordHash: 'new-password-hash',
+        mustChangePassword: false,
+      },
     });
-
-    it('throws error for expired refresh token', async () => {
-      const mockRefreshToken = {
-        id: 'rt-789',
-        token: 'expired-refresh-token',
-        userId: 'user-456',
-        expiresAt: new Date(Date.now() - 86400000), // 1 day in past
-        user: {
-          id: 'user-456',
-          email: 'test@example.com',
-          isActive: true,
-        },
-      };
-
-      vi.mocked(db.refreshToken.findUnique).mockResolvedValue(
-        mockRefreshToken as any
-      );
-      vi.mocked(db.refreshToken.delete).mockResolvedValue({} as any);
-
-      await expect(
-        authService.refreshTokens('expired-refresh-token')
-      ).rejects.toThrow(AuthError);
-      await expect(
-        authService.refreshTokens('expired-refresh-token')
-      ).rejects.toThrow('Refresh token expired');
-    });
-
-    it('rotates refresh token (deletes old, creates new)', async () => {
-      const mockRefreshToken = {
-        id: 'rt-789',
-        token: 'valid-refresh-token',
-        userId: 'user-456',
-        expiresAt: new Date(Date.now() + 86400000),
-        user: {
-          id: 'user-456',
-          email: 'test@example.com',
-          name: 'Test User',
-          orgId: 'org-123',
-          role: 'ADMIN',
-          isActive: true,
-        },
-      };
-
-      vi.mocked(db.refreshToken.findUnique).mockResolvedValue(
-        mockRefreshToken as any
-      );
-      vi.mocked(db.refreshToken.delete).mockResolvedValue({} as any);
-      vi.mocked(db.refreshToken.create).mockResolvedValue({
-        id: 'rt-new',
-        token: 'new-refresh-token',
-        userId: 'user-456',
-        expiresAt: new Date(),
-      } as any);
-
-      await authService.refreshTokens('valid-refresh-token');
-
-      // Verify old token was deleted
-      expect(db.refreshToken.delete).toHaveBeenCalledWith({
-        where: { id: 'rt-789' },
-      });
-
-      // Verify new token was created
-      expect(db.refreshToken.create).toHaveBeenCalled();
+    expect(db.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: { userId: user.id, revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
     });
   });
 
-  describe('logout', () => {
-    it('deletes the refresh token', async () => {
-      vi.mocked(db.refreshToken.deleteMany).mockResolvedValue({ count: 1 });
+  it('rejects an incorrect current password without changing state', async () => {
+    vi.mocked(db.user.findFirst).mockResolvedValue({
+      id: user.id,
+      passwordHash: user.passwordHash,
+    } as any);
+    vi.mocked(verifyPassword).mockResolvedValueOnce(false);
 
-      await authService.logout('user-456', 'refresh-token-to-delete');
+    await expect(
+      service.changePassword(user.id, {
+        currentPassword: 'IncorrectPassword123!',
+        newPassword: 'PrivatePassword456!',
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_CURRENT_PASSWORD' });
+    expect(db.user.update).not.toHaveBeenCalled();
+    expect(db.refreshToken.updateMany).not.toHaveBeenCalled();
+  });
 
-      expect(db.refreshToken.deleteMany).toHaveBeenCalledWith({
-        where: {
-          userId: 'user-456',
-          token: 'refresh-token-to-delete',
-        },
-      });
+  it('rejects reuse of the current password hash', async () => {
+    vi.mocked(db.user.findFirst).mockResolvedValue({
+      id: user.id,
+      passwordHash: user.passwordHash,
+    } as any);
+    vi.mocked(verifyPassword)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(true);
+
+    await expect(
+      service.changePassword(user.id, {
+        currentPassword: strongPassword,
+        newPassword: strongPassword,
+      })
+    ).rejects.toMatchObject({ code: 'PASSWORD_REUSE' });
+    expect(db.user.update).not.toHaveBeenCalled();
+  });
+
+  it('recovers the sole active owner, rotates the code, revokes sessions, and audits no secrets', async () => {
+    const recoveryCode = generateOwnerRecoveryCode();
+    const recoveryCodeHash = hashOwnerRecoveryCode(recoveryCode);
+    vi.mocked(db.user.findUnique).mockResolvedValue({
+      ...user,
+      org: { ownerRecoveryCodeHash: recoveryCodeHash },
+    } as any);
+    vi.mocked(db.user.findFirst).mockResolvedValue({ id: user.id } as any);
+    vi.mocked(verifyPassword).mockResolvedValue(false);
+    vi.mocked(hashPassword).mockResolvedValue('replacement-password-hash');
+    vi.mocked(db.refreshToken.updateMany).mockResolvedValue({ count: 3 });
+
+    const result = await service.recoverOwner({
+      email: ' OWNER@example.com ',
+      recoveryCode: ` ${recoveryCode} `,
+      newPassword: 'ReplacementPassword456!',
+      ipAddress: '192.0.2.44',
+      userAgent: 'Recovery browser',
     });
 
-    it('succeeds even if token does not exist', async () => {
-      vi.mocked(db.refreshToken.deleteMany).mockResolvedValue({ count: 0 });
+    expect(result.recoveryCode).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(result.recoveryCode).not.toBe(recoveryCode);
+    expect(db.organization.updateMany).toHaveBeenCalledWith({
+      where: { id: user.orgId, ownerRecoveryCodeHash: recoveryCodeHash },
+      data: {
+        ownerRecoveryCodeHash: hashOwnerRecoveryCode(result.recoveryCode),
+        ownerRecoveryCodeVersion: { increment: 1 },
+        ownerRecoveryCodeRotatedAt: expect.any(Date),
+      },
+    });
+    expect(db.user.update).toHaveBeenCalledWith({
+      where: { id: user.id },
+      data: {
+        passwordHash: 'replacement-password-hash',
+        mustChangePassword: false,
+      },
+    });
+    expect(db.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: { userId: user.id, revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+    const auditInput = vi.mocked(db.auditLog.create).mock.calls[0][0];
+    expect(auditInput).toEqual({
+      data: expect.objectContaining({
+        orgId: user.orgId,
+        userId: null,
+        entityType: 'User',
+        entityId: user.id,
+        action: 'OWNER_CREDENTIAL_RECOVERY',
+        ipAddress: '192.0.2.44',
+        userAgent: 'Recovery browser',
+      }),
+    });
+    const serializedAudit = JSON.stringify(auditInput);
+    expect(serializedAudit).not.toContain(recoveryCode);
+    expect(serializedAudit).not.toContain(recoveryCodeHash);
+    expect(serializedAudit).not.toContain(result.recoveryCode);
+    expect(serializedAudit).not.toContain('replacement-password-hash');
+  });
 
-      // Should not throw
-      await expect(
-        authService.logout('user-456', 'non-existent-token')
-      ).resolves.not.toThrow();
+  it('rejects an unknown email or invalid owner recovery code generically', async () => {
+    vi.mocked(db.user.findUnique).mockResolvedValue(null);
+
+    await expect(
+      service.recoverOwner({
+        email: 'missing@example.com',
+        recoveryCode: generateOwnerRecoveryCode(),
+        newPassword: 'ReplacementPassword456!',
+      })
+    ).rejects.toMatchObject({
+      code: 'INVALID_RECOVERY_CODE',
+      message: 'Invalid email or recovery code',
+    });
+    expect(db.organization.updateMany).not.toHaveBeenCalled();
+    expect(db.user.update).not.toHaveBeenCalled();
+  });
+
+  it('permits recovery only when the supplied account is the sole active owner', async () => {
+    const recoveryCode = generateOwnerRecoveryCode();
+    vi.mocked(db.user.findUnique).mockResolvedValue({
+      ...user,
+      org: { ownerRecoveryCodeHash: hashOwnerRecoveryCode(recoveryCode) },
+    } as any);
+    vi.mocked(db.user.findFirst).mockResolvedValue({ id: user.id } as any);
+    vi.mocked(db.user.count).mockResolvedValue(2);
+    vi.mocked(verifyPassword).mockResolvedValue(false);
+
+    await expect(
+      service.recoverOwner({
+        email: user.email,
+        recoveryCode,
+        newPassword: 'ReplacementPassword456!',
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_RECOVERY_CODE' });
+    expect(db.organization.updateMany).not.toHaveBeenCalled();
+    expect(db.user.update).not.toHaveBeenCalled();
+  });
+
+  it('atomically refuses a recovery code that another request already consumed', async () => {
+    const recoveryCode = generateOwnerRecoveryCode();
+    vi.mocked(db.user.findUnique).mockResolvedValue({
+      ...user,
+      org: { ownerRecoveryCodeHash: hashOwnerRecoveryCode(recoveryCode) },
+    } as any);
+    vi.mocked(db.user.findFirst).mockResolvedValue({ id: user.id } as any);
+    vi.mocked(db.organization.updateMany).mockResolvedValue({ count: 0 });
+    vi.mocked(verifyPassword).mockResolvedValue(false);
+
+    await expect(
+      service.recoverOwner({
+        email: user.email,
+        recoveryCode,
+        newPassword: 'ReplacementPassword456!',
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_RECOVERY_CODE' });
+    expect(db.user.update).not.toHaveBeenCalled();
+    expect(db.refreshToken.updateMany).not.toHaveBeenCalled();
+    expect(db.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('lets the authenticated owner establish or rotate recovery without revoking sessions', async () => {
+    vi.mocked(db.user.findFirst).mockResolvedValue({
+      id: user.id,
+      orgId: user.orgId,
+      passwordHash: user.passwordHash,
+    } as any);
+    vi.mocked(db.organization.findUnique).mockResolvedValue({
+      ownerRecoveryCodeHash: null,
+      ownerRecoveryCodeVersion: 0,
+    } as any);
+    vi.mocked(verifyPassword).mockResolvedValue(true);
+
+    const result = await service.rotateOwnerRecoveryCode(user.id, {
+      currentPassword: strongPassword,
+      ipAddress: '192.0.2.45',
+      userAgent: 'Owner browser',
+    });
+
+    expect(result.recoveryCode).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(db.organization.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: user.orgId,
+        ownerRecoveryCodeVersion: 0,
+        ownerRecoveryCodeHash: null,
+      },
+      data: {
+        ownerRecoveryCodeHash: hashOwnerRecoveryCode(result.recoveryCode),
+        ownerRecoveryCodeVersion: { increment: 1 },
+        ownerRecoveryCodeRotatedAt: expect.any(Date),
+      },
+    });
+    expect(db.refreshToken.updateMany).not.toHaveBeenCalled();
+    const auditInput = vi.mocked(db.auditLog.create).mock.calls[0][0];
+    expect(auditInput).toEqual({
+      data: expect.objectContaining({
+        orgId: user.orgId,
+        userId: user.id,
+        entityType: 'Organization',
+        entityId: user.orgId,
+        action: 'OWNER_RECOVERY_CODE_ROTATED',
+        oldValues: {
+          recoveryConfigured: false,
+          recoveryCodeVersion: 0,
+        },
+        newValues: {
+          recoveryConfigured: true,
+          recoveryCodeVersion: 1,
+        },
+      }),
+    });
+    expect(JSON.stringify(auditInput)).not.toContain(result.recoveryCode);
+    expect(JSON.stringify(auditInput)).not.toContain(
+      hashOwnerRecoveryCode(result.recoveryCode)
+    );
+  });
+
+  it('requires the current password before rotating an owner recovery code', async () => {
+    vi.mocked(db.user.findFirst).mockResolvedValue({
+      id: user.id,
+      orgId: user.orgId,
+      passwordHash: user.passwordHash,
+    } as any);
+    vi.mocked(verifyPassword).mockResolvedValue(false);
+
+    await expect(
+      service.rotateOwnerRecoveryCode(user.id, {
+        currentPassword: 'IncorrectPassword123!',
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_CURRENT_PASSWORD' });
+    expect(db.organization.findUnique).not.toHaveBeenCalled();
+    expect(db.organization.updateMany).not.toHaveBeenCalled();
+    expect(db.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a weak replacement before querying credential state', async () => {
+    vi.mocked(passwordStrengthError).mockReturnValue(
+      'Password must include a symbol'
+    );
+
+    await expect(
+      service.changePassword(user.id, {
+        currentPassword: strongPassword,
+        newPassword: 'NoSymbolPassword123',
+      })
+    ).rejects.toMatchObject({ code: 'WEAK_PASSWORD' });
+    expect(db.user.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('logout revokes only the matching user session family', async () => {
+    vi.mocked(db.refreshToken.findUnique).mockResolvedValue({
+      userId: user.id,
+      family: 'family-1',
+    } as any);
+    vi.mocked(db.refreshToken.updateMany).mockResolvedValue({ count: 2 });
+
+    await service.logout(user.id, 'refresh-token');
+
+    expect(db.refreshToken.findUnique).toHaveBeenCalledWith({
+      where: { tokenHash: hashRefreshToken('refresh-token') },
+    });
+    expect(db.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: { userId: user.id, family: 'family-1', revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
     });
   });
 
-  describe('logoutAll', () => {
-    it('deletes all refresh tokens for user', async () => {
-      vi.mocked(db.refreshToken.deleteMany).mockResolvedValue({ count: 5 });
+  it('logoutAll revokes every live family for the user without deleting evidence', async () => {
+    vi.mocked(db.refreshToken.updateMany).mockResolvedValue({ count: 3 });
 
-      await authService.logoutAll('user-456');
+    await service.logoutAll(user.id);
 
-      expect(db.refreshToken.deleteMany).toHaveBeenCalledWith({
-        where: { userId: 'user-456' },
-      });
+    expect(db.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: { userId: user.id, revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
     });
   });
 });

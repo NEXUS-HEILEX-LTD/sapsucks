@@ -1,19 +1,19 @@
 import { z } from 'zod';
-import { createTRPCRouter, protectedProcedure } from '@/server/trpc/trpc';
+import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { VendorService } from './service';
 
 const vendorService = new VendorService();
 
 const addressSchema = z.object({
-  street: z.string(),
-  city: z.string(),
-  state: z.string(),
-  zip: z.string(),
-  country: z.string(),
-});
+  street: z.string().max(200),
+  city: z.string().max(100),
+  state: z.string().max(100),
+  zip: z.string().max(30),
+  country: z.string().max(100),
+}).partial();
 
 export const vendorsRouter = createTRPCRouter({
-  create: protectedProcedure
+  create: permissionProcedure('purchasing.vendors.create')
     .input(
       z.object({
         name: z.string().min(1, 'Name is required'),
@@ -22,26 +22,27 @@ export const vendorsRouter = createTRPCRouter({
         phone: z.string().optional(),
         address: addressSchema.optional(),
         taxId: z.string().optional(),
-        paymentTerms: z.number().min(0).optional(),
+        paymentTerms: z.string().max(100).optional(),
+        notes: z.string().max(2_000).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
       return vendorService.create(ctx.user.orgId, input);
     }),
 
-  getById: protectedProcedure
+  getById: permissionProcedure('purchasing.vendors.read')
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
       return vendorService.getById(ctx.user.orgId, input.id);
     }),
 
-  getByCode: protectedProcedure
+  getByCode: permissionProcedure('purchasing.vendors.read')
     .input(z.object({ code: z.string() }))
     .query(async ({ ctx, input }) => {
       return vendorService.getByCode(ctx.user.orgId, input.code);
     }),
 
-  list: protectedProcedure
+  list: permissionProcedure('purchasing.vendors.read')
     .input(
       z.object({
         page: z.number().min(1).default(1),
@@ -54,7 +55,7 @@ export const vendorsRouter = createTRPCRouter({
       return vendorService.list(ctx.user.orgId, input);
     }),
 
-  update: protectedProcedure
+  update: permissionProcedure('purchasing.vendors.update')
     .input(
       z.object({
         id: z.string(),
@@ -63,7 +64,8 @@ export const vendorsRouter = createTRPCRouter({
         phone: z.string().nullable().optional(),
         address: addressSchema.nullable().optional(),
         taxId: z.string().nullable().optional(),
-        paymentTerms: z.number().min(0).optional(),
+        paymentTerms: z.string().max(100).nullable().optional(),
+        notes: z.string().max(2_000).nullable().optional(),
         isActive: z.boolean().optional(),
       })
     )
@@ -72,13 +74,13 @@ export const vendorsRouter = createTRPCRouter({
       return vendorService.update(ctx.user.orgId, id, data);
     }),
 
-  delete: protectedProcedure
+  delete: permissionProcedure('purchasing.vendors.delete')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       return vendorService.delete(ctx.user.orgId, input.id);
     }),
 
-  restore: protectedProcedure
+  restore: permissionProcedure('purchasing.vendors.update')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
       return vendorService.restore(ctx.user.orgId, input.id);

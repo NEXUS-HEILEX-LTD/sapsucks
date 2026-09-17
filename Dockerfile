@@ -1,52 +1,51 @@
-# Build stage
-FROM node:20-alpine AS builder
+# syntax=docker/dockerfile:1.7
 
+ARG NODE_IMAGE=node:22.18.0-alpine3.22
+ARG PNPM_VERSION=11.19.0
+
+FROM ${NODE_IMAGE} AS base
+ARG PNPM_VERSION
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN corepack enable && corepack prepare "pnpm@${PNPM_VERSION}" --activate
 WORKDIR /app
 
-# Install pnpm
-RUN corepack enable && corepack prepare pnpm@latest --activate
+FROM base AS dependencies
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
+    pnpm config set store-dir /pnpm/store && \
+    pnpm install --frozen-lockfile
 
-# Copy package files
-COPY package.json pnpm-lock.yaml* ./
-
-# Install dependencies
-RUN pnpm install --frozen-lockfile
-
-# Copy source
+FROM base AS builder
+COPY --from=dependencies /app/node_modules ./node_modules
 COPY . .
-
-# Generate Prisma client
-RUN pnpm db:generate
-
-# Build application
+RUN mkdir -p public
+RUN DATABASE_URL=postgresql://build:build@localhost:5432/build pnpm db:generate
 RUN pnpm build
 
-# Production stage
-FROM node:20-alpine AS runner
+# Run this target once as a deployment job before starting the application.
+FROM dependencies AS migration
+ENV NODE_ENV=production
+COPY prisma ./prisma
+CMD ["pnpm", "db:migrate:deploy"]
 
+FROM ${NODE_IMAGE} AS runner
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=8877 \
+    HOSTNAME=0.0.0.0
 WORKDIR /app
 
-ENV NODE_ENV=production
+RUN addgroup --system --gid 1001 nodejs && \
+    adduser --system --uid 1001 --ingroup nodejs nextjs
 
-# Install pnpm
-RUN corepack enable && corepack prepare pnpm@latest --activate
-
-# Create non-root user
-RUN addgroup --system --gid 1001 nodejs
-RUN adduser --system --uid 1001 nextjs
-
-# Copy necessary files
-COPY --from=builder /app/public ./public
-COPY --from=builder /app/.next/standalone ./
-COPY --from=builder /app/.next/static ./.next/static
-COPY --from=builder /app/prisma ./prisma
-COPY --from=builder /app/node_modules/.pnpm/@prisma+client* ./node_modules/.pnpm/
+COPY --from=builder --chown=nextjs:nodejs /app/public ./public
+COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
 USER nextjs
-
 EXPOSE 8877
 
-ENV PORT=8877
-ENV HOSTNAME="0.0.0.0"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD wget -qO- "http://127.0.0.1:${PORT}/api/health" >/dev/null || exit 1
 
 CMD ["node", "server.js"]

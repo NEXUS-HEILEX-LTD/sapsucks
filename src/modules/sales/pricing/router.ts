@@ -1,11 +1,11 @@
 import { z } from 'zod';
-import { createTRPCRouter, protectedProcedure } from '@/server/trpc/trpc';
+import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { PricingService } from './service';
 
 const pricingService = new PricingService();
 
 const priceListsRouter = createTRPCRouter({
-  create: protectedProcedure
+  create: permissionProcedure('sales.pricing.create')
     .input(
       z.object({
         name: z.string().min(1, 'Name is required'),
@@ -16,16 +16,16 @@ const priceListsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      return pricingService.createPriceList(ctx.user.orgId, input);
+      return pricingService.createPriceList(ctx.user.orgId, input, ctx.user.id);
     }),
 
-  getById: protectedProcedure
+  getById: permissionProcedure('sales.pricing.read')
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
       return pricingService.getPriceListById(ctx.user.orgId, input.id);
     }),
 
-  list: protectedProcedure
+  list: permissionProcedure('sales.pricing.read')
     .input(
       z.object({
         isActive: z.boolean().optional(),
@@ -35,11 +35,11 @@ const priceListsRouter = createTRPCRouter({
       return pricingService.listPriceLists(ctx.user.orgId, input);
     }),
 
-  getDefault: protectedProcedure.query(async ({ ctx }) => {
+  getDefault: permissionProcedure('sales.pricing.read').query(async ({ ctx }) => {
     return pricingService.getDefaultPriceList(ctx.user.orgId);
   }),
 
-  update: protectedProcedure
+  update: permissionProcedure('sales.pricing.update')
     .input(
       z.object({
         id: z.string(),
@@ -53,19 +53,19 @@ const priceListsRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const { id, ...data } = input;
-      return pricingService.updatePriceList(ctx.user.orgId, id, data);
+      return pricingService.updatePriceList(ctx.user.orgId, id, data, ctx.user.id);
     }),
 
-  delete: protectedProcedure
+  delete: permissionProcedure('sales.pricing.delete')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      await pricingService.deletePriceList(ctx.user.orgId, input.id);
+      await pricingService.deletePriceList(ctx.user.orgId, input.id, ctx.user.id);
       return { success: true };
     }),
 });
 
 const pricesRouter = createTRPCRouter({
-  set: protectedProcedure
+  set: permissionProcedure('sales.pricing.update')
     .input(
       z.object({
         priceListId: z.string(),
@@ -74,14 +74,14 @@ const pricesRouter = createTRPCRouter({
         minQuantity: z.number().min(1).default(1),
       })
     )
-    .mutation(async ({ input }) => {
-      return pricingService.setPrice(input.priceListId, input.productId, {
+    .mutation(async ({ ctx, input }) => {
+      return pricingService.setPrice(ctx.user.orgId, input.priceListId, input.productId, {
         unitPrice: input.unitPrice,
         minQuantity: input.minQuantity,
-      });
+      }, ctx.user.id);
     }),
 
-  get: protectedProcedure
+  get: permissionProcedure('sales.pricing.read')
     .input(
       z.object({
         priceListId: z.string(),
@@ -89,28 +89,29 @@ const pricesRouter = createTRPCRouter({
         quantity: z.number().min(1).default(1),
       })
     )
-    .query(async ({ input }) => {
+    .query(async ({ ctx, input }) => {
       return pricingService.getPrice(
+        ctx.user.orgId,
         input.priceListId,
         input.productId,
         input.quantity
       );
     }),
 
-  forProduct: protectedProcedure
+  forProduct: permissionProcedure('sales.pricing.read')
     .input(z.object({ productId: z.string() }))
     .query(async ({ ctx, input }) => {
       return pricingService.getPricesForProduct(ctx.user.orgId, input.productId);
     }),
 
-  remove: protectedProcedure
+  remove: permissionProcedure('sales.pricing.delete')
     .input(z.object({ id: z.string() }))
-    .mutation(async ({ input }) => {
-      await pricingService.removePrice(input.id);
+    .mutation(async ({ ctx, input }) => {
+      await pricingService.removePrice(ctx.user.orgId, input.id, ctx.user.id);
       return { success: true };
     }),
 
-  bulkSet: protectedProcedure
+  bulkSet: permissionProcedure('sales.pricing.update')
     .input(
       z.object({
         priceListId: z.string(),
@@ -123,10 +124,12 @@ const pricesRouter = createTRPCRouter({
         ),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
       const results = await pricingService.bulkSetPrices(
+        ctx.user.orgId,
         input.priceListId,
-        input.prices
+        input.prices,
+        ctx.user.id
       );
       return { success: true, count: results.length };
     }),

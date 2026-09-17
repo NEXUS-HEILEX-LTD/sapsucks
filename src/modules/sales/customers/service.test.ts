@@ -1,331 +1,180 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { CustomerService } from './service';
-import { db } from '@/shared/db/client';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Mock the database
-vi.mock('@/shared/db/client', () => ({
-  db: {
+const { tx, writeAudit } = vi.hoisted(() => {
+  const tx = {
     salesCustomer: {
       create: vi.fn(),
-      findUnique: vi.fn(),
-      findMany: vi.fn(),
+      findFirst: vi.fn(),
       update: vi.fn(),
+    },
+  };
+  return { tx, writeAudit: vi.fn() };
+});
+
+vi.mock('@/shared/db/client', () => ({
+  db: {
+    $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
+    salesCustomer: {
+      findFirst: vi.fn(),
+      findMany: vi.fn(),
       count: vi.fn(),
     },
   },
 }));
 
+vi.mock('@/shared/db/erp', () => ({ writeAudit }));
+
+import { db } from '@/shared/db/client';
+import { CustomerService } from './service';
+
 describe('CustomerService', () => {
+  const orgId = 'org-a';
+  const actorId = 'user-a';
   let service: CustomerService;
-  const mockOrgId = 'org-123';
 
   beforeEach(() => {
     service = new CustomerService();
     vi.clearAllMocks();
   });
 
-  describe('create', () => {
-    it('creates a new customer', async () => {
-      const input = {
-        name: 'Acme Corp',
-        email: 'contact@acme.com',
-        phone: '555-1234',
-      };
-
-      const mockCustomer = {
-        id: 'cust-456',
-        orgId: mockOrgId,
-        ...input,
-        billingAddress: null,
-        shippingAddress: null,
-        taxId: null,
-        notes: null,
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        deletedAt: null,
-      };
-
-      vi.mocked(db.salesCustomer.create).mockResolvedValue(mockCustomer);
-
-      const result = await service.create(mockOrgId, input);
-
-      expect(result.id).toBe('cust-456');
-      expect(result.name).toBe('Acme Corp');
-      expect(result.email).toBe('contact@acme.com');
-      expect(db.salesCustomer.create).toHaveBeenCalledWith({
-        data: {
-          orgId: mockOrgId,
-          name: input.name,
-          email: input.email,
-          phone: input.phone,
-          billingAddress: undefined,
-          shippingAddress: undefined,
-          taxId: undefined,
-          notes: undefined,
-        },
-      });
+  it('creates and audits a normalized customer inside one transaction', async () => {
+    tx.salesCustomer.create.mockResolvedValue({
+      id: 'customer-1',
+      name: 'Acme',
+      email: 'owner@acme.test',
     });
 
-    it('creates customer with full address details', async () => {
-      const input = {
-        name: 'Acme Corp',
-        email: 'contact@acme.com',
-        billingAddress: {
-          street: '123 Main St',
-          city: 'New York',
-          state: 'NY',
-          zip: '10001',
-          country: 'USA',
-        },
-        shippingAddress: {
-          street: '456 Ship St',
-          city: 'Boston',
-          state: 'MA',
-          zip: '02101',
-          country: 'USA',
-        },
-        taxId: 'TAX-12345',
-        notes: 'Important customer',
-      };
+    const result = await service.create(
+      orgId,
+      { name: '  Acme  ', email: ' OWNER@ACME.TEST ', phone: ' 555-0100 ' },
+      actorId
+    );
 
-      const mockCustomer = {
-        id: 'cust-789',
-        orgId: mockOrgId,
-        name: input.name,
-        email: input.email,
-        phone: null,
-        billingAddress: input.billingAddress,
-        shippingAddress: input.shippingAddress,
-        taxId: input.taxId,
-        notes: input.notes,
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        deletedAt: null,
-      };
+    expect(result.id).toBe('customer-1');
+    expect(tx.salesCustomer.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orgId,
+        name: 'Acme',
+        email: 'owner@acme.test',
+        phone: '555-0100',
+      }),
+    });
+    expect(writeAudit).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        orgId,
+        userId: actorId,
+        entityType: 'SalesCustomer',
+        entityId: 'customer-1',
+        action: 'CREATE',
+      })
+    );
+  });
 
-      vi.mocked(db.salesCustomer.create).mockResolvedValue(mockCustomer);
+  it('scopes direct lookup to the organization and excludes deleted rows', async () => {
+    vi.mocked(db.salesCustomer.findFirst).mockResolvedValue({ id: 'customer-1' } as never);
 
-      const result = await service.create(mockOrgId, input);
+    await service.getById(orgId, 'customer-1');
 
-      expect(result.billingAddress).toEqual(input.billingAddress);
-      expect(result.shippingAddress).toEqual(input.shippingAddress);
-      expect(result.taxId).toBe('TAX-12345');
+    expect(db.salesCustomer.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'customer-1', orgId, deletedAt: null } })
+    );
+  });
+
+  it('does not disclose a customer from another tenant', async () => {
+    vi.mocked(db.salesCustomer.findFirst).mockResolvedValue(null);
+
+    await expect(service.getById(orgId, 'customer-from-org-b')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Customer not found',
     });
   });
 
-  describe('getById', () => {
-    it('returns customer by id', async () => {
-      const mockCustomer = {
-        id: 'cust-456',
-        orgId: mockOrgId,
-        name: 'Acme Corp',
-        email: 'contact@acme.com',
-        phone: '555-1234',
-        billingAddress: null,
-        shippingAddress: null,
-        taxId: null,
-        notes: null,
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        deletedAt: null,
-      };
+  it('builds a tenant-safe searchable, paginated list', async () => {
+    vi.mocked(db.salesCustomer.findMany).mockResolvedValue([]);
+    vi.mocked(db.salesCustomer.count).mockResolvedValue(41);
 
-      vi.mocked(db.salesCustomer.findUnique).mockResolvedValue(mockCustomer);
-
-      const result = await service.getById(mockOrgId, 'cust-456');
-
-      expect(result).not.toBeNull();
-      expect(result?.id).toBe('cust-456');
-      expect(db.salesCustomer.findUnique).toHaveBeenCalledWith({
-        where: { id: 'cust-456', orgId: mockOrgId, deletedAt: null },
-      });
+    const result = await service.list(orgId, {
+      page: 3,
+      pageSize: 20,
+      search: 'acme',
+      isActive: true,
     });
 
-    it('returns null for non-existent customer', async () => {
-      vi.mocked(db.salesCustomer.findUnique).mockResolvedValue(null);
-
-      const result = await service.getById(mockOrgId, 'non-existent');
-
-      expect(result).toBeNull();
-    });
-
-    it('enforces org isolation', async () => {
-      vi.mocked(db.salesCustomer.findUnique).mockResolvedValue(null);
-
-      await service.getById('different-org', 'cust-456');
-
-      expect(db.salesCustomer.findUnique).toHaveBeenCalledWith({
-        where: { id: 'cust-456', orgId: 'different-org', deletedAt: null },
-      });
-    });
+    const expectedWhere = {
+      orgId,
+      deletedAt: null,
+      isActive: true,
+      OR: [
+        { name: { contains: 'acme', mode: 'insensitive' } },
+        { email: { contains: 'acme', mode: 'insensitive' } },
+        { phone: { contains: 'acme', mode: 'insensitive' } },
+      ],
+    };
+    expect(db.salesCustomer.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expectedWhere, skip: 40, take: 20 })
+    );
+    expect(db.salesCustomer.count).toHaveBeenCalledWith({ where: expectedWhere });
+    expect(result).toMatchObject({ total: 41, page: 3, pageSize: 20, totalPages: 3 });
   });
 
-  describe('list', () => {
-    it('returns paginated list of customers', async () => {
-      const mockCustomers = [
-        { id: 'cust-1', orgId: mockOrgId, name: 'Customer 1', isActive: true },
-        { id: 'cust-2', orgId: mockOrgId, name: 'Customer 2', isActive: true },
-      ];
-
-      vi.mocked(db.salesCustomer.findMany).mockResolvedValue(mockCustomers as any);
-      vi.mocked(db.salesCustomer.count).mockResolvedValue(2);
-
-      const result = await service.list(mockOrgId, { page: 1, pageSize: 10 });
-
-      expect(result.data).toHaveLength(2);
-      expect(result.total).toBe(2);
-      expect(result.page).toBe(1);
-      expect(result.pageSize).toBe(10);
+  it('checks tenancy before updating and audits the change', async () => {
+    tx.salesCustomer.findFirst.mockResolvedValue({
+      id: 'customer-1',
+      name: 'Before',
+      email: 'before@test.invalid',
+      isActive: true,
+    });
+    tx.salesCustomer.update.mockResolvedValue({
+      id: 'customer-1',
+      name: 'After',
+      email: 'after@test.invalid',
+      isActive: true,
     });
 
-    it('filters by search term', async () => {
-      vi.mocked(db.salesCustomer.findMany).mockResolvedValue([]);
-      vi.mocked(db.salesCustomer.count).mockResolvedValue(0);
+    await service.update(
+      orgId,
+      'customer-1',
+      { name: '  After ', email: ' AFTER@TEST.INVALID ' },
+      actorId
+    );
 
-      await service.list(mockOrgId, { page: 1, pageSize: 10, search: 'acme' });
-
-      expect(db.salesCustomer.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            OR: [
-              { name: { contains: 'acme', mode: 'insensitive' } },
-              { email: { contains: 'acme', mode: 'insensitive' } },
-            ],
-          }),
-        })
-      );
+    expect(tx.salesCustomer.findFirst).toHaveBeenCalledWith({
+      where: { id: 'customer-1', orgId, deletedAt: null },
     });
-
-    it('filters by active status', async () => {
-      vi.mocked(db.salesCustomer.findMany).mockResolvedValue([]);
-      vi.mocked(db.salesCustomer.count).mockResolvedValue(0);
-
-      await service.list(mockOrgId, { page: 1, pageSize: 10, isActive: true });
-
-      expect(db.salesCustomer.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            isActive: true,
-          }),
-        })
-      );
+    expect(tx.salesCustomer.update).toHaveBeenCalledWith({
+      where: { id: 'customer-1' },
+      data: expect.objectContaining({ name: 'After', email: 'after@test.invalid' }),
     });
-
-    it('applies pagination correctly', async () => {
-      vi.mocked(db.salesCustomer.findMany).mockResolvedValue([]);
-      vi.mocked(db.salesCustomer.count).mockResolvedValue(100);
-
-      await service.list(mockOrgId, { page: 3, pageSize: 20 });
-
-      expect(db.salesCustomer.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          skip: 40, // (page - 1) * pageSize = (3 - 1) * 20 = 40
-          take: 20,
-        })
-      );
-    });
+    expect(writeAudit).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ action: 'UPDATE', userId: actorId })
+    );
   });
 
-  describe('update', () => {
-    it('updates customer fields', async () => {
-      const mockCustomer = {
-        id: 'cust-456',
-        orgId: mockOrgId,
-        name: 'Updated Name',
-        email: 'new@email.com',
-        phone: '555-9999',
-        billingAddress: null,
-        shippingAddress: null,
-        taxId: null,
-        notes: null,
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        deletedAt: null,
-      };
+  it('refuses to update a customer outside the tenant', async () => {
+    tx.salesCustomer.findFirst.mockResolvedValue(null);
 
-      vi.mocked(db.salesCustomer.update).mockResolvedValue(mockCustomer);
-
-      const result = await service.update(mockOrgId, 'cust-456', {
-        name: 'Updated Name',
-        email: 'new@email.com',
-      });
-
-      expect(result.name).toBe('Updated Name');
-      expect(db.salesCustomer.update).toHaveBeenCalledWith({
-        where: { id: 'cust-456', orgId: mockOrgId },
-        data: { name: 'Updated Name', email: 'new@email.com' },
-      });
+    await expect(service.update(orgId, 'customer-from-org-b', { name: 'Nope' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
     });
-
-    it('allows partial updates', async () => {
-      const mockCustomer = {
-        id: 'cust-456',
-        orgId: mockOrgId,
-        name: 'Same Name',
-        email: 'new@email.com',
-        phone: '555-1234',
-        billingAddress: null,
-        shippingAddress: null,
-        taxId: null,
-        notes: null,
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        deletedAt: null,
-      };
-
-      vi.mocked(db.salesCustomer.update).mockResolvedValue(mockCustomer);
-
-      await service.update(mockOrgId, 'cust-456', { email: 'new@email.com' });
-
-      expect(db.salesCustomer.update).toHaveBeenCalledWith({
-        where: { id: 'cust-456', orgId: mockOrgId },
-        data: { email: 'new@email.com' },
-      });
-    });
+    expect(tx.salesCustomer.update).not.toHaveBeenCalled();
   });
 
-  describe('delete (soft delete)', () => {
-    it('soft deletes a customer', async () => {
-      const mockCustomer = {
-        id: 'cust-456',
-        orgId: mockOrgId,
-        name: 'Acme Corp',
-        deletedAt: new Date(),
-      };
+  it.each([
+    ['delete', true, 'DELETE'],
+    ['restore', false, 'RESTORE'],
+  ] as const)('%s verifies tenancy and records the lifecycle action', async (method, deleted, action) => {
+    tx.salesCustomer.findFirst.mockResolvedValue({ id: 'customer-1' });
+    tx.salesCustomer.update.mockResolvedValue({ id: 'customer-1' });
 
-      vi.mocked(db.salesCustomer.update).mockResolvedValue(mockCustomer as any);
+    await service[method](orgId, 'customer-1', actorId);
 
-      await service.delete(mockOrgId, 'cust-456');
-
-      expect(db.salesCustomer.update).toHaveBeenCalledWith({
-        where: { id: 'cust-456', orgId: mockOrgId },
-        data: { deletedAt: expect.any(Date) },
-      });
+    expect(tx.salesCustomer.findFirst).toHaveBeenCalledWith({ where: { id: 'customer-1', orgId } });
+    expect(tx.salesCustomer.update).toHaveBeenCalledWith({
+      where: { id: 'customer-1' },
+      data: { deletedAt: deleted ? expect.any(Date) : null, isActive: !deleted },
     });
-  });
-
-  describe('restore', () => {
-    it('restores a soft-deleted customer', async () => {
-      const mockCustomer = {
-        id: 'cust-456',
-        orgId: mockOrgId,
-        name: 'Acme Corp',
-        deletedAt: null,
-      };
-
-      vi.mocked(db.salesCustomer.update).mockResolvedValue(mockCustomer as any);
-
-      await service.restore(mockOrgId, 'cust-456');
-
-      expect(db.salesCustomer.update).toHaveBeenCalledWith({
-        where: { id: 'cust-456', orgId: mockOrgId },
-        data: { deletedAt: null },
-      });
-    });
+    expect(writeAudit).toHaveBeenCalledWith(tx, expect.objectContaining({ action, userId: actorId }));
   });
 });

@@ -1,11 +1,12 @@
+import { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 
-interface Address {
-  street: string;
-  city: string;
-  state: string;
-  zip: string;
-  country: string;
+interface Address extends Prisma.InputJsonObject {
+  street?: string;
+  city?: string;
+  state?: string;
+  zip?: string;
+  country?: string;
 }
 
 interface CreateWarehouseInput {
@@ -62,7 +63,7 @@ export class WarehouseService {
   }
 
   async list(orgId: string, options?: { isActive?: boolean }) {
-    const where: any = { orgId, deletedAt: null };
+    const where: Prisma.InvWarehouseWhereInput = { orgId, deletedAt: null };
     if (options?.isActive !== undefined) {
       where.isActive = options.isActive;
     }
@@ -84,7 +85,12 @@ export class WarehouseService {
 
     return db.invWarehouse.update({
       where: { id, orgId },
-      data: input,
+      data: {
+        name: input.name,
+        address: input.address === null ? Prisma.JsonNull : input.address,
+        isDefault: input.isDefault,
+        isActive: input.isActive,
+      },
     });
   }
 

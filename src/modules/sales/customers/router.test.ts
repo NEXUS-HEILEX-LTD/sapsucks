@@ -72,10 +72,11 @@ describe('customers router', () => {
       });
 
       expect(result.id).toBe('cust-789');
-      expect(mockCreate).toHaveBeenCalledWith('org-456', {
-        name: 'Acme Corp',
-        email: 'contact@acme.com',
-      });
+      expect(mockCreate).toHaveBeenCalledWith(
+        'org-456',
+        { name: 'Acme Corp', email: 'contact@acme.com' },
+        'user-123'
+      );
     });
   });
 
@@ -182,9 +183,12 @@ describe('customers router', () => {
       });
 
       expect(result.name).toBe('Updated Name');
-      expect(mockUpdate).toHaveBeenCalledWith('org-456', 'cust-123', {
-        name: 'Updated Name',
-      });
+      expect(mockUpdate).toHaveBeenCalledWith(
+        'org-456',
+        'cust-123',
+        { name: 'Updated Name' },
+        'user-123'
+      );
     });
   });
 
@@ -205,7 +209,7 @@ describe('customers router', () => {
       const result = await caller.sales.customers.delete({ id: 'cust-123' });
 
       expect(result.success).toBe(true);
-      expect(mockDelete).toHaveBeenCalledWith('org-456', 'cust-123');
+      expect(mockDelete).toHaveBeenCalledWith('org-456', 'cust-123', 'user-123');
     });
   });
 
@@ -218,7 +222,7 @@ describe('customers router', () => {
       const result = await caller.sales.customers.restore({ id: 'cust-123' });
 
       expect(result.success).toBe(true);
-      expect(mockRestore).toHaveBeenCalledWith('org-456', 'cust-123');
+      expect(mockRestore).toHaveBeenCalledWith('org-456', 'cust-123', 'user-123');
     });
   });
 });

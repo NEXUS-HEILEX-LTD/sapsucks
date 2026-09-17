@@ -1,14 +1,17 @@
+import type { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
+import { DomainError } from '@/shared/domain';
+import { writeAudit } from '@/shared/db/erp';
 
-interface Address {
-  street: string;
-  city: string;
-  state: string;
-  zip: string;
-  country: string;
+export interface Address {
+  street?: string;
+  city?: string;
+  state?: string;
+  zip?: string;
+  country?: string;
 }
 
-interface CreateCustomerInput {
+export interface CreateCustomerInput {
   name: string;
   email?: string;
   phone?: string;
@@ -18,14 +21,7 @@ interface CreateCustomerInput {
   notes?: string;
 }
 
-interface UpdateCustomerInput {
-  name?: string;
-  email?: string;
-  phone?: string;
-  billingAddress?: Address;
-  shippingAddress?: Address;
-  taxId?: string;
-  notes?: string;
+export interface UpdateCustomerInput extends Partial<CreateCustomerInput> {
   isActive?: boolean;
 }
 
@@ -36,96 +32,129 @@ interface ListOptions {
   isActive?: boolean;
 }
 
-interface PaginatedResult<T> {
-  data: T[];
-  total: number;
-  page: number;
-  pageSize: number;
-  totalPages: number;
-}
-
 export class CustomerService {
-  async create(orgId: string, input: CreateCustomerInput) {
-    return db.salesCustomer.create({
-      data: {
+  async create(orgId: string, input: CreateCustomerInput, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const customer = await tx.salesCustomer.create({
+        data: {
+          orgId,
+          name: input.name.trim(),
+          email: input.email?.trim().toLowerCase(),
+          phone: input.phone?.trim(),
+          billingAddress: input.billingAddress as Prisma.InputJsonValue | undefined,
+          shippingAddress: input.shippingAddress as Prisma.InputJsonValue | undefined,
+          taxId: input.taxId?.trim(),
+          notes: input.notes?.trim(),
+        },
+      });
+      await writeAudit(tx, {
         orgId,
-        name: input.name,
-        email: input.email,
-        phone: input.phone,
-        billingAddress: input.billingAddress,
-        shippingAddress: input.shippingAddress,
-        taxId: input.taxId,
-        notes: input.notes,
-      },
+        userId: actorId,
+        entityType: 'SalesCustomer',
+        entityId: customer.id,
+        action: 'CREATE',
+        newValues: { name: customer.name, email: customer.email },
+      });
+      return customer;
     });
   }
 
   async getById(orgId: string, id: string) {
-    return db.salesCustomer.findUnique({
+    const customer = await db.salesCustomer.findFirst({
       where: { id, orgId, deletedAt: null },
+      include: {
+        quotes: { orderBy: { createdAt: 'desc' }, take: 10 },
+        orders: { orderBy: { createdAt: 'desc' }, take: 10 },
+        invoices: { orderBy: { createdAt: 'desc' }, take: 10 },
+        arEntries: { orderBy: { dueDate: 'asc' } },
+      },
     });
+    if (!customer) throw new DomainError('Customer not found', 'NOT_FOUND');
+    return customer;
   }
 
-  async list(
-    orgId: string,
-    options: ListOptions
-  ): Promise<PaginatedResult<any>> {
+  async list(orgId: string, options: ListOptions) {
     const { page, pageSize, search, isActive } = options;
-    const skip = (page - 1) * pageSize;
-
-    const where: any = {
+    const where: Prisma.SalesCustomerWhereInput = {
       orgId,
       deletedAt: null,
+      ...(search
+        ? {
+            OR: [
+              { name: { contains: search, mode: 'insensitive' } },
+              { email: { contains: search, mode: 'insensitive' } },
+              { phone: { contains: search, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+      ...(isActive === undefined ? {} : { isActive }),
     };
-
-    if (search) {
-      where.OR = [
-        { name: { contains: search, mode: 'insensitive' } },
-        { email: { contains: search, mode: 'insensitive' } },
-      ];
-    }
-
-    if (isActive !== undefined) {
-      where.isActive = isActive;
-    }
 
     const [data, total] = await Promise.all([
       db.salesCustomer.findMany({
         where,
-        skip,
+        skip: (page - 1) * pageSize,
         take: pageSize,
         orderBy: { name: 'asc' },
+        include: { _count: { select: { orders: true, invoices: true } } },
       }),
       db.salesCustomer.count({ where }),
     ]);
-
-    return {
-      data,
-      total,
-      page,
-      pageSize,
-      totalPages: Math.ceil(total / pageSize),
-    };
+    return { data, total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
   }
 
-  async update(orgId: string, id: string, input: UpdateCustomerInput) {
-    return db.salesCustomer.update({
-      where: { id, orgId },
-      data: input,
+  async update(orgId: string, id: string, input: UpdateCustomerInput, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const existing = await tx.salesCustomer.findFirst({ where: { id, orgId, deletedAt: null } });
+      if (!existing) throw new DomainError('Customer not found', 'NOT_FOUND');
+      const customer = await tx.salesCustomer.update({
+        where: { id },
+        data: {
+          ...input,
+          name: input.name?.trim(),
+          email: input.email?.trim().toLowerCase(),
+          phone: input.phone?.trim(),
+          billingAddress: input.billingAddress as Prisma.InputJsonValue | undefined,
+          shippingAddress: input.shippingAddress as Prisma.InputJsonValue | undefined,
+        },
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'SalesCustomer',
+        entityId: id,
+        action: 'UPDATE',
+        oldValues: { name: existing.name, email: existing.email, isActive: existing.isActive },
+        newValues: { name: customer.name, email: customer.email, isActive: customer.isActive },
+      });
+      return customer;
     });
   }
 
-  async delete(orgId: string, id: string) {
-    return db.salesCustomer.update({
-      where: { id, orgId },
-      data: { deletedAt: new Date() },
-    });
+  async delete(orgId: string, id: string, actorId?: string) {
+    return this.setDeleted(orgId, id, true, actorId);
   }
 
-  async restore(orgId: string, id: string) {
-    return db.salesCustomer.update({
-      where: { id, orgId },
-      data: { deletedAt: null },
+  async restore(orgId: string, id: string, actorId?: string) {
+    return this.setDeleted(orgId, id, false, actorId);
+  }
+
+  private async setDeleted(orgId: string, id: string, deleted: boolean, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const existing = await tx.salesCustomer.findFirst({ where: { id, orgId } });
+      if (!existing) throw new DomainError('Customer not found', 'NOT_FOUND');
+      const customer = await tx.salesCustomer.update({
+        where: { id },
+        data: { deletedAt: deleted ? new Date() : null, isActive: !deleted },
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'SalesCustomer',
+        entityId: id,
+        action: deleted ? 'DELETE' : 'RESTORE',
+      });
+      return customer;
     });
   }
 }

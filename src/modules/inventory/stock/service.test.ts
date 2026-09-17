@@ -1,322 +1,258 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { StockService } from './service';
+import { Prisma } from '@prisma/client';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/shared/db/client', () => ({
-  db: {
+const accountingMocks = vi.hoisted(() => ({
+  postInventoryAdjustmentJournal: vi.fn(),
+  writeAudit: vi.fn(),
+}));
+
+const mocks = vi.hoisted(() => {
+  const tx = {
+    user: { findFirst: vi.fn() },
+    invWarehouse: { findMany: vi.fn() },
+    invProduct: { findMany: vi.fn(), findFirst: vi.fn() },
     invStock: {
-      create: vi.fn(),
       findUnique: vi.fn(),
-      findFirst: vi.fn(),
-      findMany: vi.fn(),
       update: vi.fn(),
       upsert: vi.fn(),
     },
-    invStockMovement: {
-      create: vi.fn(),
-      findMany: vi.fn(),
+    invMovement: { create: vi.fn() },
+  };
+  return {
+    tx,
+    transaction: vi.fn(async (callback: (value: typeof tx) => unknown) =>
+      callback(tx)
+    ),
+    findStock: vi.fn(),
+    listStock: vi.fn(),
+    listMovements: vi.fn(),
+  };
+});
+
+vi.mock('@/shared/db/client', () => ({
+  db: {
+    $transaction: mocks.transaction,
+    invStock: {
+      findUnique: mocks.findStock,
+      findMany: mocks.listStock,
     },
-    $transaction: vi.fn((callback) => callback({
-      invStock: {
-        findUnique: vi.fn(),
-        update: vi.fn(),
-        upsert: vi.fn(),
-      },
-      invStockMovement: {
-        create: vi.fn(),
-      },
-    })),
+    invMovement: { findMany: mocks.listMovements },
   },
 }));
 
-import { db } from '@/shared/db/client';
+vi.mock('../accounting', () => ({
+  postInventoryAdjustmentJournal:
+    accountingMocks.postInventoryAdjustmentJournal,
+}));
+
+vi.mock('@/shared/db/erp', () => ({
+  writeAudit: accountingMocks.writeAudit,
+}));
+
+import { StockService } from './service';
+
+const d = (value: number) => new Prisma.Decimal(value);
 
 describe('StockService', () => {
+  const orgId = 'org-1';
+  const warehouseId = 'warehouse-1';
+  const productId = 'product-1';
   let service: StockService;
-  const orgId = 'org-123';
-  const warehouseId = 'wh-1';
-  const productId = 'prod-1';
 
   beforeEach(() => {
-    service = new StockService();
     vi.clearAllMocks();
+    service = new StockService();
+    mocks.tx.user.findFirst.mockResolvedValue({ id: 'user-1' });
+    mocks.tx.invWarehouse.findMany.mockResolvedValue([{ id: warehouseId }]);
+    mocks.tx.invProduct.findMany.mockResolvedValue([{ id: productId }]);
+    mocks.tx.invProduct.findFirst.mockResolvedValue({ cost: d(4) });
   });
 
-  describe('getStock', () => {
-    it('returns stock for product in warehouse', async () => {
-      const mockStock = {
-        id: 'stock-1',
-        orgId,
-        warehouseId,
-        productId,
-        quantity: 100,
-        reserved: 10,
-        available: 90,
-      };
+  it('uses the canonical tenant/product/warehouse compound key', async () => {
+    mocks.findStock.mockResolvedValue(null);
 
-      vi.mocked(db.invStock.findUnique).mockResolvedValue(mockStock);
+    await service.getStock(orgId, warehouseId, productId);
 
-      const result = await service.getStock(orgId, warehouseId, productId);
+    expect(mocks.findStock).toHaveBeenCalledWith({
+      where: {
+        orgId_productId_warehouseId: { orgId, productId, warehouseId },
+      },
+    });
+  });
 
-      expect(result).toEqual(mockStock);
-      expect(db.invStock.findUnique).toHaveBeenCalledWith({
+  it('atomically applies an inbound Decimal delta and writes InvMovement', async () => {
+    mocks.tx.invStock.findUnique.mockResolvedValue({
+      quantity: d(10),
+      reserved: d(2),
+      available: d(8),
+    });
+    mocks.tx.invStock.upsert.mockResolvedValue({
+      id: 'stock-1',
+      quantity: d(15),
+      reserved: d(2),
+      available: d(13),
+    });
+
+    const result = await service.adjustStock(orgId, 'user-1', {
+      warehouseId,
+      productId,
+      quantity: 5,
+      type: 'IN',
+      referenceType: 'TEST',
+      referenceId: 'test-1',
+    });
+
+    expect(result.available.toNumber()).toBe(13);
+    expect(mocks.tx.invStock.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
         where: {
-          orgId_warehouseId_productId: { orgId, warehouseId, productId },
+          orgId_productId_warehouseId: { orgId, productId, warehouseId },
         },
-      });
-    });
-
-    it('returns null if no stock record exists', async () => {
-      vi.mocked(db.invStock.findUnique).mockResolvedValue(null);
-
-      const result = await service.getStock(orgId, warehouseId, productId);
-
-      expect(result).toBeNull();
-    });
-  });
-
-  describe('getStockByProduct', () => {
-    it('returns stock across all warehouses for product', async () => {
-      const mockStocks = [
-        { id: 'stock-1', warehouseId: 'wh-1', quantity: 100 },
-        { id: 'stock-2', warehouseId: 'wh-2', quantity: 50 },
-      ];
-
-      vi.mocked(db.invStock.findMany).mockResolvedValue(mockStocks as any);
-
-      const result = await service.getStockByProduct(orgId, productId);
-
-      expect(result).toHaveLength(2);
-      expect(db.invStock.findMany).toHaveBeenCalledWith({
-        where: { orgId, productId },
-        include: { warehouse: true },
-      });
-    });
-  });
-
-  describe('getStockByWarehouse', () => {
-    it('returns all stock in a warehouse', async () => {
-      const mockStocks = [
-        { id: 'stock-1', productId: 'prod-1', quantity: 100 },
-        { id: 'stock-2', productId: 'prod-2', quantity: 200 },
-      ];
-
-      vi.mocked(db.invStock.findMany).mockResolvedValue(mockStocks as any);
-
-      const result = await service.getStockByWarehouse(orgId, warehouseId);
-
-      expect(result).toHaveLength(2);
-      expect(db.invStock.findMany).toHaveBeenCalledWith({
-        where: { orgId, warehouseId },
-        include: { product: true },
-      });
-    });
-  });
-
-  describe('adjustStock', () => {
-    it('increases stock quantity', async () => {
-      const mockUpdated = {
-        id: 'stock-1',
-        quantity: 150,
-        available: 140,
-      };
-
-      vi.mocked(db.$transaction).mockImplementation(async (callback: any) => {
-        return mockUpdated;
-      });
-
-      const result = await service.adjustStock(orgId, {
-        warehouseId,
+        update: expect.objectContaining({
+          quantity: expect.objectContaining({}),
+          available: expect.objectContaining({}),
+        }),
+      })
+    );
+    expect(mocks.tx.invMovement.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orgId,
         productId,
-        quantity: 50,
+        warehouseId,
         type: 'IN',
-        reason: 'Purchase Order PO-001',
-      });
-
-      expect(result.quantity).toBe(150);
+        referenceType: 'STOCK_ADJUSTMENT',
+        referenceId: 'test-1',
+      }),
     });
+    expect(accountingMocks.postInventoryAdjustmentJournal).toHaveBeenCalledWith(
+      mocks.tx,
+      expect.objectContaining({
+        orgId,
+        actorId: 'user-1',
+        referenceId: 'test-1',
+        referenceType: 'STOCK_ADJUSTMENT',
+        values: [{ delta: expect.any(Prisma.Decimal), unitCost: expect.any(Prisma.Decimal) }],
+      })
+    );
+    expect(accountingMocks.writeAudit).toHaveBeenCalledWith(
+      mocks.tx,
+      expect.objectContaining({
+        userId: 'user-1',
+        entityType: 'InvStock',
+        entityId: 'stock-1',
+        action: 'ADJUST',
+      })
+    );
+  });
 
-    it('decreases stock quantity', async () => {
-      const mockUpdated = {
-        id: 'stock-1',
-        quantity: 50,
-        available: 40,
-      };
+  it('rejects a cross-tenant or inactive product before changing stock', async () => {
+    mocks.tx.invProduct.findMany.mockResolvedValue([]);
 
-      vi.mocked(db.$transaction).mockImplementation(async (callback: any) => {
-        return mockUpdated;
-      });
-
-      const result = await service.adjustStock(orgId, {
+    await expect(
+      service.adjustStock(orgId, 'user-1', {
         warehouseId,
         productId,
-        quantity: 50,
-        type: 'OUT',
-        reason: 'Sales Order SO-001',
-      });
-
-      expect(result.quantity).toBe(50);
-    });
-
-    it('creates stock record if none exists', async () => {
-      const mockCreated = {
-        id: 'stock-new',
-        quantity: 100,
-        reserved: 0,
-        available: 100,
-      };
-
-      vi.mocked(db.$transaction).mockImplementation(async (callback: any) => {
-        return mockCreated;
-      });
-
-      const result = await service.adjustStock(orgId, {
-        warehouseId,
-        productId,
-        quantity: 100,
+        quantity: 5,
         type: 'IN',
-        reason: 'Initial stock',
-      });
+      })
+    ).rejects.toMatchObject({
+      message: 'Product not found or inactive',
+      code: 'NOT_FOUND',
+    });
 
-      expect(result.quantity).toBe(100);
+    expect(mocks.tx.invStock.upsert).not.toHaveBeenCalled();
+    expect(mocks.tx.invMovement.create).not.toHaveBeenCalled();
+  });
+
+  it('reserves stock and records the reservation in one transaction', async () => {
+    mocks.tx.invStock.findUnique.mockResolvedValue({
+      quantity: d(20),
+      reserved: d(4),
+      available: d(16),
+    });
+    mocks.tx.invStock.update.mockResolvedValue({
+      quantity: d(20),
+      reserved: d(10),
+      available: d(10),
+    });
+
+    const result = await service.reserve(
+      orgId,
+      warehouseId,
+      productId,
+      6,
+      { referenceType: 'SALES_ORDER', referenceId: 'so-1' }
+    );
+
+    expect(result.reserved.toNumber()).toBe(10);
+    expect(mocks.tx.invMovement.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        type: 'RESERVE',
+        referenceType: 'SALES_ORDER',
+        referenceId: 'so-1',
+      }),
     });
   });
 
-  describe('reserve', () => {
-    it('reserves available stock', async () => {
-      const mockStock = {
-        id: 'stock-1',
-        quantity: 100,
-        reserved: 10,
-        available: 90,
-      };
-
-      const mockUpdated = {
-        id: 'stock-1',
-        quantity: 100,
-        reserved: 30,
-        available: 70,
-      };
-
-      vi.mocked(db.invStock.findUnique).mockResolvedValue(mockStock);
-      vi.mocked(db.invStock.update).mockResolvedValue(mockUpdated);
-
-      const result = await service.reserve(orgId, warehouseId, productId, 20);
-
-      expect(result.reserved).toBe(30);
-      expect(result.available).toBe(70);
+  it('does not reserve more than available stock', async () => {
+    mocks.tx.invStock.findUnique.mockResolvedValue({
+      quantity: d(20),
+      reserved: d(18),
+      available: d(2),
     });
 
-    it('throws error if insufficient available stock', async () => {
-      const mockStock = {
-        id: 'stock-1',
-        quantity: 100,
-        reserved: 90,
-        available: 10,
-      };
-
-      vi.mocked(db.invStock.findUnique).mockResolvedValue(mockStock);
-
-      await expect(
-        service.reserve(orgId, warehouseId, productId, 20)
-      ).rejects.toThrow('Insufficient available stock');
+    await expect(
+      service.reserve(orgId, warehouseId, productId, 3)
+    ).rejects.toMatchObject({
+      message: 'Insufficient available stock',
+      code: 'CONFLICT',
     });
-
-    it('throws error if no stock record exists', async () => {
-      vi.mocked(db.invStock.findUnique).mockResolvedValue(null);
-
-      await expect(
-        service.reserve(orgId, warehouseId, productId, 20)
-      ).rejects.toThrow('Stock record not found');
-    });
+    expect(mocks.tx.invStock.update).not.toHaveBeenCalled();
   });
 
-  describe('release', () => {
-    it('releases reserved stock', async () => {
-      const mockStock = {
-        id: 'stock-1',
-        quantity: 100,
-        reserved: 30,
-        available: 70,
-      };
+  it('writes paired transfer movements under one transfer reference', async () => {
+    mocks.tx.invWarehouse.findMany.mockResolvedValue([
+      { id: 'warehouse-1' },
+      { id: 'warehouse-2' },
+    ]);
+    mocks.tx.invStock.findUnique
+      .mockResolvedValueOnce({
+        quantity: d(10),
+        reserved: d(0),
+        available: d(10),
+      })
+      .mockResolvedValueOnce(null);
+    mocks.tx.invStock.upsert
+      .mockResolvedValueOnce({ quantity: d(6), available: d(6) })
+      .mockResolvedValueOnce({ quantity: d(4), available: d(4) });
 
-      const mockUpdated = {
-        id: 'stock-1',
-        quantity: 100,
-        reserved: 10,
-        available: 90,
-      };
-
-      vi.mocked(db.invStock.findUnique).mockResolvedValue(mockStock);
-      vi.mocked(db.invStock.update).mockResolvedValue(mockUpdated);
-
-      const result = await service.release(orgId, warehouseId, productId, 20);
-
-      expect(result.reserved).toBe(10);
-      expect(result.available).toBe(90);
+    const result = await service.transfer(orgId, {
+      fromWarehouseId: 'warehouse-1',
+      toWarehouseId: 'warehouse-2',
+      productId,
+      quantity: 4,
     });
 
-    it('throws error if releasing more than reserved', async () => {
-      const mockStock = {
-        id: 'stock-1',
-        quantity: 100,
-        reserved: 10,
-        available: 90,
-      };
-
-      vi.mocked(db.invStock.findUnique).mockResolvedValue(mockStock);
-
-      await expect(
-        service.release(orgId, warehouseId, productId, 20)
-      ).rejects.toThrow('Cannot release more than reserved');
-    });
+    expect(result.transferId).toBeTruthy();
+    expect(mocks.tx.invMovement.create).toHaveBeenCalledTimes(2);
+    const references = mocks.tx.invMovement.create.mock.calls.map(
+      ([call]) => call.data.referenceId
+    );
+    expect(new Set(references).size).toBe(1);
+    expect(accountingMocks.postInventoryAdjustmentJournal).not.toHaveBeenCalled();
+    expect(accountingMocks.writeAudit).not.toHaveBeenCalled();
   });
 
-  describe('transfer', () => {
-    it('transfers stock between warehouses', async () => {
-      const mockResult = {
-        fromStock: { quantity: 50, available: 50 },
-        toStock: { quantity: 150, available: 150 },
-      };
+  it('reads movement history from the canonical InvMovement delegate', async () => {
+    mocks.listMovements.mockResolvedValue([]);
 
-      vi.mocked(db.$transaction).mockImplementation(async (callback: any) => {
-        return mockResult;
-      });
+    await service.getMovements(orgId, { type: 'UNRESERVE', limit: 10 });
 
-      const result = await service.transfer(orgId, {
-        fromWarehouseId: 'wh-1',
-        toWarehouseId: 'wh-2',
-        productId,
-        quantity: 50,
-        reason: 'Rebalancing inventory',
-      });
-
-      expect(result.fromStock.quantity).toBe(50);
-      expect(result.toStock.quantity).toBe(150);
-    });
-  });
-
-  describe('getMovements', () => {
-    it('returns stock movements for product', async () => {
-      const mockMovements = [
-        { id: 'mov-1', type: 'IN', quantity: 100 },
-        { id: 'mov-2', type: 'OUT', quantity: 30 },
-      ];
-
-      vi.mocked(db.invStockMovement.findMany).mockResolvedValue(mockMovements as any);
-
-      const result = await service.getMovements(orgId, {
-        productId,
-        warehouseId,
-        limit: 50,
-      });
-
-      expect(result).toHaveLength(2);
-      expect(db.invStockMovement.findMany).toHaveBeenCalledWith({
-        where: { orgId, productId, warehouseId },
-        orderBy: { createdAt: 'desc' },
-        take: 50,
-        include: { warehouse: true, product: true },
-      });
+    expect(mocks.listMovements).toHaveBeenCalledWith({
+      where: { orgId, type: 'UNRESERVE' },
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+      include: { warehouse: true, product: true },
     });
   });
 });

@@ -1,0 +1,285 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const erp = vi.hoisted(() => ({
+  assertAccounts: vi.fn(),
+  assertCustomer: vi.fn(),
+  assertVendor: vi.fn(),
+  writeAudit: vi.fn(),
+}));
+const posting = vi.hoisted(() => ({
+  getAccountsByCode: vi.fn(),
+  postJournal: vi.fn(),
+  reverseJournal: vi.fn(),
+}));
+const { tx } = vi.hoisted(() => ({
+  tx: {
+    salesInvoice: { findMany: vi.fn(), update: vi.fn(), findUniqueOrThrow: vi.fn() },
+    purBill: { findMany: vi.fn(), update: vi.fn(), findUniqueOrThrow: vi.fn() },
+    finPayment: { create: vi.fn(), findUniqueOrThrow: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
+    finArEntry: { update: vi.fn(), updateMany: vi.fn() },
+    finApEntry: { update: vi.fn(), updateMany: vi.fn() },
+    finJournal: { findFirst: vi.fn() },
+    finAccount: { findFirst: vi.fn() },
+  },
+}));
+
+vi.mock('@/shared/db/client', () => ({
+  db: {
+    $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
+    finPayment: { findMany: vi.fn(), count: vi.fn(), findFirst: vi.fn() },
+  },
+}));
+vi.mock('@/shared/db/erp', () => erp);
+vi.mock('@/modules/finance/posting', () => posting);
+
+import { db } from '@/shared/db/client';
+import { PaymentService } from './service';
+
+describe('PaymentService', () => {
+  const orgId = 'org-a';
+  const actorId = 'user-a';
+  const date = new Date('2026-08-27T00:00:00.000Z');
+  let service: PaymentService;
+
+  beforeEach(() => {
+    service = new PaymentService();
+    vi.clearAllMocks();
+    posting.getAccountsByCode.mockImplementation(async (_tx, _orgId, codes: string[]) => {
+      const entries: Array<[string, { id: string }]> = codes.map((code) => [
+        code,
+        { id: code === '1000' ? 'cash' : code === '1100' ? 'ar' : 'ap' },
+      ]);
+      return new Map(entries);
+    });
+  });
+
+  it('rejects applications that do not equal the payment before starting database work', async () => {
+    await expect(
+      service.createCustomer(
+        orgId,
+        {
+          customerId: 'customer-1', amount: 100, method: 'ACH', date,
+          applications: [{ invoiceId: 'invoice-1', amount: 99 }],
+        },
+        actorId
+      )
+    ).rejects.toThrow('Payment applications must equal');
+    expect(erp.assertCustomer).not.toHaveBeenCalled();
+  });
+
+  it('aggregates invoice applications, enforces tenant ownership, and posts customer cash', async () => {
+    tx.salesInvoice.findMany.mockResolvedValue([
+      {
+        id: 'invoice-1', invoiceNumber: 'INV-1', total: 100, paidAmount: 20, status: 'PARTIAL',
+        arEntries: [{ id: 'ar-1' }],
+      },
+    ]);
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
+    tx.finPayment.findUniqueOrThrow.mockResolvedValue({ id: 'payment-1', amount: 80 });
+    tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
+
+    const result = await service.createCustomer(
+      orgId,
+      {
+        customerId: 'customer-1', amount: 80, method: 'ACH', reference: 'BANK-1', date,
+        applications: [
+          { invoiceId: 'invoice-1', amount: 30 },
+          { invoiceId: 'invoice-1', amount: 50 },
+        ],
+      },
+      actorId
+    );
+
+    expect(result).toMatchObject({ id: 'payment-1' });
+    expect(erp.assertCustomer).toHaveBeenCalledWith(tx, orgId, 'customer-1');
+    expect(tx.salesInvoice.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['invoice-1'] }, orgId, customerId: 'customer-1' },
+      include: { arEntries: true },
+    });
+    expect(tx.finPayment.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orgId,
+        type: 'CUSTOMER_PAYMENT',
+        entityId: 'customer-1',
+        accountId: 'cash',
+        amount: 80,
+        createdBy: actorId,
+        applications: { create: [{ invoiceId: 'invoice-1', amount: 80 }] },
+      }),
+    });
+    expect(tx.salesInvoice.update).toHaveBeenCalledWith({
+      where: { id: 'invoice-1' },
+      data: { paidAmount: 100, status: 'PAID', paidAt: expect.any(Date) },
+    });
+    expect(tx.finArEntry.updateMany).toHaveBeenCalledWith({
+      where: { orgId, invoiceId: 'invoice-1', balance: { gte: 80 } },
+      data: { balance: { decrement: 80 } },
+    });
+    expect(posting.postJournal).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        referenceId: 'payment-1',
+        lines: [
+          { accountId: 'cash', debit: 80, description: 'Cash received' },
+          { accountId: 'ar', credit: 80, description: 'Accounts receivable' },
+        ],
+      })
+    );
+  });
+
+  it('accepts an explicit cash account only after tenant validation', async () => {
+    tx.finAccount.findFirst.mockResolvedValue({ id: 'bank-2' });
+    tx.salesInvoice.findMany.mockResolvedValue([
+      { id: 'invoice-1', invoiceNumber: 'INV-1', total: 20, paidAmount: 0, status: 'SENT', arEntries: [] },
+    ]);
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
+    tx.finPayment.findUniqueOrThrow.mockResolvedValue({ id: 'payment-1' });
+    tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
+
+    await service.createCustomer(
+      orgId,
+      {
+        customerId: 'customer-1', accountId: 'bank-2', amount: 20, method: 'WIRE', date,
+        applications: [{ invoiceId: 'invoice-1', amount: 20 }],
+      },
+      actorId
+    );
+
+    expect(tx.finAccount.findFirst).toHaveBeenCalledWith({
+      where: {
+        id: 'bank-2',
+        orgId,
+        isActive: true,
+        type: 'ASSET',
+        code: { startsWith: '10' },
+      },
+      select: { id: true },
+    });
+    expect(posting.getAccountsByCode).not.toHaveBeenCalledWith(tx, orgId, ['1000']);
+  });
+
+  it('rejects missing or cross-tenant invoice applications', async () => {
+    tx.salesInvoice.findMany.mockResolvedValue([]);
+
+    await expect(
+      service.createCustomer(
+        orgId,
+        {
+          customerId: 'customer-1', amount: 20, method: 'ACH', date,
+          applications: [{ invoiceId: 'invoice-from-org-b', amount: 20 }],
+        },
+        actorId
+      )
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(tx.finPayment.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects applying more than an invoice balance', async () => {
+    tx.salesInvoice.findMany.mockResolvedValue([
+      { id: 'invoice-1', invoiceNumber: 'INV-1', total: 100, paidAmount: 90, status: 'PARTIAL', arEntries: [] },
+    ]);
+
+    await expect(
+      service.createCustomer(
+        orgId,
+        {
+          customerId: 'customer-1', amount: 11, method: 'ACH', date,
+          applications: [{ invoiceId: 'invoice-1', amount: 11 }],
+        },
+        actorId
+      )
+    ).rejects.toThrow('Application exceeds balance');
+  });
+
+  it('posts a vendor payment against AP and updates the bill balance', async () => {
+    tx.purBill.findMany.mockResolvedValue([
+      { id: 'bill-1', billNumber: 'BILL-1', total: 75, paidAmount: 0, status: 'RECEIVED', apEntries: [] },
+    ]);
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-2' });
+    tx.finPayment.findUniqueOrThrow.mockResolvedValue({ id: 'payment-2' });
+    tx.finApEntry.updateMany.mockResolvedValue({ count: 1 });
+
+    await service.createVendor(
+      orgId,
+      {
+        vendorId: 'vendor-1', amount: 75, method: 'ACH', date,
+        applications: [{ billId: 'bill-1', amount: 75 }],
+      },
+      actorId
+    );
+
+    expect(erp.assertVendor).toHaveBeenCalledWith(tx, orgId, 'vendor-1');
+    expect(tx.purBill.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['bill-1'] }, orgId, vendorId: 'vendor-1' },
+      include: { apEntries: true },
+    });
+    expect(tx.purBill.update).toHaveBeenCalledWith({
+      where: { id: 'bill-1' },
+      data: { paidAmount: 75, status: 'PAID', paidAt: expect.any(Date) },
+    });
+    expect(posting.postJournal).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        lines: [
+          { accountId: 'ap', debit: 75, description: 'Accounts payable' },
+          { accountId: 'cash', credit: 75, description: 'Cash paid' },
+        ],
+      })
+    );
+  });
+
+  it('reverses applications and the associated journal inside the tenant transaction', async () => {
+    tx.finPayment.findFirst.mockResolvedValue({
+      id: 'payment-1',
+      reversedAt: null,
+      applications: [{ invoiceId: 'invoice-1', billId: null, amount: 50 }],
+    });
+    tx.salesInvoice.findUniqueOrThrow.mockResolvedValue({ id: 'invoice-1', paidAmount: 50 });
+    tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1' });
+    tx.finPayment.update.mockResolvedValue({ id: 'payment-1', reversedAt: new Date() });
+
+    await service.reverse(orgId, 'payment-1', 'Chargeback', actorId);
+
+    expect(tx.finPayment.findFirst).toHaveBeenCalledWith({
+      where: { id: 'payment-1', orgId },
+      include: { applications: true },
+    });
+    expect(tx.salesInvoice.update).toHaveBeenCalledWith({
+      where: { id: 'invoice-1' },
+      data: { paidAmount: 0, paidAt: null, status: 'SENT' },
+    });
+    expect(tx.finArEntry.update).toHaveBeenCalledWith({
+      where: { invoiceId: 'invoice-1' },
+      data: { balance: { increment: 50 } },
+    });
+    expect(posting.reverseJournal).toHaveBeenCalledWith(
+      tx,
+      orgId,
+      'journal-1',
+      actorId,
+      'Chargeback'
+    );
+    expect(tx.finPayment.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'payment-1' },
+        data: { reversedAt: expect.any(Date), reversalReason: 'Chargeback' },
+      })
+    );
+  });
+
+  it('uses tenant filters for payment listing and lookup', async () => {
+    vi.mocked(db.finPayment.findMany).mockResolvedValue([]);
+    vi.mocked(db.finPayment.count).mockResolvedValue(0);
+    vi.mocked(db.finPayment.findFirst).mockResolvedValue(null);
+
+    await service.list(orgId, { page: 1, pageSize: 20, type: 'CUSTOMER_PAYMENT' });
+    await expect(service.getById(orgId, 'payment-from-org-b')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    expect(db.finPayment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { orgId, type: 'CUSTOMER_PAYMENT' } })
+    );
+    expect(db.finPayment.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'payment-from-org-b', orgId } })
+    );
+  });
+});

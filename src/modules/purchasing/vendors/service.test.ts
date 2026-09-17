@@ -1,287 +1,95 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { VendorService } from './service';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/shared/db/client', () => ({
-  db: {
-    purchVendor: {
-      create: vi.fn(),
-      findUnique: vi.fn(),
-      findMany: vi.fn(),
-      update: vi.fn(),
-      count: vi.fn(),
-    },
-  },
+const mocks = vi.hoisted(() => ({
+  create: vi.fn(),
+  findUnique: vi.fn(),
+  findMany: vi.fn(),
+  count: vi.fn(),
+  update: vi.fn(),
 }));
 
-import { db } from '@/shared/db/client';
+vi.mock('@/shared/db/client', () => ({
+  db: { purVendor: mocks },
+}));
+
+import { VendorService } from './service';
 
 describe('VendorService', () => {
+  const orgId = 'org-1';
   let service: VendorService;
-  const orgId = 'org-123';
 
   beforeEach(() => {
-    service = new VendorService();
     vi.clearAllMocks();
+    service = new VendorService();
   });
 
-  describe('create', () => {
-    it('creates a vendor with required fields', async () => {
-      const input = {
-        name: 'Acme Supplies',
-        code: 'VEND-001',
-      };
+  it('creates through PurVendor and normalizes identity fields', async () => {
+    mocks.create.mockResolvedValue({ id: 'vendor-1' });
 
-      const mockVendor = {
-        id: 'vendor-1',
+    await service.create(orgId, {
+      code: ' vend-1 ',
+      name: ' Vendor One ',
+      email: 'BUYER@EXAMPLE.COM',
+      paymentTerms: 'Net 30',
+    });
+
+    expect(mocks.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
         orgId,
-        ...input,
-        email: null,
-        phone: null,
-        address: null,
-        taxId: null,
-        paymentTerms: 30,
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        code: 'VEND-1',
+        name: 'Vendor One',
+        email: 'buyer@example.com',
+        paymentTerms: 'Net 30',
+      }),
+    });
+  });
+
+  it('looks up code with the tenant-scoped compound selector', async () => {
+    mocks.findUnique.mockResolvedValue(null);
+
+    await service.getByCode(orgId, 'vend-1');
+
+    expect(mocks.findUnique).toHaveBeenCalledWith({
+      where: {
+        orgId_code: { orgId, code: 'VEND-1' },
         deletedAt: null,
-      };
-
-      vi.mocked(db.purchVendor.create).mockResolvedValue(mockVendor);
-
-      const result = await service.create(orgId, input);
-
-      expect(result).toEqual(mockVendor);
-      expect(db.purchVendor.create).toHaveBeenCalledWith({
-        data: {
-          orgId,
-          name: 'Acme Supplies',
-          code: 'VEND-001',
-          email: undefined,
-          phone: undefined,
-          address: undefined,
-          taxId: undefined,
-          paymentTerms: undefined,
-        },
-      });
-    });
-
-    it('creates a vendor with contact info', async () => {
-      const input = {
-        name: 'Parts Plus',
-        code: 'VEND-002',
-        email: 'orders@partsplus.com',
-        phone: '555-1234',
-        taxId: 'TAX-123456',
-        paymentTerms: 45,
-      };
-
-      const mockVendor = {
-        id: 'vendor-2',
-        orgId,
-        ...input,
-        address: null,
-        isActive: true,
-      };
-
-      vi.mocked(db.purchVendor.create).mockResolvedValue(mockVendor as any);
-
-      const result = await service.create(orgId, input);
-
-      expect(result.email).toBe('orders@partsplus.com');
-      expect(result.paymentTerms).toBe(45);
-    });
-
-    it('creates a vendor with address', async () => {
-      const address = {
-        street: '100 Industrial Blvd',
-        city: 'Detroit',
-        state: 'MI',
-        zip: '48201',
-        country: 'USA',
-      };
-
-      const input = {
-        name: 'Motor Parts Inc',
-        code: 'VEND-003',
-        address,
-      };
-
-      const mockVendor = {
-        id: 'vendor-3',
-        orgId,
-        ...input,
-        isActive: true,
-      };
-
-      vi.mocked(db.purchVendor.create).mockResolvedValue(mockVendor as any);
-
-      const result = await service.create(orgId, input);
-
-      expect(result.address).toEqual(address);
+      },
     });
   });
 
-  describe('getById', () => {
-    it('returns vendor by id excluding soft deleted', async () => {
-      const mockVendor = {
-        id: 'vendor-1',
-        orgId,
-        name: 'Acme Supplies',
-        code: 'VEND-001',
-      };
+  it('lists only non-deleted vendors in the tenant', async () => {
+    mocks.findMany.mockResolvedValue([]);
+    mocks.count.mockResolvedValue(0);
 
-      vi.mocked(db.purchVendor.findUnique).mockResolvedValue(mockVendor as any);
-
-      const result = await service.getById(orgId, 'vendor-1');
-
-      expect(result).toEqual(mockVendor);
-      expect(db.purchVendor.findUnique).toHaveBeenCalledWith({
-        where: { id: 'vendor-1', orgId, deletedAt: null },
-      });
-    });
-  });
-
-  describe('getByCode', () => {
-    it('returns vendor by code', async () => {
-      const mockVendor = {
-        id: 'vendor-1',
-        code: 'VEND-001',
-      };
-
-      vi.mocked(db.purchVendor.findUnique).mockResolvedValue(mockVendor as any);
-
-      const result = await service.getByCode(orgId, 'VEND-001');
-
-      expect(result?.code).toBe('VEND-001');
-      expect(db.purchVendor.findUnique).toHaveBeenCalledWith({
-        where: { orgId_code: { orgId, code: 'VEND-001' }, deletedAt: null },
-      });
-    });
-  });
-
-  describe('list', () => {
-    it('returns paginated vendors', async () => {
-      const mockVendors = [
-        { id: 'vendor-1', name: 'Vendor A' },
-        { id: 'vendor-2', name: 'Vendor B' },
-      ];
-
-      vi.mocked(db.purchVendor.findMany).mockResolvedValue(mockVendors as any);
-      vi.mocked(db.purchVendor.count).mockResolvedValue(2);
-
-      const result = await service.list(orgId, { page: 1, pageSize: 20 });
-
-      expect(result.data).toHaveLength(2);
-      expect(result.total).toBe(2);
-      expect(db.purchVendor.findMany).toHaveBeenCalledWith({
-        where: { orgId, deletedAt: null },
-        orderBy: { name: 'asc' },
-        skip: 0,
-        take: 20,
-      });
+    const result = await service.list(orgId, {
+      page: 2,
+      pageSize: 25,
+      search: 'parts',
+      isActive: true,
     });
 
-    it('filters by isActive', async () => {
-      vi.mocked(db.purchVendor.findMany).mockResolvedValue([]);
-      vi.mocked(db.purchVendor.count).mockResolvedValue(0);
-
-      await service.list(orgId, { page: 1, pageSize: 20, isActive: true });
-
-      expect(db.purchVendor.findMany).toHaveBeenCalledWith({
-        where: { orgId, deletedAt: null, isActive: true },
-        orderBy: { name: 'asc' },
-        skip: 0,
-        take: 20,
-      });
-    });
-
-    it('searches by name', async () => {
-      vi.mocked(db.purchVendor.findMany).mockResolvedValue([]);
-      vi.mocked(db.purchVendor.count).mockResolvedValue(0);
-
-      await service.list(orgId, { page: 1, pageSize: 20, search: 'Acme' });
-
-      expect(db.purchVendor.findMany).toHaveBeenCalledWith({
-        where: {
+    expect(result).toMatchObject({ total: 0, page: 2, pageSize: 25 });
+    expect(mocks.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
           orgId,
           deletedAt: null,
-          OR: [
-            { name: { contains: 'Acme', mode: 'insensitive' } },
-            { code: { contains: 'Acme', mode: 'insensitive' } },
-          ],
-        },
-        orderBy: { name: 'asc' },
-        skip: 0,
-        take: 20,
-      });
-    });
+          isActive: true,
+        }),
+        skip: 25,
+        take: 25,
+      })
+    );
   });
 
-  describe('update', () => {
-    it('updates vendor fields', async () => {
-      const mockUpdated = {
-        id: 'vendor-1',
-        name: 'Updated Name',
-        email: 'new@email.com',
-      };
+  it('soft-deletes and deactivates only a tenant-owned vendor', async () => {
+    mocks.update.mockResolvedValue({ id: 'vendor-1', isActive: false });
 
-      vi.mocked(db.purchVendor.update).mockResolvedValue(mockUpdated as any);
+    await service.delete(orgId, 'vendor-1');
 
-      const result = await service.update(orgId, 'vendor-1', {
-        name: 'Updated Name',
-        email: 'new@email.com',
-      });
-
-      expect(result.name).toBe('Updated Name');
-      expect(db.purchVendor.update).toHaveBeenCalledWith({
-        where: { id: 'vendor-1', orgId },
-        data: { name: 'Updated Name', email: 'new@email.com' },
-      });
-    });
-
-    it('deactivates vendor', async () => {
-      const mockUpdated = {
-        id: 'vendor-1',
-        isActive: false,
-      };
-
-      vi.mocked(db.purchVendor.update).mockResolvedValue(mockUpdated as any);
-
-      const result = await service.update(orgId, 'vendor-1', { isActive: false });
-
-      expect(result.isActive).toBe(false);
-    });
-  });
-
-  describe('delete', () => {
-    it('soft deletes by setting deletedAt', async () => {
-      vi.mocked(db.purchVendor.update).mockResolvedValue({
-        id: 'vendor-1',
-        deletedAt: new Date(),
-      } as any);
-
-      await service.delete(orgId, 'vendor-1');
-
-      expect(db.purchVendor.update).toHaveBeenCalledWith({
-        where: { id: 'vendor-1', orgId },
-        data: { deletedAt: expect.any(Date) },
-      });
-    });
-  });
-
-  describe('restore', () => {
-    it('restores by clearing deletedAt', async () => {
-      vi.mocked(db.purchVendor.update).mockResolvedValue({
-        id: 'vendor-1',
-        deletedAt: null,
-      } as any);
-
-      await service.restore(orgId, 'vendor-1');
-
-      expect(db.purchVendor.update).toHaveBeenCalledWith({
-        where: { id: 'vendor-1', orgId },
-        data: { deletedAt: null },
-      });
+    expect(mocks.update).toHaveBeenCalledWith({
+      where: { id: 'vendor-1', orgId, deletedAt: null },
+      data: { deletedAt: expect.any(Date), isActive: false },
     });
   });
 });

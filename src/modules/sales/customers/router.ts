@@ -1,19 +1,19 @@
 import { z } from 'zod';
-import { createTRPCRouter, protectedProcedure } from '@/server/trpc/trpc';
+import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { CustomerService } from './service';
 
 const customerService = new CustomerService();
 
 const addressSchema = z.object({
-  street: z.string(),
-  city: z.string(),
-  state: z.string(),
-  zip: z.string(),
-  country: z.string(),
-});
+  street: z.string().max(200),
+  city: z.string().max(100),
+  state: z.string().max(100),
+  zip: z.string().max(30),
+  country: z.string().max(100),
+}).partial();
 
 export const customersRouter = createTRPCRouter({
-  create: protectedProcedure
+  create: permissionProcedure('sales.customers.create')
     .input(
       z.object({
         name: z.string().min(1, 'Name is required'),
@@ -26,16 +26,16 @@ export const customersRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      return customerService.create(ctx.user.orgId, input);
+      return customerService.create(ctx.user.orgId, input, ctx.user.id);
     }),
 
-  getById: protectedProcedure
+  getById: permissionProcedure('sales.customers.read')
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
       return customerService.getById(ctx.user.orgId, input.id);
     }),
 
-  list: protectedProcedure
+  list: permissionProcedure('sales.customers.read')
     .input(
       z.object({
         page: z.number().min(1).default(1),
@@ -53,7 +53,7 @@ export const customersRouter = createTRPCRouter({
       });
     }),
 
-  update: protectedProcedure
+  update: permissionProcedure('sales.customers.update')
     .input(
       z.object({
         id: z.string(),
@@ -69,20 +69,20 @@ export const customersRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const { id, ...data } = input;
-      return customerService.update(ctx.user.orgId, id, data);
+      return customerService.update(ctx.user.orgId, id, data, ctx.user.id);
     }),
 
-  delete: protectedProcedure
+  delete: permissionProcedure('sales.customers.delete')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      await customerService.delete(ctx.user.orgId, input.id);
+      await customerService.delete(ctx.user.orgId, input.id, ctx.user.id);
       return { success: true };
     }),
 
-  restore: protectedProcedure
+  restore: permissionProcedure('sales.customers.update')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      await customerService.restore(ctx.user.orgId, input.id);
+      await customerService.restore(ctx.user.orgId, input.id, ctx.user.id);
       return { success: true };
     }),
 });

@@ -1,0 +1,365 @@
+import { Prisma } from '@prisma/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => {
+  const tx = {
+    purVendor: { findFirst: vi.fn() },
+    purOrder: { findUnique: vi.fn() },
+    purOrderLine: { update: vi.fn(), updateMany: vi.fn() },
+    purBill: {
+      create: vi.fn(),
+      findUnique: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
+      update: vi.fn(),
+    },
+    finApEntry: { create: vi.fn(), updateMany: vi.fn() },
+    finJournal: { findFirst: vi.fn() },
+  };
+  return {
+    tx,
+    transaction: vi.fn(async (callback: (value: typeof tx) => unknown) =>
+      callback(tx)
+    ),
+  };
+});
+
+const integrationMocks = vi.hoisted(() => ({
+  assertBaseCurrency: vi.fn(),
+  getAccountsByCode: vi.fn(),
+  postJournal: vi.fn(),
+  reverseJournal: vi.fn(),
+  writeAudit: vi.fn(),
+}));
+
+vi.mock('@/shared/db/client', () => ({
+  db: { $transaction: mocks.transaction },
+}));
+
+vi.mock('@/modules/finance/posting', () => ({
+  getAccountsByCode: integrationMocks.getAccountsByCode,
+  postJournal: integrationMocks.postJournal,
+  reverseJournal: integrationMocks.reverseJournal,
+}));
+
+vi.mock('@/shared/db/erp', () => ({
+  assertBaseCurrency: integrationMocks.assertBaseCurrency,
+  writeAudit: integrationMocks.writeAudit,
+}));
+
+import { BillService } from './service';
+
+const d = (value: number) => new Prisma.Decimal(value);
+
+function receivedOrder(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'po-1',
+    vendorId: 'vendor-1',
+    status: 'RECEIVED',
+    currency: 'USD',
+    lines: [
+      {
+        id: 'order-line-1',
+        productId: 'product-1',
+        quantityReceived: d(5),
+        quantityBilled: d(1),
+        unitCost: d(10),
+      },
+    ],
+    ...overrides,
+  };
+}
+
+describe('BillService', () => {
+  let service: BillService;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    service = new BillService();
+    mocks.tx.purVendor.findFirst.mockResolvedValue({ id: 'vendor-1' });
+    mocks.tx.purOrder.findUnique.mockResolvedValue(receivedOrder());
+    mocks.tx.purOrderLine.update.mockResolvedValue({});
+    mocks.tx.purOrderLine.updateMany.mockResolvedValue({ count: 1 });
+    mocks.tx.purBill.create.mockResolvedValue({
+      id: 'bill-1',
+      billNumber: 'B-100',
+    });
+    mocks.tx.purBill.findUniqueOrThrow.mockResolvedValue({
+      id: 'bill-1',
+      status: 'RECEIVED',
+    });
+    integrationMocks.assertBaseCurrency.mockResolvedValue('USD');
+    integrationMocks.getAccountsByCode.mockResolvedValue(
+      new Map([
+        ['2200', { id: 'grni-account' }],
+        ['1300', { id: 'tax-account' }],
+        ['2000', { id: 'payables-account' }],
+      ])
+    );
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it('matches received PO quantities and clears GRNI into AP', async () => {
+    await service.create(
+      'org-1',
+      {
+        vendorId: 'vendor-1',
+        orderId: 'po-1',
+        billNumber: 'B-100',
+        issueDate: new Date('2026-01-01T12:00:00Z'),
+        dueDate: new Date('2026-01-31T12:00:00Z'),
+        taxRate: 5,
+        lines: [{ orderLineId: 'order-line-1', quantity: 2, unitCost: 10 }],
+      },
+      'actor-1'
+    );
+
+    expect(integrationMocks.assertBaseCurrency).toHaveBeenCalledWith(
+      mocks.tx,
+      'org-1',
+      'USD'
+    );
+    expect(mocks.tx.purBill.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orgId: 'org-1',
+        orderId: 'po-1',
+        status: 'RECEIVED',
+        billNumber: 'B-100',
+        subtotal: expect.any(Prisma.Decimal),
+        total: expect.any(Prisma.Decimal),
+        currency: 'USD',
+        issueDate: new Date('2026-01-01T00:00:00.000Z'),
+        dueDate: new Date('2026-01-31T00:00:00.000Z'),
+        lines: {
+          create: [
+            expect.objectContaining({
+              orderLineId: 'order-line-1',
+              productId: 'product-1',
+              quantity: expect.any(Prisma.Decimal),
+              unitCost: expect.any(Prisma.Decimal),
+            }),
+          ],
+        },
+      }),
+    });
+    expect(mocks.tx.purOrderLine.update).toHaveBeenCalledWith({
+      where: { id: 'order-line-1', orderId: 'po-1' },
+      data: { quantityBilled: expect.any(Prisma.Decimal) },
+    });
+    const billedQuantity = mocks.tx.purOrderLine.update.mock.calls[0][0].data.quantityBilled;
+    expect(billedQuantity.toNumber()).toBe(3);
+    expect(mocks.tx.finApEntry.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orgId: 'org-1',
+        vendorId: 'vendor-1',
+        billId: 'bill-1',
+        amount: expect.any(Prisma.Decimal),
+        balance: expect.any(Prisma.Decimal),
+      }),
+    });
+    expect(integrationMocks.getAccountsByCode).toHaveBeenCalledWith(
+      mocks.tx,
+      'org-1',
+      ['2200', '1300', '2000']
+    );
+    expect(integrationMocks.postJournal).toHaveBeenCalledWith(mocks.tx, {
+      orgId: 'org-1',
+      createdBy: 'actor-1',
+      date: new Date('2026-01-01T00:00:00.000Z'),
+      description: 'Record vendor bill B-100',
+      referenceType: 'PURCHASE_BILL',
+      referenceId: 'bill-1',
+      lines: [
+        {
+          accountId: 'grni-account',
+          debit: 20,
+          description: 'Clear goods received not invoiced',
+        },
+        {
+          accountId: 'tax-account',
+          debit: 1,
+          description: 'Recoverable purchase tax',
+        },
+        {
+          accountId: 'payables-account',
+          credit: 21,
+          description: 'Accounts payable',
+        },
+      ],
+    });
+    expect(integrationMocks.writeAudit).toHaveBeenCalledWith(
+      mocks.tx,
+      expect.objectContaining({
+        userId: 'actor-1',
+        entityType: 'PurBill',
+        entityId: 'bill-1',
+        action: 'CREATE',
+      })
+    );
+  });
+
+  it('rejects billing more than the received-unbilled PO quantity', async () => {
+    await expect(
+      service.create(
+        'org-1',
+        {
+          vendorId: 'vendor-1',
+          orderId: 'po-1',
+          billNumber: 'B-100',
+          dueDate: new Date('2099-01-31'),
+          lines: [{ orderLineId: 'order-line-1', quantity: 5, unitCost: 10 }],
+        },
+        'actor-1'
+      )
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    expect(mocks.tx.purBill.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a bill cost that differs from the purchase order line', async () => {
+    await expect(
+      service.create(
+        'org-1',
+        {
+          vendorId: 'vendor-1',
+          orderId: 'po-1',
+          billNumber: 'B-100',
+          dueDate: new Date('2099-01-31'),
+          lines: [{ orderLineId: 'order-line-1', quantity: 1, unitCost: 11 }],
+        },
+        'actor-1'
+      )
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    expect(mocks.tx.purBill.create).not.toHaveBeenCalled();
+  });
+
+  it('requires a tenant-owned purchase order with the same vendor', async () => {
+    mocks.tx.purOrder.findUnique.mockResolvedValue(
+      receivedOrder({ vendorId: 'vendor-2' })
+    );
+
+    await expect(
+      service.create(
+        'org-1',
+        {
+          vendorId: 'vendor-1',
+          orderId: 'po-1',
+          billNumber: 'B-100',
+          dueDate: new Date('2099-01-31'),
+          lines: [{ orderLineId: 'order-line-1', quantity: 1, unitCost: 10 }],
+        },
+        'actor-1'
+      )
+    ).rejects.toThrow('Bill vendor must match');
+  });
+
+  it('allows billing received-unbilled quantities after a partial PO is cancelled', async () => {
+    mocks.tx.purOrder.findUnique.mockResolvedValue(
+      receivedOrder({ status: 'CANCELLED' })
+    );
+
+    await service.create(
+      'org-1',
+      {
+        vendorId: 'vendor-1',
+        orderId: 'po-1',
+        billNumber: 'B-CLOSED-PO',
+        dueDate: new Date('2099-01-31'),
+        lines: [{ orderLineId: 'order-line-1', quantity: 1, unitCost: 10 }],
+      },
+      'actor-1'
+    );
+
+    expect(mocks.tx.purBill.create).toHaveBeenCalled();
+    expect(mocks.tx.purOrderLine.update).toHaveBeenCalled();
+  });
+
+  it('accepts a due-today date when issue date defaults to today', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-04-15T19:30:00Z'));
+
+    await service.create(
+      'org-1',
+      {
+        vendorId: 'vendor-1',
+        orderId: 'po-1',
+        billNumber: 'B-TODAY',
+        dueDate: new Date('2026-04-15T00:00:00Z'),
+        lines: [{ orderLineId: 'order-line-1', quantity: 1, unitCost: 10 }],
+      },
+      'actor-1'
+    );
+
+    expect(mocks.tx.purBill.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        issueDate: new Date('2026-04-15T00:00:00Z'),
+        dueDate: new Date('2026-04-15T00:00:00Z'),
+      }),
+    });
+  });
+
+  it('prevents manually bypassing the payment workflow', async () => {
+    mocks.tx.purBill.findUnique.mockResolvedValue({
+      id: 'bill-1',
+      orgId: 'org-1',
+      orderId: 'po-1',
+      status: 'RECEIVED',
+      lines: [],
+      apEntries: [{ id: 'ap-1' }],
+    });
+
+    await expect(
+      service.updateStatus('org-1', 'bill-1', 'PAID', 'actor-1')
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(mocks.tx.purBill.update).not.toHaveBeenCalled();
+  });
+
+  it('reverses journal, AP, and billed quantities on cancellation', async () => {
+    mocks.tx.purBill.findUnique.mockResolvedValue({
+      id: 'bill-1',
+      orgId: 'org-1',
+      orderId: 'po-1',
+      status: 'RECEIVED',
+      total: d(21),
+      paidAmount: d(0),
+      lines: [{ orderLineId: 'order-line-1', quantity: d(2) }],
+      apEntries: [{ id: 'ap-1' }],
+    });
+    mocks.tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1' });
+    mocks.tx.purBill.findUniqueOrThrow.mockResolvedValue({
+      id: 'bill-1',
+      status: 'CANCELLED',
+    });
+
+    await service.updateStatus('org-1', 'bill-1', 'CANCELLED', 'actor-1');
+
+    expect(integrationMocks.reverseJournal).toHaveBeenCalledWith(
+      mocks.tx,
+      'org-1',
+      'journal-1',
+      'actor-1',
+      'Vendor bill cancelled'
+    );
+    expect(mocks.tx.purOrderLine.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'order-line-1',
+        orderId: 'po-1',
+        quantityBilled: { gte: expect.any(Prisma.Decimal) },
+      },
+      data: { quantityBilled: { decrement: expect.any(Prisma.Decimal) } },
+    });
+    expect(mocks.tx.finApEntry.updateMany).toHaveBeenCalledWith({
+      where: { orgId: 'org-1', billId: 'bill-1' },
+      data: { balance: expect.any(Prisma.Decimal) },
+    });
+    expect(integrationMocks.writeAudit).toHaveBeenCalledWith(
+      mocks.tx,
+      expect.objectContaining({
+        action: 'STATUS_CHANGE',
+        oldValues: { status: 'RECEIVED' },
+        newValues: { status: 'CANCELLED' },
+      })
+    );
+  });
+});

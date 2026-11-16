@@ -7,6 +7,7 @@ ARG PNPM_VERSION=11.19.0
 # engine by probing for OpenSSL: on musl it looks for libssl only in /lib, then runs
 # `openssl version`. Alpine 3.22 keeps libssl in /usr/lib and has no openssl CLI, so
 # without this Prisma assumes openssl-1.1.x and fails to load libssl.so.1.1.
+# Prisma 6.1+ also searches /usr/lib, so this can go once Prisma is upgraded.
 FROM ${NODE_IMAGE} AS os
 RUN apk add --no-cache openssl
 
@@ -18,9 +19,13 @@ WORKDIR /app
 
 FROM base AS dependencies
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+# --no-side-effects-cache: pnpm keys cached install-script results by OS, CPU and Node
+# version only, so a cache mount reused across images (for example from before OpenSSL
+# was added above) would restore Prisma engines built for another libssl and skip the
+# postinstall that fetches the right ones.
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
     pnpm config set store-dir /pnpm/store && \
-    pnpm install --frozen-lockfile
+    pnpm install --frozen-lockfile --no-side-effects-cache
 
 FROM base AS builder
 COPY --from=dependencies /app/node_modules ./node_modules

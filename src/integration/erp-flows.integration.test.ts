@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { afterAll, describe, expect, it } from 'vitest';
 import { db } from '@/shared/db/client';
 import { appRouter } from '@/server/trpc/root';
@@ -66,12 +66,44 @@ function expectBalancedJournals(
   }
 }
 
+// Deleting an organization can't cascade through its data in one statement: tenant tables
+// reference each other with RESTRICT foreign keys (Prisma's default for required relations),
+// and PostgreSQL checks those while it is still cascading. So empty each tenant-scoped table
+// first, retrying a table on the next pass while rows that reference it still exist.
+async function deleteOrganizations(orgIds: string[]): Promise<void> {
+  const tables = db as unknown as Record<
+    string,
+    { deleteMany(args: { where: { orgId: { in: string[] } } }): Promise<unknown> }
+  >;
+  let pending = Prisma.dmmf.datamodel.models
+    .filter((model) => model.fields.some((field) => field.name === 'orgId'))
+    .map((model) => model.name.charAt(0).toLowerCase() + model.name.slice(1));
+
+  while (pending.length > 0) {
+    const blocked: string[] = [];
+    for (const table of pending) {
+      try {
+        await tables[table].deleteMany({ where: { orgId: { in: orgIds } } });
+      } catch (error) {
+        const restricted =
+          error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003';
+        if (!restricted) throw error;
+        blocked.push(table);
+      }
+    }
+    if (blocked.length === pending.length) {
+      throw new Error(`Integration cleanup is stuck on: ${blocked.join(', ')}`);
+    }
+    pending = blocked;
+  }
+
+  await db.organization.deleteMany({ where: { id: { in: orgIds } } });
+}
+
 afterAll(async () => {
   try {
     if (databaseAvailable && createdOrganizationIds.size > 0) {
-      await db.organization.deleteMany({
-        where: { id: { in: [...createdOrganizationIds] } },
-      });
+      await deleteOrganizations([...createdOrganizationIds]);
     }
   } finally {
     await db.$disconnect();

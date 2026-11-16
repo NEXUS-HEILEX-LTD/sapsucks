@@ -3,7 +3,14 @@
 ARG NODE_IMAGE=node:22.18.0-alpine3.22
 ARG PNPM_VERSION=11.19.0
 
-FROM ${NODE_IMAGE} AS base
+# Shared by the build stages and the runtime image. Prisma (CLI and Client) picks its
+# engine by probing for OpenSSL: on musl it looks for libssl only in /lib, then runs
+# `openssl version`. Alpine 3.22 keeps libssl in /usr/lib and has no openssl CLI, so
+# without this Prisma assumes openssl-1.1.x and fails to load libssl.so.1.1.
+FROM ${NODE_IMAGE} AS os
+RUN apk add --no-cache openssl
+
+FROM os AS base
 ARG PNPM_VERSION
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN corepack enable && corepack prepare "pnpm@${PNPM_VERSION}" --activate
@@ -28,7 +35,7 @@ ENV NODE_ENV=production
 COPY prisma ./prisma
 CMD ["pnpm", "db:migrate:deploy"]
 
-FROM ${NODE_IMAGE} AS runner
+FROM os AS runner
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=8877 \

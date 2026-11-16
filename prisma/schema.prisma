@@ -874,8 +874,10 @@ model FinPaymentApplication {
   createdAt DateTime @default(now()) @map("created_at")
 
   payment FinPayment    @relation(fields: [paymentId], references: [id], onDelete: Cascade)
-  invoice SalesInvoice? @relation(fields: [invoiceId], references: [id])
-  bill    PurBill?      @relation(fields: [billId], references: [id])
+  // Restrict, not Prisma's optional-relation default SetNull: fin_payment_applications_valid
+  // requires exactly one of invoiceId/billId, so nulling the link on delete can never succeed.
+  invoice SalesInvoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  bill    PurBill?      @relation(fields: [billId], references: [id], onDelete: Restrict)
 
   @@index([paymentId])
   @@index([invoiceId])

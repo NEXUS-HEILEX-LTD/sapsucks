@@ -8,7 +8,8 @@ export type FieldKind =
   | 'textarea'
   | 'select'
   | 'boolean'
-  | 'lookup';
+  | 'lookup'
+  | 'purchaseOrderLine';
 
 export interface SelectOption {
   label: string;
@@ -28,6 +29,14 @@ export interface FieldConfig {
   lookupSecondary?: string;
   /** Server-side filters for the lookup list procedure; defaults to { isActive: true }. */
   lookupInput?: Record<string, unknown>;
+  /** Lookup filters taken from other form fields: { filterParam: formFieldName }. */
+  lookupDependsOn?: Record<string, string>;
+  /** Form fields filled from the chosen lookup row: { formFieldName: rowPath }. */
+  lookupFills?: Record<string, string>;
+  /** purchaseOrderLine: the header field that holds the purchase order id. */
+  orderField?: string;
+  /** purchaseOrderLine: whether the line is being received or billed. */
+  orderLinePurpose?: 'receive' | 'bill';
   min?: number;
   max?: number;
   step?: number;
@@ -48,6 +57,8 @@ export interface ColumnConfig {
 export interface LineConfig {
   label: string;
   fields: FieldConfig[];
+  /** Offers to add every open line of the purchase order chosen in a header field. */
+  purchaseOrderSource?: { orderField: string; purpose: 'receive' | 'bill' };
 }
 
 export interface RowActionConfig {

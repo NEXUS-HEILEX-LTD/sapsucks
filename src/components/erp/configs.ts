@@ -359,15 +359,19 @@ export const resourceConfigs = {
     detailProcedure: 'purchasing.receipts.getById',
     paginated: true,
     fields: [
-      { name: 'orderId', label: 'Purchase order', kind: 'lookup', lookupPath: 'purchasing.purchaseOrders.list', lookupLabel: 'orderNumber', lookupSecondary: 'vendor.name', lookupInput: { statuses: ['APPROVED', 'SENT', 'PARTIAL'] }, required: true },
-      { name: 'warehouseId', label: 'Warehouse override', kind: 'lookup', lookupPath: 'inventory.warehouses.list', lookupLabel: 'name', lookupSecondary: 'code' },
+      { name: 'orderId', label: 'Purchase order', kind: 'lookup', lookupPath: 'purchasing.purchaseOrders.list', lookupLabel: 'orderNumber', lookupSecondary: 'vendor.name', lookupInput: { statuses: ['APPROVED', 'SENT', 'PARTIAL'] }, lookupFills: { warehouseId: 'warehouseId' }, required: true },
+      { name: 'warehouseId', label: 'Receiving warehouse', kind: 'lookup', lookupPath: 'inventory.warehouses.list', lookupLabel: 'name', lookupSecondary: 'code', help: 'Filled from the purchase order; goods are received into the ordered warehouse.' },
       { name: 'receivedAt', label: 'Received date', kind: 'date' },
       { name: 'notes', label: 'Receiving notes', kind: 'textarea', fullWidth: true },
     ],
-    lineConfig: { label: 'Received lines', fields: [
-      { name: 'orderLineId', label: 'Purchase order line ID', required: true, fullWidth: true, help: 'Use the line identifier shown on the purchase order details.' },
-      { name: 'quantity', label: 'Quantity received', kind: 'number', min: 0.01, step: 0.01, required: true },
-    ] },
+    lineConfig: {
+      label: 'Received lines',
+      purchaseOrderSource: { orderField: 'orderId', purpose: 'receive' },
+      fields: [
+        { name: 'orderLineId', label: 'Purchase order line', kind: 'purchaseOrderLine', orderField: 'orderId', orderLinePurpose: 'receive', required: true, fullWidth: true },
+        { name: 'quantity', label: 'Quantity received', kind: 'number', min: 0.0001, step: 0.0001, required: true },
+      ],
+    },
     columns: [
       { key: 'receivedAt', label: 'Received', format: 'datetime' },
       { key: 'order.orderNumber', label: 'Purchase order' },
@@ -392,18 +396,22 @@ export const resourceConfigs = {
     statusOptions: billStatuses,
     fields: [
       { name: 'vendorId', label: 'Vendor', kind: 'lookup', lookupPath: 'purchasing.vendors.list', lookupLabel: 'name', lookupSecondary: 'code', required: true },
-      { name: 'orderId', label: 'Purchase order', kind: 'lookup', lookupPath: 'purchasing.purchaseOrders.list', lookupLabel: 'orderNumber', lookupSecondary: 'vendor.name', lookupInput: { statuses: ['PARTIAL', 'RECEIVED', 'CANCELLED'] }, required: true },
+      { name: 'orderId', label: 'Purchase order', kind: 'lookup', lookupPath: 'purchasing.purchaseOrders.list', lookupLabel: 'orderNumber', lookupSecondary: 'vendor.name', lookupInput: { statuses: ['PARTIAL', 'RECEIVED', 'CANCELLED'] }, lookupDependsOn: { vendorId: 'vendorId' }, lookupFills: { vendorId: 'vendorId', taxRate: 'taxRate' }, required: true },
       { name: 'billNumber', label: 'Vendor bill number', required: true },
       { name: 'dueDate', label: 'Due date', kind: 'date', required: true },
       { name: 'issueDate', label: 'Issue date', kind: 'date' },
       { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0 },
       { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true },
     ],
-    lineConfig: { label: 'Bill lines', fields: [
-      { name: 'orderLineId', label: 'Purchase order line ID', required: true, fullWidth: true, help: 'Use the line identifier shown on the purchase order details.' },
-      { name: 'quantity', label: 'Quantity billed', kind: 'number', min: 0.01, step: 0.01, required: true },
-      { name: 'unitCost', label: 'Unit cost', kind: 'number', min: 0, step: 0.01, required: true },
-    ] },
+    lineConfig: {
+      label: 'Bill lines',
+      purchaseOrderSource: { orderField: 'orderId', purpose: 'bill' },
+      fields: [
+        { name: 'orderLineId', label: 'Purchase order line', kind: 'purchaseOrderLine', orderField: 'orderId', orderLinePurpose: 'bill', required: true, fullWidth: true },
+        { name: 'quantity', label: 'Quantity billed', kind: 'number', min: 0.0001, step: 0.0001, required: true },
+        { name: 'unitCost', label: 'Unit cost', kind: 'number', min: 0, step: 0.0001, required: true, help: 'Must match the purchase order line cost.' },
+      ],
+    },
     columns: [
       { key: 'billNumber', label: 'Bill' },
       { key: 'vendor.name', label: 'Vendor' },

@@ -7,7 +7,7 @@ import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { hasPermission } from '@/core/permissions';
-import type { FieldConfig, ResourceConfig, RowActionConfig } from './types';
+import type { FieldConfig, LineConfig, ResourceConfig, RowActionConfig } from './types';
 import {
   DataTable,
   EmptyState,
@@ -18,11 +18,19 @@ import {
   SecondaryButton,
   StatusBadge,
 } from './page-primitives';
-import { LookupSelect } from './lookup-select';
+import { LookupSelect, type LookupRow } from './lookup-select';
+import {
+  lineValuesFor,
+  openLineValues,
+  openQuantity,
+  purchaseOrderLineLabel,
+  sortedOrderLines,
+} from './purchase-order-lines';
 import { formatDate, formatMoney, humanize, normalizeRows, resolvePath, totalPages, totalRows, valueAt } from './utils';
 
-type FormValues = Record<string, string | number | boolean>;
-type LineValues = Record<string, string | number | boolean>;
+type FieldValue = string | number | boolean;
+type FormValues = Record<string, FieldValue>;
+type LineValues = Record<string, FieldValue>;
 
 const procedurePermissionOverrides: Record<string, string> = {
   'sales.quotes.updateStatus': 'sales.quotes.update',
@@ -108,29 +116,100 @@ function buildPayload(fields: FieldConfig[], values: FormValues, lines?: LineVal
   return payload;
 }
 
+function fillValue(row: LookupRow, path: string): FieldValue {
+  const value = valueAt(row, path);
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value;
+  return value === null || value === undefined ? '' : String(value);
+}
+
 function LookupInput({
   field,
   value,
   onChange,
+  onPatch,
   id,
+  context,
 }: {
   field: FieldConfig;
-  value: string | number | boolean;
+  value: FieldValue;
   onChange: (value: string) => void;
+  onPatch?: (patch: Record<string, FieldValue>) => void;
   id: string;
+  context: FormValues;
 }) {
+  const dependentFilters = Object.fromEntries(
+    Object.entries(field.lookupDependsOn ?? {})
+      .map(([param, formField]) => [param, context[formField]])
+      .filter(([, dependency]) => dependency !== undefined && dependency !== '')
+  );
   return (
     <LookupSelect
       id={id}
       procedure={field.lookupPath ?? 'sales.customers.list'}
       value={String(value)}
-      onChange={(next) => onChange(next)}
+      onChange={(next, row) => {
+        if (field.lookupFills && row && onPatch) {
+          onPatch({
+            [field.name]: next,
+            ...Object.fromEntries(
+              Object.entries(field.lookupFills).map(([formField, path]) => [formField, fillValue(row, path)])
+            ),
+          });
+        } else {
+          onChange(next);
+        }
+      }}
       label={field.label}
       labelKey={field.lookupLabel}
       secondaryKey={field.lookupSecondary}
-      filters={field.lookupInput ?? { isActive: true }}
+      filters={{ ...(field.lookupInput ?? { isActive: true }), ...dependentFilters }}
       required={field.required}
     />
+  );
+}
+
+/** Picks a line of the purchase order chosen in the header and pre-fills its open quantity. */
+function PurchaseOrderLineInput({
+  field,
+  value,
+  onPatch,
+  id,
+  context,
+}: {
+  field: FieldConfig;
+  value: FieldValue;
+  onPatch: (patch: Record<string, FieldValue>) => void;
+  id: string;
+  context: FormValues;
+}) {
+  const orderId = String(context[field.orderField ?? 'orderId'] ?? '');
+  const purpose = field.orderLinePurpose ?? 'receive';
+  const order = trpc.purchasing.purchaseOrders.getById.useQuery(
+    { id: orderId },
+    { enabled: Boolean(orderId), retry: false, staleTime: 15_000 },
+  );
+  const lines = sortedOrderLines(order.data?.lines);
+  return (
+    <select
+      id={id}
+      required={field.required}
+      className="erp-input"
+      value={String(value)}
+      disabled={!orderId || order.isLoading}
+      onChange={(event) => {
+        const line = lines.find((candidate) => candidate.id === event.target.value);
+        onPatch(line ? lineValuesFor(line, purpose) : { [field.name]: '' });
+      }}
+    >
+      <option value="">
+        {!orderId ? 'Choose the purchase order first' : order.isLoading ? 'Loading order lines…' : 'Select purchase order line'}
+      </option>
+      {lines.map((line) => (
+        <option key={line.id} value={line.id} disabled={openQuantity(line, purpose) <= 0}>
+          {purchaseOrderLineLabel(line, purpose)}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -138,12 +217,18 @@ function FormField({
   field,
   value,
   onChange,
+  onPatch,
   prefix,
+  context = {},
 }: {
   field: FieldConfig;
-  value: string | number | boolean;
-  onChange: (value: string | number | boolean) => void;
+  value: FieldValue;
+  onChange: (value: FieldValue) => void;
+  /** Sets several fields at once (lookup fills, purchase order line defaults). */
+  onPatch?: (patch: Record<string, FieldValue>) => void;
   prefix: string;
+  /** Header values of the document being edited, for dependent fields. */
+  context?: FormValues;
 }) {
   const id = `${prefix}-${field.name.replaceAll('.', '-')}`;
   const common = {
@@ -154,7 +239,17 @@ function FormField({
 
   let control;
   if (field.kind === 'lookup') {
-    control = <LookupInput field={field} value={value} onChange={onChange} id={id} />;
+    control = <LookupInput field={field} value={value} onChange={onChange} onPatch={onPatch} id={id} context={context} />;
+  } else if (field.kind === 'purchaseOrderLine') {
+    control = (
+      <PurchaseOrderLineInput
+        field={field}
+        value={value}
+        onPatch={onPatch ?? ((patch) => onChange(patch[field.name] ?? ''))}
+        id={id}
+        context={context}
+      />
+    );
   } else if (field.kind === 'textarea') {
     control = (
       <textarea
@@ -214,27 +309,69 @@ function FormField({
   );
 }
 
+function OpenPurchaseOrderLinesButton({
+  source,
+  context,
+  onFill,
+}: {
+  source: NonNullable<LineConfig['purchaseOrderSource']>;
+  context: FormValues;
+  onFill: (lines: LineValues[]) => void;
+}) {
+  const orderId = String(context[source.orderField] ?? '');
+  const order = trpc.purchasing.purchaseOrders.getById.useQuery(
+    { id: orderId },
+    { enabled: Boolean(orderId), retry: false, staleTime: 15_000 },
+  );
+  if (!orderId) return null;
+  const open = openLineValues(order.data?.lines, source.purpose);
+  return (
+    <button
+      type="button"
+      className="text-sm font-semibold text-indigo-700 hover:underline disabled:text-slate-400 disabled:no-underline"
+      disabled={order.isLoading || open.length === 0}
+      onClick={() => onFill(open)}
+    >
+      {order.isLoading ? 'Loading lines…' : open.length === 0
+        ? `No lines open to ${source.purpose}`
+        : `Use all ${open.length} open line${open.length === 1 ? '' : 's'}`}
+    </button>
+  );
+}
+
 function LineEditor({
-  fields,
+  config,
   lines,
   onChange,
+  context,
 }: {
-  fields: FieldConfig[];
+  config: LineConfig;
   lines: LineValues[];
   onChange: (lines: LineValues[]) => void;
+  context: FormValues;
 }) {
+  const fields = config.fields;
   const addLine = () => onChange([...lines, defaultValues(fields)]);
-  const updateLine = (lineIndex: number, name: string, value: string | number | boolean) => {
-    onChange(lines.map((line, index) => index === lineIndex ? { ...line, [name]: value } : line));
+  const patchLine = (lineIndex: number, patch: LineValues) => {
+    onChange(lines.map((line, index) => index === lineIndex ? { ...line, ...patch } : line));
   };
 
   return (
     <fieldset className="sm:col-span-2">
-      <div className="mb-3 flex items-center justify-between">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <legend className="text-sm font-semibold text-slate-900">Line items</legend>
-        <button type="button" className="text-sm font-semibold text-indigo-700 hover:underline" onClick={addLine}>
-          Add line
-        </button>
+        <div className="flex items-center gap-4">
+          {config.purchaseOrderSource ? (
+            <OpenPurchaseOrderLinesButton
+              source={config.purchaseOrderSource}
+              context={context}
+              onFill={(openLines) => onChange(openLines.map((values) => ({ ...defaultValues(fields), ...values })))}
+            />
+          ) : null}
+          <button type="button" className="text-sm font-semibold text-indigo-700 hover:underline" onClick={addLine}>
+            Add line
+          </button>
+        </div>
       </div>
       <div className="space-y-3">
         {lines.map((line, lineIndex) => (
@@ -246,7 +383,9 @@ function LineEditor({
                   field={field}
                   value={line[field.name] ?? ''}
                   prefix={`line-${lineIndex}`}
-                  onChange={(value) => updateLine(lineIndex, field.name, value)}
+                  context={context}
+                  onChange={(value) => patchLine(lineIndex, { [field.name]: value })}
+                  onPatch={(patch) => patchLine(lineIndex, patch)}
                 />
               ))}
             </div>
@@ -301,6 +440,15 @@ function EditorPanel({
   }, [config, editing]);
 
   const pending = createMutation.isPending || updateMutation.isPending;
+  const lineSourceField = config.lineConfig?.purchaseOrderSource?.orderField;
+
+  const patchHeader = (patch: FormValues) => {
+    setValues((current) => ({ ...current, ...patch }));
+    // Lines picked from one purchase order do not belong to another one.
+    if (lineSourceField && lineSourceField in patch && patch[lineSourceField] !== values[lineSourceField]) {
+      setLines([defaultValues(config.lineConfig!.fields)]);
+    }
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -342,11 +490,13 @@ function EditorPanel({
                   field={field}
                   value={values[field.name] ?? ''}
                   prefix="resource"
-                  onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))}
+                  context={values}
+                  onChange={(value) => patchHeader({ [field.name]: value })}
+                  onPatch={patchHeader}
                 />
               ))}
               {config.lineConfig ? (
-                <LineEditor fields={config.lineConfig.fields} lines={lines} onChange={setLines} />
+                <LineEditor config={config.lineConfig} lines={lines} onChange={setLines} context={values} />
               ) : null}
             </div>
           </div>

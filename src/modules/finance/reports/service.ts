@@ -12,6 +12,7 @@ import {
 } from '@/shared/business-date';
 import { ReceivablesService } from '@/modules/finance/receivables/service';
 import { PayablesService } from '@/modules/finance/payables/service';
+import { inventoryValuation } from '@/modules/inventory/valuation';
 
 interface DateRange {
   fromDate?: Date;
@@ -255,7 +256,7 @@ export class ReportsService {
       where: { orgId, code: { in: [...RECONCILED_ACCOUNTS] } },
       select: { id: true, code: true, name: true, type: true },
     });
-    const [ledger, openReceivables, openPayables, receipts, receiptApplications, vendorPayments, vendorApplications, stock] =
+    const [ledger, openReceivables, openPayables, receipts, receiptApplications, vendorPayments, vendorApplications, valuation] =
       await Promise.all([
         db.finJournalLine.groupBy({
           by: ['accountId'],
@@ -277,12 +278,7 @@ export class ReportsService {
           where: { payment: { orgId, type: 'VENDOR_PAYMENT', reversedAt: null } },
           _sum: { amount: true },
         }),
-        db.$queryRaw<Array<{ value: Prisma.Decimal | null }>>(Prisma.sql`
-          SELECT SUM(stock."quantity" * product."cost") AS "value"
-          FROM "inv_stock" AS stock
-          JOIN "inv_products" AS product ON product."id" = stock."product_id"
-          WHERE stock."org_id" = ${orgId}
-        `),
+        inventoryValuation(db, orgId),
       ]);
     const ledgerBalance = (code: string) => {
       const account = accounts.find((candidate) => candidate.code === code);
@@ -293,15 +289,14 @@ export class ReportsService {
     };
     const unappliedReceipts = toDecimal(receipts._sum.amount).minus(toDecimal(receiptApplications._sum.amount));
     const unappliedVendorPayments = toDecimal(vendorPayments._sum.amount).minus(toDecimal(vendorApplications._sum.amount));
-    const stockValue = roundMoney(stock[0]?.value ?? 0);
     const subledgers: Record<(typeof RECONCILED_ACCOUNTS)[number], { label: string; balance: Decimal }> = {
       '1100': {
         label: 'Open invoice balances less unapplied customer payments',
         balance: toDecimal(openReceivables._sum.balance).minus(unappliedReceipts),
       },
       '1200': {
-        label: 'On-hand quantity at moving-average cost',
-        balance: stockValue,
+        label: 'Values posted for receipts, shipments, stock adjustments and revaluations',
+        balance: valuation.postedValue,
       },
       '2000': {
         label: 'Open bill balances less unapplied vendor payments',
@@ -330,7 +325,10 @@ export class ReportsService {
       unappliedReceipts,
       openPayables: toDecimal(openPayables._sum.balance),
       unappliedVendorPayments,
-      stockValue,
+      // Posted stock values drift by cents from on-hand quantity at moving-average cost (values
+      // are posted in cents, costs have four decimals); an inventory valuation adjustment clears it.
+      stockValue: valuation.stockValue,
+      inventoryValuationDifference: valuation.difference,
     };
   }
 

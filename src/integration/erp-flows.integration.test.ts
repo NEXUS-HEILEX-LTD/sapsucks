@@ -1360,6 +1360,79 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect((await caller.finance.payables.aging({})).buckets.total.isZero()).toBe(true);
   });
 
+  it('reconciles inventory with the posted stock values and revalues cent drift', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-drift-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Drift Owner',
+      orgName: `Drift Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const warehouse = await caller.inventory.warehouses.create({ code: `DR-${runId.slice(0, 8)}`, name: 'Drift WH' });
+    const product = await caller.inventory.products.create({ sku: `DR-${runId}`, name: 'Drifting Widget' });
+    const vendor = await caller.purchasing.vendors.create({ code: `DRV-${runId.slice(0, 8)}`, name: 'Drift Vendor' });
+    const customer = await caller.sales.customers.create({ name: 'Drift Customer' });
+    const purchaseOrder = await caller.purchasing.purchaseOrders.create({
+      vendorId: vendor.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: product.id, quantity: 3, unitCost: 3.3333 }],
+    });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'PENDING' });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'APPROVED' });
+    // 3 x 3.3333 is posted as 10.00; the moving-average cost becomes 3.3333.
+    await caller.purchasing.receipts.create({
+      orderId: purchaseOrder.id,
+      lines: [{ orderLineId: purchaseOrder.lines[0].id, quantity: 3 }],
+    });
+    // Each shipment of one unit relieves 3.33.
+    for (let shipment = 0; shipment < 2; shipment += 1) {
+      const order = await caller.sales.orders.create({
+        customerId: customer.id,
+        warehouseId: warehouse.id,
+        lines: [{ productId: product.id, quantity: 1, unitPrice: 5 }],
+      });
+      await caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' });
+      await caller.sales.orders.updateStatus({ id: order.id, status: 'SHIPPED' });
+    }
+
+    const reconciliation = await caller.finance.reports.reconciliation();
+    const inventory = reconciliation.rows.find((row) => row.code === '1200')!;
+    // The ledger agrees with what receipts and shipments posted: 10.00 - 3.33 - 3.33.
+    expect(inventory.ledgerBalance.toFixed(2)).toBe('3.34');
+    expect(inventory.subledgerBalance.toFixed(2)).toBe('3.34');
+    expect(inventory.status).toBe('BALANCED');
+    // The unit left is worth 3.33 at moving-average cost: a cent of drift, reported separately.
+    expect(reconciliation.stockValue.toFixed(2)).toBe('3.33');
+    expect(reconciliation.inventoryValuationDifference.toFixed(2)).toBe('-0.01');
+
+    // Manual journals still cannot touch 1200; the valuation adjustment clears the drift.
+    const accounts = await db.finAccount.findMany({ where: { orgId } });
+    const account = (code: string) => accounts.find((candidate) => candidate.code === code)!.id;
+    await expect(caller.finance.journalEntries.create({
+      date: new Date('2026-11-02T00:00:00.000Z'),
+      description: 'Manual inventory correction',
+      lines: [
+        { accountId: account('5100'), debit: 0.01, credit: 0 },
+        { accountId: account('1200'), debit: 0, credit: 0.01 },
+      ],
+    })).rejects.toThrow('is a control account');
+    const adjustment = await caller.inventory.valuation.revalue();
+    expect(adjustment.adjustment.toFixed(2)).toBe('-0.01');
+    const after = await caller.finance.reports.reconciliation();
+    const revalued = after.rows.find((row) => row.code === '1200')!;
+    expect(revalued.ledgerBalance.toFixed(2)).toBe('3.33');
+    expect(revalued.status).toBe('BALANCED');
+    expect(after.inventoryValuationDifference.isZero()).toBe(true);
+    expect(after.mismatches).toBe(0);
+    const lines = await db.finJournalLine.findMany({ where: { journalId: adjustment.journalId }, include: { account: true } });
+    expect(lines.map((line) => [line.account.code, line.debit.toFixed(2), line.credit.toFixed(2)]).sort())
+      .toEqual([['1200', '0.00', '0.01'], ['5100', '0.01', '0.00']]);
+    await expect(caller.inventory.valuation.revalue()).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
   it('never edits or deletes a draft journal that was posted after it was read', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

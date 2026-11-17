@@ -2,6 +2,8 @@
 
 import { useMemo, useState } from 'react';
 import { trpc } from '@/lib/trpc/client';
+import { useAuth } from '@/hooks/useAuth';
+import { hasPermission } from '@/core/permissions';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { DataTable, EmptyState, ErrorState, LoadingTable, PageHeader, PrimaryButton, SecondaryButton } from './page-primitives';
 import { LookupSelect } from './lookup-select';
@@ -183,6 +185,22 @@ export function ReportsPage() {
       ? { accountId, ...range }
       : range;
   const report = procedure.useQuery(input, { enabled: !selectedReport.needsAccount || Boolean(accountId), retry: false });
+  const { user } = useAuth();
+  const permissions = user?.permissions ?? [];
+  const canRevalue = ['inventory.adjustments.create', 'finance.journals.create']
+    .some((permission) => hasPermission(permissions, permission));
+  const revalue = trpc.inventory.valuation.revalue.useMutation();
+  const valuationDifference = selected === 'reconciliation'
+    ? Number((report.data as { inventoryValuationDifference?: unknown } | undefined)?.inventoryValuationDifference ?? 0)
+    : 0;
+  const postValuationAdjustment = async () => {
+    try {
+      await revalue.mutateAsync();
+      await report.refetch();
+    } catch {
+      // The mutation's error is shown below.
+    }
+  };
   const rows: ReportRow[] = reportRows(selected, report.data).map((row) => ({ ...row, currency }));
   const firstRow = rows[0] ?? {};
   const columns: ColumnConfig[] = Object.keys(firstRow)
@@ -263,6 +281,17 @@ export function ReportsPage() {
             </div>
           </div>
 
+          {valuationDifference !== 0 && canRevalue ? (
+            <div className="flex flex-col gap-3 border-b border-slate-200 bg-amber-50 p-5 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm text-amber-900">
+                Posted inventory values differ from on-hand stock at moving-average cost by {formatMoney(valuationDifference, currency)} (cent rounding).
+              </p>
+              <SecondaryButton onClick={postValuationAdjustment} disabled={revalue.isPending}>
+                Post valuation adjustment
+              </SecondaryButton>
+            </div>
+          ) : null}
+          {revalue.error ? <p role="alert" className="border-b border-slate-200 p-5 text-sm text-rose-700">{revalue.error.message}</p> : null}
           {selectedReport.needsAccount && !accountId ? (
             <EmptyState title="Select an account" description="Choose an account to generate its general ledger activity." />
           ) : report.isLoading ? <LoadingTable columns={5} />

@@ -17,6 +17,9 @@ vi.mock('@/shared/db/client', () => ({
   },
 }));
 
+const valuation = vi.hoisted(() => ({ inventoryValuation: vi.fn() }));
+vi.mock('@/modules/inventory/valuation', () => valuation);
+
 import { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { prismaDecimals } from '@/test/decimals';
@@ -353,7 +356,11 @@ describe('ReportsService', () => {
     vi.mocked(db.finPaymentApplication.aggregate)
       .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(100) } } as never)
       .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(25) } } as never);
-    vi.mocked(db.$queryRaw).mockResolvedValue([{ value: new Prisma.Decimal('199.9998') }] as never);
+    valuation.inventoryValuation.mockResolvedValue({
+      postedValue: new Prisma.Decimal(200),
+      stockValue: new Prisma.Decimal(200),
+      difference: new Prisma.Decimal(0),
+    });
     const service = new ReportsService();
 
     const result = await service.reconciliation('org-a');
@@ -380,11 +387,18 @@ describe('ReportsService', () => {
     vi.mocked(db.finApEntry.aggregate).mockResolvedValue({ _sum: { balance: null } } as never);
     vi.mocked(db.finPayment.aggregate).mockResolvedValue({ _sum: { amount: null } } as never);
     vi.mocked(db.finPaymentApplication.aggregate).mockResolvedValue({ _sum: { amount: null } } as never);
-    vi.mocked(db.$queryRaw).mockResolvedValue([{ value: null }] as never);
+    valuation.inventoryValuation.mockResolvedValue({
+      postedValue: new Prisma.Decimal(0),
+      stockValue: new Prisma.Decimal('0.01'),
+      difference: new Prisma.Decimal('0.01'),
+    });
 
     const result = await new ReportsService().reconciliation('org-a');
 
     expect(result.rows[0]).toMatchObject({ code: '1100', difference: 10, status: 'OUT_OF_BALANCE' });
+    // Inventory reconciles with its posted values; valuation drift is reported, not a mismatch.
+    expect(result.rows[1]).toMatchObject({ code: '1200', subledgerBalance: 0, status: 'BALANCED' });
+    expect(result).toMatchObject({ stockValue: 0.01, inventoryValuationDifference: 0.01 });
     expect(result.mismatches).toBe(1);
   });
 

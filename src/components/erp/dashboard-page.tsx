@@ -67,7 +67,7 @@ export function DashboardPage() {
     {
       label: 'Inventory value',
       value: formatMoney(firstValue(summary.data, ['inventoryValue', 'inventory.value']), currency),
-      detail: `${formatNumber(firstValue(summary.data, ['lowStockCount', 'inventory.lowStock'], 0))} low-stock items`,
+      detail: `${formatNumber(firstValue(summary.data, ['lowStockCount', 'inventory.lowStock'], 0))} products at or below reorder level`,
       tone: 'emerald' as const,
       permission: 'inventory.stock.read',
     },

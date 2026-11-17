@@ -10,6 +10,7 @@ interface CreateProductInput {
   description?: string;
   unit?: string;
   cost?: number;
+  reorderLevel?: number | null;
   category?: string;
 }
 
@@ -18,6 +19,7 @@ interface UpdateProductInput {
   description?: string;
   unit?: string;
   cost?: number;
+  reorderLevel?: number | null;
   category?: string;
   isActive?: boolean;
 }
@@ -49,6 +51,9 @@ function auditSnapshot(product: InvProduct): Prisma.InputJsonObject {
     name: product.name,
     unit: product.unit,
     cost: String(product.cost),
+    reorderLevel: product.reorderLevel === null || product.reorderLevel === undefined
+      ? null
+      : String(product.reorderLevel),
     category: product.category,
     isActive: product.isActive,
   };
@@ -65,6 +70,7 @@ export class ProductService {
           description: input.description,
           unit: input.unit,
           cost: input.cost,
+          reorderLevel: input.reorderLevel ?? undefined,
           category: input.category,
         },
       });

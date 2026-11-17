@@ -120,6 +120,7 @@ export function StockPage() {
                   { key: 'quantity', label: 'On hand', format: 'quantity', align: 'right' },
                   { key: 'reserved', label: 'Reserved', format: 'quantity', align: 'right' },
                   { key: 'available', label: 'Available', format: 'quantity', align: 'right' },
+                  { key: 'product.reorderLevel', label: 'Reorder at (all warehouses)', format: 'quantity', align: 'right' },
                 ]} rows={stockRows} />}
       </section>
 

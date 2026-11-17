@@ -382,18 +382,20 @@ model SalesPrice {
 // ============================================================================
 
 model InvProduct {
-  id          String    @id @default(cuid())
-  orgId       String    @map("org_id")
-  sku         String
-  name        String
-  description String?
-  unit        String    @default("EA")
-  cost        Decimal   @default(0) @db.Decimal(19, 4)
-  category    String?
-  isActive    Boolean   @default(true) @map("is_active")
-  createdAt   DateTime  @default(now()) @map("created_at")
-  updatedAt   DateTime  @updatedAt @map("updated_at")
-  deletedAt   DateTime? @map("deleted_at")
+  id           String    @id @default(cuid())
+  orgId        String    @map("org_id")
+  sku          String
+  name         String
+  description  String?
+  unit         String    @default("EA")
+  cost         Decimal   @default(0) @db.Decimal(19, 4)
+  // Low stock when the available quantity across all warehouses is at or below this level.
+  reorderLevel Decimal?  @map("reorder_level") @db.Decimal(19, 4)
+  category     String?
+  isActive     Boolean   @default(true) @map("is_active")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+  deletedAt    DateTime? @map("deleted_at")
 
   org             Organization        @relation(fields: [orgId], references: [id], onDelete: Cascade)
   stock           InvStock[]

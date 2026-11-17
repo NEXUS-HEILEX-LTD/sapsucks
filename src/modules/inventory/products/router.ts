@@ -14,6 +14,7 @@ export const productsRouter = createTRPCRouter({
         description: z.string().optional(),
         unit: z.string().optional(),
         cost: z.number().min(0).optional(),
+        reorderLevel: z.number().finite().min(0).nullable().optional(),
         category: z.string().optional(),
       })
     )
@@ -63,6 +64,7 @@ export const productsRouter = createTRPCRouter({
         description: z.string().optional(),
         unit: z.string().optional(),
         cost: z.number().min(0).optional(),
+        reorderLevel: z.number().finite().min(0).nullable().optional(),
         category: z.string().optional(),
         isActive: z.boolean().optional(),
       })

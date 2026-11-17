@@ -15,6 +15,7 @@ vi.mock('@/shared/db/client', () => ({
     finApEntry: { aggregate: vi.fn(), count: vi.fn() },
     purOrder: { count: vi.fn() },
     invStock: { count: vi.fn(), findMany: vi.fn() },
+    $queryRaw: vi.fn(),
     auditLog: { findMany: vi.fn() },
   },
 }));
@@ -53,7 +54,7 @@ describe('dashboardRouter.summary', () => {
     vi.mocked(db.finApEntry.aggregate).mockResolvedValue(prismaDecimals({ _sum: { balance: null } } as never));
     vi.mocked(db.finApEntry.count).mockResolvedValue(0);
     vi.mocked(db.purOrder.count).mockResolvedValue(3);
-    vi.mocked(db.invStock.count).mockResolvedValue(2);
+    vi.mocked(db.$queryRaw).mockResolvedValue([{ count: 2 }] as never);
     vi.mocked(db.invStock.findMany).mockResolvedValue(prismaDecimals([
       { quantity: 5, product: { cost: 12 } },
     ] as never));
@@ -132,5 +133,14 @@ describe('dashboardRouter.summary', () => {
     await createCaller(context('OWNER', ['*'])).summary({});
 
     expect(automaticStatuses.refreshAutomaticStatuses).toHaveBeenCalledWith('org-1');
+  });
+
+  it('counts low stock against product reorder levels', async () => {
+    await createCaller(context('WAREHOUSE')).summary({});
+
+    const query = vi.mocked(db.$queryRaw).mock.calls[0][0] as unknown as { sql: string; values: unknown[] };
+    expect(query.sql).toContain('"reorder_level" IS NOT NULL');
+    expect(query.sql).toContain('COALESCE(stock."available", 0) <= product."reorder_level"');
+    expect(query.values).toEqual(['org-1', 'org-1']);
   });
 });

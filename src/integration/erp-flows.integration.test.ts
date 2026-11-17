@@ -890,6 +890,55 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     ]);
   });
 
+  it('counts low stock against product reorder levels across warehouses', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-reorder-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Reorder Owner',
+      orgName: `Reorder Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const north = await caller.inventory.warehouses.create({ code: `N-${runId.slice(0, 8)}`, name: 'North' });
+    const south = await caller.inventory.warehouses.create({ code: `S-${runId.slice(0, 8)}`, name: 'South' });
+    const customer = await caller.sales.customers.create({ name: 'Reorder Customer' });
+    const product = (sku: string, reorderLevel?: number) =>
+      caller.inventory.products.create({ sku: `${sku}-${runId}`, name: sku, reorderLevel });
+    const spread = await product('SPREAD', 5);
+    const reserved = await product('RESERVED', 5);
+    const untracked = await product('UNTRACKED');
+    const neverStocked = await product('NEVER', 1);
+    const plenty = await product('PLENTY', 2);
+    const stockIn = (warehouseId: string, productId: string, quantity: number) =>
+      caller.inventory.stock.adjust({ warehouseId, productId, quantity, type: 'IN' });
+
+    // 3 + 3 available across two warehouses is above a level of 5.
+    await stockIn(north.id, spread.id, 3);
+    await stockIn(south.id, spread.id, 3);
+    // 8 on hand but 4 reserved leaves 4 available, below 5.
+    await stockIn(north.id, reserved.id, 8);
+    const order = await caller.sales.orders.create({
+      customerId: customer.id,
+      warehouseId: north.id,
+      lines: [{ productId: reserved.id, quantity: 4, unitPrice: 1 }],
+    });
+    await caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' });
+    await stockIn(north.id, plenty.id, 10);
+    expect(untracked.reorderLevel).toBeNull();
+
+    const summary = await caller.dashboard.summary({});
+    // RESERVED (4 <= 5) and NEVER (0 <= 1); SPREAD, PLENTY and UNTRACKED are not low.
+    expect(summary.lowStockCount).toBe(2);
+
+    await caller.inventory.products.update({ id: neverStocked.id, reorderLevel: null });
+    await caller.inventory.products.update({ id: spread.id, reorderLevel: 6 });
+    expect((await caller.dashboard.summary({})).lowStockCount).toBe(2);
+    await expect(caller.inventory.products.update({ id: plenty.id, reorderLevel: -1 })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+  });
+
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

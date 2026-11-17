@@ -48,6 +48,7 @@ export function formatMoney(value: unknown, currency = 'USD'): string {
 }
 
 export function formatNumber(value: unknown, maximumFractionDigits = 2): string {
+  if (value === null || value === undefined || value === '') return '—';
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return '—';
   return new Intl.NumberFormat(undefined, { maximumFractionDigits }).format(numeric);

@@ -1,9 +1,33 @@
+import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { getEffectivePermissions, hasPermission } from '@/core/permissions';
 import { db } from '@/shared/db/client';
 import { roundMoney, sumDecimals, toDecimal, type Decimal } from '@/shared/money';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
+
+/**
+ * Active products with a reorder level whose available quantity across all warehouses (on hand
+ * less reserved; none recorded counts as zero) is at or below that level.
+ */
+async function countLowStockProducts(orgId: string): Promise<number> {
+  const [row] = await db.$queryRaw<Array<{ count: number }>>(Prisma.sql`
+    SELECT COUNT(*)::int AS "count"
+    FROM "inv_products" AS product
+    LEFT JOIN (
+      SELECT "product_id", SUM("available") AS "available"
+      FROM "inv_stock"
+      WHERE "org_id" = ${orgId}
+      GROUP BY "product_id"
+    ) AS stock ON stock."product_id" = product."id"
+    WHERE product."org_id" = ${orgId}
+      AND product."deleted_at" IS NULL
+      AND product."is_active"
+      AND product."reorder_level" IS NOT NULL
+      AND COALESCE(stock."available", 0) <= product."reorder_level"
+  `);
+  return row?.count ?? 0;
+}
 
 export const dashboardRouter = createTRPCRouter({
   summary: permissionProcedure('dashboard.read')
@@ -89,9 +113,7 @@ export const dashboardRouter = createTRPCRouter({
         canReadPurchaseOrders
           ? db.purOrder.count({ where: { orgId, status: { in: ['PENDING', 'APPROVED', 'SENT', 'PARTIAL'] } } })
           : Promise.resolve(0),
-        canReadStock
-          ? db.invStock.count({ where: { orgId, available: { lte: 0 } } })
-          : Promise.resolve(0),
+        canReadStock ? countLowStockProducts(orgId) : Promise.resolve(0),
         canReadStock
           ? db.invStock.findMany({ where: { orgId }, include: { product: { select: { cost: true } } } })
           : Promise.resolve([]),

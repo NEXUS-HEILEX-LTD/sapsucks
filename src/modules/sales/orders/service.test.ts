@@ -670,7 +670,8 @@ describe('OrderService', () => {
 
   it('replaces draft lines and recalculates totals atomically', async () => {
     tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({ id: 'order-1', status: 'DRAFT', taxRate: 10 }));
-    tx.salesOrder.update.mockResolvedValue(prismaDecimals({ id: 'order-1', total: 104.5 }));
+    tx.salesOrder.updateMany.mockResolvedValue({ count: 1 });
+    tx.salesOrder.findUniqueOrThrow.mockResolvedValue(prismaDecimals({ id: 'order-1', total: 104.5 }));
 
     await service.updateLines(
       orgId,
@@ -683,16 +684,32 @@ describe('OrderService', () => {
     );
 
     expect(tx.salesOrderLine.deleteMany).toHaveBeenCalledWith({ where: { orderId: 'order-1' } });
-    expect(tx.salesOrder.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { subtotal: 95, taxAmount: 9.5, total: 104.5 } })
-    );
+    // The totals are written only while the order is a draft, before the lines change.
+    expect(tx.salesOrder.updateMany).toHaveBeenCalledWith({
+      where: { id: 'order-1', orgId, status: 'DRAFT' },
+      data: { subtotal: 95, taxAmount: 9.5, total: 104.5 },
+    });
+    expect(tx.salesOrder.updateMany.mock.invocationCallOrder[0])
+      .toBeLessThan(tx.salesOrderLine.deleteMany.mock.invocationCallOrder[0]);
+  });
+
+  it('refuses to replace the lines of an order confirmed after it was read', async () => {
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({ id: 'order-1', status: 'DRAFT', taxRate: 0 }));
+    tx.salesOrder.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.updateLines(orgId, 'order-1', [{ productId: 'product-1', quantity: 1, unitPrice: 5 }], actorId))
+      .rejects.toMatchObject({ code: 'CONFLICT', message: 'Only draft orders can be edited' });
+    await expect(service.update(orgId, 'order-1', { lines: [{ productId: 'product-1', quantity: 1, unitPrice: 5 }] }, actorId))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(tx.salesOrderLine.deleteMany).not.toHaveBeenCalled();
   });
 
   it('edits a draft order header and lines in one update', async () => {
     tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
       id: 'order-1', status: 'DRAFT', customerId: 'customer-1', quoteId: null, taxRate: 10, subtotal: 10, total: 11,
     }));
-    tx.salesOrder.update.mockResolvedValue(prismaDecimals({ id: 'order-1', customerId: 'customer-2', total: 31.5 }));
+    tx.salesOrder.updateMany.mockResolvedValue({ count: 1 });
+    tx.salesOrder.findUniqueOrThrow.mockResolvedValue(prismaDecimals({ id: 'order-1', customerId: 'customer-2', total: 31.5 }));
 
     await service.update(orgId, 'order-1', {
       customerId: 'customer-2',
@@ -705,9 +722,10 @@ describe('OrderService', () => {
     expect(tx.salesOrderLine.createMany).toHaveBeenCalledWith({
       data: [expect.objectContaining({ orderId: 'order-1', productId: 'product-1', quantity: 2, total: 30 })],
     });
-    expect(tx.salesOrder.update).toHaveBeenCalledWith(expect.objectContaining({
+    expect(tx.salesOrder.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'order-1', orgId, status: 'DRAFT' },
       data: expect.objectContaining({
-        customer: { connect: { id: 'customer-2' } },
+        customerId: 'customer-2',
         taxRate: 5,
         subtotal: 30,
         taxAmount: 1.5,

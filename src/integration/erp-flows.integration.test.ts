@@ -1433,6 +1433,50 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     await expect(caller.inventory.valuation.revalue()).rejects.toMatchObject({ code: 'CONFLICT' });
   });
 
+  it('never replaces the lines of an order confirmed after it was read', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-order-race-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Order Race Owner',
+      orgName: `Order Race Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const warehouse = await caller.inventory.warehouses.create({ code: `OR-${runId.slice(0, 8)}`, name: 'Race WH' });
+    const product = await caller.inventory.products.create({ sku: `OR-${runId}`, name: 'Raced Widget' });
+    const customer = await caller.sales.customers.create({ name: 'Race Customer' });
+    await caller.inventory.stock.adjust({ warehouseId: warehouse.id, productId: product.id, quantity: 10, type: 'IN' });
+    const draftOrder = () => caller.sales.orders.create({
+      customerId: customer.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: product.id, quantity: 2, unitPrice: 5 }],
+    });
+    const newLines = [{ productId: product.id, quantity: 7, unitPrice: 5 }];
+    const edits = [
+      (id: string) => caller.sales.orders.update({ id, notes: 'Edited', lines: newLines }),
+      (id: string) => caller.sales.orders.updateLines({ id, lines: newLines }),
+    ];
+
+    for (const edit of edits) {
+      const order = await draftOrder();
+      // Another user confirms the order (reserving its lines) between this edit's read and writes.
+      const spy = interleaveAfterFirstRead('salesOrder', () =>
+        caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' }));
+      try {
+        await expect(edit(order.id)).rejects.toMatchObject({ code: 'CONFLICT' });
+      } finally {
+        spy.mockRestore();
+      }
+      const confirmed = await db.salesOrder.findUniqueOrThrow({ where: { id: order.id }, include: { lines: true } });
+      expect(confirmed.status).toBe('CONFIRMED');
+      expect(confirmed.lines.map((line) => [line.quantity.toFixed(0), line.quantityReserved.toFixed(0)])).toEqual([['2', '2']]);
+    }
+    const stock = await db.invStock.findFirstOrThrow({ where: { productId: product.id, warehouseId: warehouse.id } });
+    // Both confirmed orders' reservations are owned by their lines.
+    expect(stock.reserved.toFixed(0)).toBe('4');
+  });
+
   it('never edits or deletes a draft journal that was posted after it was read', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

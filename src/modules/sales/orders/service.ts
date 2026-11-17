@@ -85,6 +85,21 @@ const transactionOptions = {
   isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
 } as const;
 
+/**
+ * Writes an edited draft's header only while the order is still a draft: it may have been
+ * confirmed (and its lines reserved) since it was read. The write also locks the row, so the order
+ * cannot be confirmed while its lines are replaced.
+ */
+async function claimDraftOrder(
+  tx: Prisma.TransactionClient,
+  orgId: string,
+  id: string,
+  data: Prisma.SalesOrderUncheckedUpdateManyInput
+): Promise<void> {
+  const claimed = await tx.salesOrder.updateMany({ where: { id, orgId, status: 'DRAFT' }, data });
+  if (claimed.count !== 1) throw new DomainError('Only draft orders can be edited', 'CONFLICT');
+}
+
 export class OrderService {
   async create(orgId: string, input: CreateOrderInput, actorId?: string) {
     assertDocumentLines(input.lines, input.taxRate ?? 0);
@@ -555,6 +570,11 @@ export class OrderService {
       await assertProducts(tx, orgId, lines.map((line) => line.productId));
       const pricedLines = await withListPrices(tx, orgId, order.customerId, lines);
       const totals = calculateDocumentTotals(pricedLines, order.taxRate);
+      await claimDraftOrder(tx, orgId, id, {
+        subtotal: totals.subtotal,
+        taxAmount: totals.taxAmount,
+        total: totals.total,
+      });
       await tx.salesOrderLine.deleteMany({ where: { orderId: id } });
       await tx.salesOrderLine.createMany({
         data: pricedLines.map((line, index) => ({
@@ -566,11 +586,7 @@ export class OrderService {
           total: totals.lineTotals[index],
         })),
       });
-      const updated = await tx.salesOrder.update({
-        where: { id },
-        data: { subtotal: totals.subtotal, taxAmount: totals.taxAmount, total: totals.total },
-        include: orderInclude,
-      });
+      const updated = await tx.salesOrder.findUniqueOrThrow({ where: { id }, include: orderInclude });
       await writeAudit(tx, {
         orgId,
         userId: actorId,
@@ -588,25 +604,35 @@ export class OrderService {
       if (!order) throw new DomainError('Order not found', 'NOT_FOUND');
       if (order.status !== 'DRAFT') throw new DomainError('Only draft orders can be edited', 'CONFLICT');
       if (input.warehouseId) await assertWarehouse(tx, orgId, input.warehouseId);
-      const data: Prisma.SalesOrderUpdateInput = {
+      const data: Prisma.SalesOrderUncheckedUpdateManyInput = {
         notes: input.notes,
-        warehouse: input.warehouseId === null
-          ? { disconnect: true }
-          : input.warehouseId
-            ? { connect: { id: input.warehouseId } }
-            : undefined,
+        warehouseId: input.warehouseId,
       };
       if (input.customerId && input.customerId !== order.customerId) {
         if (order.quoteId) {
           throw new DomainError('The customer of an order converted from a quote cannot change', 'CONFLICT');
         }
         await assertCustomer(tx, orgId, input.customerId);
-        data.customer = { connect: { id: input.customerId } };
+        data.customerId = input.customerId;
       }
-      if (input.lines) {
-        await assertProducts(tx, orgId, input.lines.map((line) => line.productId));
-        const lines = await withListPrices(tx, orgId, input.customerId ?? order.customerId, input.lines);
-        const totals = calculateDocumentTotals(lines, input.taxRate ?? order.taxRate);
+      if (input.lines) await assertProducts(tx, orgId, input.lines.map((line) => line.productId));
+      const lines = input.lines
+        ? await withListPrices(tx, orgId, input.customerId ?? order.customerId, input.lines)
+        : undefined;
+      const totals = lines ? calculateDocumentTotals(lines, input.taxRate ?? order.taxRate) : undefined;
+      if (totals) {
+        data.taxRate = totals.taxRate;
+        data.subtotal = totals.subtotal;
+        data.taxAmount = totals.taxAmount;
+        data.total = totals.total;
+      } else if (input.taxRate !== undefined) {
+        const retaxed = retaxDocument(order.subtotal, input.taxRate);
+        data.taxRate = retaxed.taxRate;
+        data.taxAmount = retaxed.taxAmount;
+        data.total = retaxed.total;
+      }
+      await claimDraftOrder(tx, orgId, id, data);
+      if (lines && totals) {
         await tx.salesOrderLine.deleteMany({ where: { orderId: id } });
         await tx.salesOrderLine.createMany({
           data: lines.map((line, index) => ({
@@ -618,17 +644,8 @@ export class OrderService {
             total: totals.lineTotals[index],
           })),
         });
-        data.taxRate = totals.taxRate;
-        data.subtotal = totals.subtotal;
-        data.taxAmount = totals.taxAmount;
-        data.total = totals.total;
-      } else if (input.taxRate !== undefined) {
-        const retaxed = retaxDocument(order.subtotal, input.taxRate);
-        data.taxRate = retaxed.taxRate;
-        data.taxAmount = retaxed.taxAmount;
-        data.total = retaxed.total;
       }
-      const updated = await tx.salesOrder.update({ where: { id }, data, include: orderInclude });
+      const updated = await tx.salesOrder.findUniqueOrThrow({ where: { id }, include: orderInclude });
       await writeAudit(tx, {
         orgId,
         userId: actorId,

@@ -6,7 +6,10 @@ const { tx, writeAudit, assertAccounts } = vi.hoisted(() => ({
   tx: {
     finJournal: { findFirst: vi.fn(), update: vi.fn(), delete: vi.fn() },
     finJournalLine: { deleteMany: vi.fn(), createMany: vi.fn() },
-    finAccount: { findMany: vi.fn(async (): Promise<Array<{ code: string; name: string }>> => []) },
+    finAccount: {
+      findMany: vi.fn(async (): Promise<Array<{ code: string; name: string }>> => []),
+      findFirst: vi.fn(async (): Promise<{ code: string; name: string } | null> => null),
+    },
   },
   writeAudit: vi.fn(),
   assertAccounts: vi.fn(),
@@ -325,5 +328,24 @@ describe('JournalEntryService', () => {
       await expect(service.post(orgId, 'journal-1', actorId)).rejects.toThrow('1200 Inventory is a control account');
       expect(tx.finJournal.update).not.toHaveBeenCalled();
     });
+  });
+
+  it('does not post a draft whose account was deactivated after it was saved', async () => {
+    tx.finJournal.findFirst.mockResolvedValue({
+      id: 'journal-1',
+      orgId,
+      status: 'DRAFT',
+      lines: [{ accountId: 'misc' }, { accountId: 'cash' }],
+    });
+    tx.finAccount.findFirst.mockResolvedValueOnce({ code: '6100', name: 'Misc' });
+
+    await expect(service.post(orgId, 'journal-1', actorId)).rejects.toThrow(
+      'Account 6100 Misc is inactive; reactivate it or edit the draft before posting'
+    );
+    expect(tx.finAccount.findFirst).toHaveBeenCalledWith({
+      where: { orgId, id: { in: ['misc', 'cash'] }, isActive: false },
+      select: { code: true, name: true },
+    });
+    expect(tx.finJournal.update).not.toHaveBeenCalled();
   });
 });

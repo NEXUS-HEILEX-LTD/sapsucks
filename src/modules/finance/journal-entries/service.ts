@@ -261,7 +261,18 @@ export class JournalEntryService {
       const entry = await tx.finJournal.findFirst({ where: { id, orgId }, include: { lines: true } });
       if (!entry) throw new DomainError('Journal not found', 'NOT_FOUND');
       if (entry.status !== 'DRAFT') throw new DomainError('Only draft journals can be posted', 'CONFLICT');
-      // Drafts saved before the control-account rule are checked again when they are posted.
+      // Accounts can be deactivated after a draft is saved, and drafts saved before the
+      // control-account rule are checked again when they are posted.
+      const inactive = await tx.finAccount.findFirst({
+        where: { orgId, id: { in: entry.lines.map((line) => line.accountId) }, isActive: false },
+        select: { code: true, name: true },
+      });
+      if (inactive) {
+        throw new DomainError(
+          `Account ${inactive.code} ${inactive.name} is inactive; reactivate it or edit the draft before posting`,
+          'CONFLICT'
+        );
+      }
       await assertNoControlAccounts(tx, orgId, entry.lines.map((line) => line.accountId));
       const updated = await tx.finJournal.update({
         where: { id },

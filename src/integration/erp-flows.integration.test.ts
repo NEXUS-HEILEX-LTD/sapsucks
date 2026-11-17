@@ -431,12 +431,28 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
         { accountId: account('1000'), debit: 0, credit: 1 },
       ],
     });
+    // A draft cannot be posted to an account that was deactivated after it was saved.
+    const misc = await caller.finance.accounts.create({ code: '6100', name: 'Misc', type: 'EXPENSE' });
+    const stale = await caller.finance.journalEntries.create({
+      date: new Date('2026-11-03T00:00:00Z'),
+      description: 'Stale',
+      lines: [
+        { accountId: misc.id, debit: 1, credit: 0 },
+        { accountId: account('1000'), debit: 0, credit: 1 },
+      ],
+    });
+    await caller.finance.accounts.update({ id: misc.id, isActive: false });
+    await expect(caller.finance.journalEntries.post({ id: stale.id })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining('6100 Misc is inactive'),
+    });
+    await caller.finance.journalEntries.delete({ id: stale.id });
     await caller.finance.journalEntries.delete({ id: draft.id });
     expect(await db.finJournal.findUnique({ where: { id: draft.id } })).toBeNull();
     expect(await db.finJournalLine.count({ where: { journalId: draft.id } })).toBe(0);
 
     const deletions = await db.auditLog.findMany({ where: { orgId, action: 'DELETE' } });
-    expect(deletions.map((event) => event.entityType).sort()).toEqual(['FinJournal', 'PurOrder']);
+    expect(deletions.map((event) => event.entityType).sort()).toEqual(['FinJournal', 'FinJournal', 'PurOrder']);
   });
 
   it('prices quote and order lines from the customer list, then the default list', async () => {

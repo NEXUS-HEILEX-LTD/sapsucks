@@ -94,9 +94,11 @@ export const quotesRouter = createTRPCRouter({
     .input(
       z.object({
         id: z.string(),
+        customerId: z.string().min(1).optional(),
         validUntil: z.date().nullable().optional(),
         notes: z.string().optional(),
         taxRate: z.number().min(0).max(100).optional(),
+        lines: z.array(quoteLineSchema).min(1).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {

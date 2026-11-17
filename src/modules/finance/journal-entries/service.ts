@@ -1,8 +1,14 @@
-import type { JournalStatus, Prisma } from '@prisma/client';
+import { Prisma, type JournalStatus } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
-import { writeAudit } from '@/shared/db/erp';
-import { postJournal, reverseJournal, type PostingLine } from '@/modules/finance/posting';
+import { assertAccounts, writeAudit } from '@/shared/db/erp';
+import {
+  journalTotals,
+  normalizePostingLines,
+  postJournal,
+  reverseJournal,
+  type PostingLine,
+} from '@/modules/finance/posting';
 
 interface CreateEntryInput {
   date: Date;
@@ -10,6 +16,15 @@ interface CreateEntryInput {
   referenceType?: string;
   referenceId?: string;
   lines: PostingLine[];
+}
+
+interface UpdateEntryInput {
+  date?: Date;
+  description?: string;
+  referenceType?: string | null;
+  referenceId?: string | null;
+  /** Replaces every line of the draft when provided. */
+  lines?: PostingLine[];
 }
 
 interface ListOptions {
@@ -40,27 +55,126 @@ const DOMAIN_MANAGED_REFERENCE_TYPES = new Set([
   'STOCK_ADJUSTMENT',
 ]);
 
+function normalizedReferenceType(referenceType?: string | null): string | undefined {
+  const normalized = referenceType?.trim().toUpperCase();
+  if (normalized && DOMAIN_MANAGED_REFERENCE_TYPES.has(normalized)) {
+    throw new DomainError(
+      'That reference type is reserved for an originating business workflow',
+      'CONFLICT'
+    );
+  }
+  return normalized || undefined;
+}
+
+function isDuplicateReference(error: unknown): boolean {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+}
+
+const duplicateReferenceError = () =>
+  new DomainError('Another journal already uses this reference type and reference ID', 'CONFLICT');
+
 export class JournalEntryService {
   async create(orgId: string, createdBy: string, input: CreateEntryInput) {
-    const referenceType = input.referenceType?.trim().toUpperCase();
-    if (referenceType && DOMAIN_MANAGED_REFERENCE_TYPES.has(referenceType)) {
-      throw new DomainError(
-        'That reference type is reserved for an originating business workflow',
-        'CONFLICT'
+    const referenceType = normalizedReferenceType(input.referenceType);
+    try {
+      return await db.$transaction((tx) =>
+        postJournal(tx, {
+          orgId,
+          createdBy,
+          date: input.date,
+          description: input.description,
+          referenceType,
+          referenceId: input.referenceId,
+          status: 'DRAFT',
+          lines: input.lines,
+        })
       );
+    } catch (error) {
+      if (isDuplicateReference(error)) throw duplicateReferenceError();
+      throw error;
     }
-    return db.$transaction((tx) =>
-      postJournal(tx, {
+  }
+
+  /** Edits a draft journal; posted and reversed journals are immutable. */
+  async update(orgId: string, id: string, actorId: string, input: UpdateEntryInput) {
+    const lines = input.lines ? normalizePostingLines(input.lines) : undefined;
+    const totals = lines ? journalTotals(lines) : undefined;
+    try {
+      return await db.$transaction(async (tx) => {
+        const entry = await tx.finJournal.findFirst({ where: { id, orgId } });
+        if (!entry) throw new DomainError('Journal not found', 'NOT_FOUND');
+        if (entry.status !== 'DRAFT') {
+          throw new DomainError('Only draft journals can be edited', 'CONFLICT');
+        }
+        const referenceType = input.referenceType === undefined
+          ? entry.referenceType
+          : normalizedReferenceType(input.referenceType) ?? null;
+        const referenceId = input.referenceId === undefined
+          ? entry.referenceId
+          : input.referenceId?.trim() || null;
+        if (Boolean(referenceType) !== Boolean(referenceId)) {
+          throw new DomainError('Reference type and reference ID must be provided together');
+        }
+        const data: Prisma.FinJournalUpdateInput = {
+          date: input.date,
+          description: input.description,
+          referenceType,
+          referenceId,
+        };
+        if (lines && totals) {
+          await assertAccounts(tx, orgId, lines.map((line) => line.accountId));
+          await tx.finJournalLine.deleteMany({ where: { journalId: id } });
+          await tx.finJournalLine.createMany({
+            data: lines.map((line, index) => ({
+              journalId: id,
+              lineNumber: index + 1,
+              accountId: line.accountId,
+              debit: line.debit,
+              credit: line.credit,
+              description: line.description,
+            })),
+          });
+          data.totalDebits = totals.totalDebits;
+          data.totalCredits = totals.totalCredits;
+        }
+        const updated = await tx.finJournal.update({ where: { id }, data, include });
+        await writeAudit(tx, {
+          orgId,
+          userId: actorId,
+          entityType: 'FinJournal',
+          entityId: id,
+          action: 'UPDATE',
+          oldValues: { totalDebits: entry.totalDebits.toNumber(), date: entry.date.toISOString() },
+          newValues: { totalDebits: updated.totalDebits.toNumber(), date: updated.date.toISOString() },
+        });
+        return updated;
+      });
+    } catch (error) {
+      if (isDuplicateReference(error)) throw duplicateReferenceError();
+      throw error;
+    }
+  }
+
+  async delete(orgId: string, id: string, actorId: string) {
+    return db.$transaction(async (tx) => {
+      const entry = await tx.finJournal.findFirst({ where: { id, orgId } });
+      if (!entry) throw new DomainError('Journal not found', 'NOT_FOUND');
+      if (entry.status !== 'DRAFT') {
+        throw new DomainError('Only draft journals can be deleted; reverse a posted journal instead', 'CONFLICT');
+      }
+      await tx.finJournal.delete({ where: { id } });
+      await writeAudit(tx, {
         orgId,
-        createdBy,
-        date: input.date,
-        description: input.description,
-        referenceType,
-        referenceId: input.referenceId,
-        status: 'DRAFT',
-        lines: input.lines,
-      })
-    );
+        userId: actorId,
+        entityType: 'FinJournal',
+        entityId: id,
+        action: 'DELETE',
+        oldValues: {
+          journalNumber: entry.journalNumber,
+          totalDebits: entry.totalDebits.toNumber(),
+        },
+      });
+    });
   }
 
   async getById(orgId: string, id: string) {

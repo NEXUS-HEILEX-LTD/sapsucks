@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const helpers = vi.hoisted(() => ({
@@ -70,6 +71,40 @@ describe('QuoteService', () => {
     expect(data.subtotal.toFixed(2)).toBe('198.00');
     expect(data.taxAmount.toFixed(2)).toBe('14.36');
     expect(data.total.toFixed(2)).toBe('212.36');
+  });
+
+  it('edits a draft quote customer and lines together', async () => {
+    tx.salesQuote.findFirst.mockResolvedValue({
+      id: 'quote-1', status: 'DRAFT', customerId: 'customer-1',
+      taxRate: new Prisma.Decimal(10), subtotal: new Prisma.Decimal(5), total: new Prisma.Decimal(5.5),
+    });
+    tx.salesQuote.update.mockResolvedValue({ id: 'quote-1', customerId: 'customer-2', total: new Prisma.Decimal(27.45) });
+
+    await service.update(orgId, 'quote-1', {
+      customerId: 'customer-2',
+      lines: [
+        { productId: 'product-1', quantity: 2, unitPrice: 10 },
+        { productId: 'product-2', quantity: 1, unitPrice: 5.5, discount: 10 },
+      ],
+    }, actorId);
+
+    expect(helpers.assertCustomer).toHaveBeenCalledWith(tx, orgId, 'customer-2');
+    expect(tx.salesQuoteLine.deleteMany).toHaveBeenCalledWith({ where: { quoteId: 'quote-1' } });
+    expect(tx.salesQuote.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        customer: { connect: { id: 'customer-2' } },
+        subtotal: 24.95,
+        taxAmount: 2.5,
+        total: 27.45,
+      }),
+    }));
+  });
+
+  it('refuses to edit a quote that has been sent', async () => {
+    tx.salesQuote.findFirst.mockResolvedValue({ id: 'quote-1', status: 'SENT' });
+
+    await expect(service.update(orgId, 'quote-1', { notes: 'late' }, actorId)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(tx.salesQuote.update).not.toHaveBeenCalled();
   });
 
   it('creates a tenant-validated quote with canonical totals and an audit record', async () => {
@@ -201,8 +236,11 @@ describe('QuoteService', () => {
   });
 
   it('allows metadata and tax changes only while draft', async () => {
-    tx.salesQuote.findFirst.mockResolvedValue({ id: 'quote-1', status: 'DRAFT', subtotal: 100 });
-    tx.salesQuote.update.mockResolvedValue({ id: 'quote-1', total: 107.25 });
+    tx.salesQuote.findFirst.mockResolvedValue({
+      id: 'quote-1', status: 'DRAFT', customerId: 'customer-1',
+      subtotal: new Prisma.Decimal(100), total: new Prisma.Decimal(100),
+    });
+    tx.salesQuote.update.mockResolvedValue({ id: 'quote-1', customerId: 'customer-1', total: new Prisma.Decimal(107.25) });
 
     await service.update(orgId, 'quote-1', { taxRate: 7.25, notes: 'Net 30' }, actorId);
 

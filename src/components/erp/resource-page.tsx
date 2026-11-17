@@ -44,6 +44,8 @@ const procedurePermissionOverrides: Record<string, string> = {
   'purchasing.bills.updateStatus': 'purchasing.bills.update',
   'finance.journalEntries.post': 'finance.journals.post',
   'finance.journalEntries.reverse': 'finance.journals.reverse',
+  'finance.journalEntries.update': 'finance.journals.update',
+  'finance.journalEntries.delete': 'finance.journals.delete',
   'admin.users.deactivate': 'users.update',
 };
 
@@ -522,7 +524,7 @@ function DetailPanel({
   config: ResourceConfig;
   row: Record<string, any>;
   onClose: () => void;
-  onEdit?: () => void;
+  onEdit?: (row: Record<string, any>) => void;
   detailProcedure?: string;
 }) {
   const procedure = resolvePath(trpc, detailProcedure ?? 'auth.me') as any;
@@ -531,6 +533,10 @@ function DetailPanel({
     { enabled: Boolean(detailProcedure), retry: false },
   );
   const resolvedRow = (details.data as Record<string, any> | undefined) ?? row;
+  // Editing starts from the full record (with its lines), and only for editable records.
+  const canEditRow = Boolean(onEdit) &&
+    (!detailProcedure || Boolean(details.data)) &&
+    (!config.editable || config.editable(resolvedRow));
   const entries = Object.entries(resolvedRow).filter(([key, value]) =>
     !['id', 'orgId', 'passwordHash', 'lines'].includes(key) && typeof value !== 'object',
   );
@@ -549,7 +555,7 @@ function DetailPanel({
             </div>
             <button type="button" className="erp-icon-button" onClick={onClose}>Close</button>
           </div>
-          {onEdit ? <PrimaryButton className="mt-4" onClick={onEdit}>Edit {config.noun}</PrimaryButton> : null}
+          {canEditRow ? <PrimaryButton className="mt-4" onClick={() => onEdit?.(resolvedRow)}>Edit {config.noun}</PrimaryButton> : null}
         </div>
         <dl className="divide-y divide-slate-100 px-5 sm:px-7">
           {entries.map(([key, value]) => (
@@ -623,6 +629,11 @@ function RowAction({ action, row, onDone, allowed }: { action: RowActionConfig; 
       >
         {mutation.isPending ? 'Working…' : action.label}
       </button>
+      {mutation.error ? (
+        <span role="alert" className="block max-w-xs whitespace-normal text-left text-xs text-rose-700">
+          {action.label} failed: {mutation.error.message}
+        </span>
+      ) : null}
       {result ? (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
           <section
@@ -828,7 +839,7 @@ export function ResourcePage({ config }: { config: ResourceConfig }) {
           row={selected}
           detailProcedure={config.detailProcedure}
           onClose={() => setSelected(null)}
-          onEdit={canEdit ? () => openEdit(selected) : undefined}
+          onEdit={canEdit ? openEdit : undefined}
         />
       ) : null}
     </>

@@ -66,6 +66,29 @@ export const journalEntriesRouter = createTRPCRouter({
       return journalEntryService.list(ctx.user.orgId, input);
     }),
 
+  update: permissionProcedure('finance.journals.update')
+    .input(
+      z.object({
+        id: z.string(),
+        date: z.date().optional(),
+        description: z.string().min(1).optional(),
+        referenceType: z.string().nullable().optional(),
+        referenceId: z.string().nullable().optional(),
+        lines: z.array(journalLineSchema).min(2, 'At least two lines required').optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { id, ...data } = input;
+      return journalEntryService.update(ctx.user.orgId, id, ctx.user.id, data);
+    }),
+
+  delete: permissionProcedure('finance.journals.delete')
+    .input(z.object({ id: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      await journalEntryService.delete(ctx.user.orgId, input.id, ctx.user.id);
+      return { success: true };
+    }),
+
   post: permissionProcedure('finance.journals.post')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {

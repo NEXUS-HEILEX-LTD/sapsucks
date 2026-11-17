@@ -104,6 +104,8 @@ export interface ResourceConfig {
   rowActions?: RowActionConfig[];
   allowCreate?: boolean;
   allowEdit?: boolean;
+  /** Restricts editing to some records, for example drafts. */
+  editable?: (row: Record<string, unknown>) => boolean;
   emptyTitle?: string;
   emptyDescription?: string;
   unavailableMessage?: string;

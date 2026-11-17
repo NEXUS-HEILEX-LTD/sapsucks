@@ -294,6 +294,142 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect((await caller.sales.customers.list({ ids: ['missing'] })).total).toBe(0);
   });
 
+  it('edits and deletes only draft quotes, orders, purchase orders and journals', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-drafts-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Draft Owner',
+      orgName: `Draft Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const warehouse = await caller.inventory.warehouses.create({ code: `D-${runId.slice(0, 8)}`, name: 'Draft WH' });
+    const [widget, gadget] = [
+      await caller.inventory.products.create({ sku: `DW-${runId}`, name: 'Draft Widget' }),
+      await caller.inventory.products.create({ sku: `DG-${runId}`, name: 'Draft Gadget' }),
+    ];
+    const [customer, otherCustomer] = [
+      await caller.sales.customers.create({ name: 'Draft Customer' }),
+      await caller.sales.customers.create({ name: 'Other Customer' }),
+    ];
+    const vendor = await caller.purchasing.vendors.create({ code: `DV-${runId.slice(0, 8)}`, name: 'Draft Vendor' });
+
+    const quote = await caller.sales.quotes.create({
+      customerId: customer.id,
+      taxRate: 10,
+      lines: [{ productId: widget.id, quantity: 1, unitPrice: 10 }],
+    });
+    const editedQuote = await caller.sales.quotes.update({
+      id: quote.id,
+      customerId: otherCustomer.id,
+      lines: [
+        { productId: widget.id, quantity: 2, unitPrice: 10 },
+        { productId: gadget.id, quantity: 1, unitPrice: 5.5, discount: 10 },
+      ],
+    });
+    expect(editedQuote.customerId).toBe(otherCustomer.id);
+    expect(editedQuote.lines).toHaveLength(2);
+    expect(editedQuote.subtotal.toFixed(2)).toBe('24.95');
+    expect(editedQuote.total.toFixed(2)).toBe('27.45');
+    await caller.sales.quotes.updateStatus({ id: quote.id, status: 'SENT' });
+    await expect(caller.sales.quotes.update({ id: quote.id, notes: 'late edit' })).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+
+    const order = await caller.sales.orders.create({
+      customerId: customer.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: widget.id, quantity: 1, unitPrice: 10 }],
+    });
+    const editedOrder = await caller.sales.orders.update({
+      id: order.id,
+      taxRate: 5,
+      lines: [{ productId: gadget.id, quantity: 3, unitPrice: 4 }],
+    });
+    expect(editedOrder.lines.map((line) => line.productId)).toEqual([gadget.id]);
+    expect(editedOrder.total.toFixed(2)).toBe('12.60');
+
+    const purchaseOrder = await caller.purchasing.purchaseOrders.create({
+      vendorId: vendor.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: widget.id, quantity: 1, unitCost: 3 }],
+    });
+    const editedPurchaseOrder = await caller.purchasing.purchaseOrders.update({
+      id: purchaseOrder.id,
+      taxRate: 10,
+      expectedDate: new Date('2026-12-01T00:00:00Z'),
+      lines: [
+        { productId: gadget.id, quantity: 4, unitCost: 2.5 },
+        { productId: widget.id, quantity: 1, unitCost: 3 },
+      ],
+    });
+    expect(editedPurchaseOrder.lines.map((line) => line.lineNumber).sort()).toEqual([1, 2]);
+    expect(editedPurchaseOrder.total.toFixed(2)).toBe('14.30');
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'PENDING' });
+    await expect(caller.purchasing.purchaseOrders.update({ id: purchaseOrder.id, notes: 'x' })).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    await expect(caller.purchasing.purchaseOrders.delete({ id: purchaseOrder.id })).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    const disposable = await caller.purchasing.purchaseOrders.create({
+      vendorId: vendor.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: widget.id, quantity: 1, unitCost: 1 }],
+    });
+    await caller.purchasing.purchaseOrders.delete({ id: disposable.id });
+    expect(await db.purOrder.findUnique({ where: { id: disposable.id } })).toBeNull();
+
+    const accounts = await db.finAccount.findMany({ where: { orgId, code: { in: ['1000', '3000', '5100'] } } });
+    const account = (code: string) => accounts.find((row) => row.code === code)!.id;
+    const journal = await caller.finance.journalEntries.create({
+      date: new Date('2026-11-01T00:00:00Z'),
+      description: 'Owner contribution',
+      lines: [
+        { accountId: account('1000'), debit: 100, credit: 0 },
+        { accountId: account('3000'), debit: 0, credit: 100 },
+      ],
+    });
+    const editedJournal = await caller.finance.journalEntries.update({
+      id: journal.id,
+      description: 'Owner contribution and expense',
+      lines: [
+        { accountId: account('1000'), debit: 150, credit: 0 },
+        { accountId: account('5100'), debit: 25.5, credit: 0 },
+        { accountId: account('3000'), debit: 0, credit: 175.5 },
+      ],
+    });
+    expect(editedJournal.totalDebits.toFixed(2)).toBe('175.50');
+    expect(editedJournal.lines.map((line) => line.lineNumber)).toEqual([1, 2, 3]);
+    await expect(caller.finance.journalEntries.update({
+      id: journal.id,
+      lines: [
+        { accountId: account('1000'), debit: 1, credit: 0 },
+        { accountId: account('3000'), debit: 0, credit: 2 },
+      ],
+    })).rejects.toThrow('must balance');
+    await caller.finance.journalEntries.post({ id: journal.id });
+    await expect(caller.finance.journalEntries.delete({ id: journal.id })).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    const draft = await caller.finance.journalEntries.create({
+      date: new Date('2026-11-02T00:00:00Z'),
+      description: 'Scratch',
+      lines: [
+        { accountId: account('5100'), debit: 1, credit: 0 },
+        { accountId: account('1000'), debit: 0, credit: 1 },
+      ],
+    });
+    await caller.finance.journalEntries.delete({ id: draft.id });
+    expect(await db.finJournal.findUnique({ where: { id: draft.id } })).toBeNull();
+    expect(await db.finJournalLine.count({ where: { journalId: draft.id } })).toBe(0);
+
+    const deletions = await db.auditLog.findMany({ where: { orgId, action: 'DELETE' } });
+    expect(deletions.map((event) => event.entityType).sort()).toEqual(['FinJournal', 'PurOrder']);
+  });
+
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

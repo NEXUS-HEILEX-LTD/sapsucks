@@ -27,9 +27,12 @@ export interface CreateQuoteInput {
 }
 
 interface UpdateQuoteInput {
+  customerId?: string;
   validUntil?: Date | null;
   taxRate?: number;
   notes?: string;
+  /** Replaces every line of the draft when provided. */
+  lines?: QuoteLineInput[];
 }
 
 interface ListOptions {
@@ -212,7 +215,29 @@ export class QuoteService {
       if (!quote) throw new DomainError('Quote not found', 'NOT_FOUND');
       if (quote.status !== 'DRAFT') throw new DomainError('Only draft quotes can be edited', 'CONFLICT');
       const data: Prisma.SalesQuoteUpdateInput = { validUntil: input.validUntil, notes: input.notes };
-      if (input.taxRate !== undefined) {
+      if (input.customerId && input.customerId !== quote.customerId) {
+        await assertCustomer(tx, orgId, input.customerId);
+        data.customer = { connect: { id: input.customerId } };
+      }
+      if (input.lines) {
+        await assertProducts(tx, orgId, input.lines.map((line) => line.productId));
+        const totals = calculateDocumentTotals(input.lines, input.taxRate ?? quote.taxRate);
+        await tx.salesQuoteLine.deleteMany({ where: { quoteId: id } });
+        await tx.salesQuoteLine.createMany({
+          data: input.lines.map((line, index) => ({
+            quoteId: id,
+            productId: line.productId,
+            quantity: totals.lines[index].quantity,
+            unitPrice: totals.lines[index].unitPrice,
+            discount: totals.lines[index].discount,
+            total: totals.lineTotals[index],
+          })),
+        });
+        data.taxRate = totals.taxRate;
+        data.subtotal = totals.subtotal;
+        data.taxAmount = totals.taxAmount;
+        data.total = totals.total;
+      } else if (input.taxRate !== undefined) {
         const retaxed = retaxDocument(quote.subtotal, input.taxRate);
         data.taxRate = retaxed.taxRate;
         data.taxAmount = retaxed.taxAmount;
@@ -225,6 +250,8 @@ export class QuoteService {
         entityType: 'SalesQuote',
         entityId: id,
         action: 'UPDATE',
+        oldValues: { customerId: quote.customerId, total: quote.total.toNumber() },
+        newValues: { customerId: updated.customerId, total: updated.total.toNumber() },
       });
       return updated;
     });

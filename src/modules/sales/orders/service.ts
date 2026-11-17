@@ -37,9 +37,12 @@ export interface CreateOrderInput {
 }
 
 interface UpdateOrderInput {
+  customerId?: string;
   warehouseId?: string | null;
   notes?: string;
   taxRate?: number;
+  /** Replaces every line of the draft when provided. */
+  lines?: OrderLineInput[];
 }
 
 interface ListOptions {
@@ -577,7 +580,32 @@ export class OrderService {
             ? { connect: { id: input.warehouseId } }
             : undefined,
       };
-      if (input.taxRate !== undefined) {
+      if (input.customerId && input.customerId !== order.customerId) {
+        if (order.quoteId) {
+          throw new DomainError('The customer of an order converted from a quote cannot change', 'CONFLICT');
+        }
+        await assertCustomer(tx, orgId, input.customerId);
+        data.customer = { connect: { id: input.customerId } };
+      }
+      if (input.lines) {
+        await assertProducts(tx, orgId, input.lines.map((line) => line.productId));
+        const totals = calculateDocumentTotals(input.lines, input.taxRate ?? order.taxRate);
+        await tx.salesOrderLine.deleteMany({ where: { orderId: id } });
+        await tx.salesOrderLine.createMany({
+          data: input.lines.map((line, index) => ({
+            orderId: id,
+            productId: line.productId,
+            quantity: totals.lines[index].quantity,
+            unitPrice: totals.lines[index].unitPrice,
+            discount: totals.lines[index].discount,
+            total: totals.lineTotals[index],
+          })),
+        });
+        data.taxRate = totals.taxRate;
+        data.subtotal = totals.subtotal;
+        data.taxAmount = totals.taxAmount;
+        data.total = totals.total;
+      } else if (input.taxRate !== undefined) {
         const retaxed = retaxDocument(order.subtotal, input.taxRate);
         data.taxRate = retaxed.taxRate;
         data.taxAmount = retaxed.taxAmount;
@@ -590,6 +618,8 @@ export class OrderService {
         entityType: 'SalesOrder',
         entityId: id,
         action: 'UPDATE',
+        oldValues: { customerId: order.customerId, total: order.total.toNumber() },
+        newValues: { customerId: updated.customerId, total: updated.total.toNumber() },
       });
       return updated;
     });

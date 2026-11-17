@@ -11,20 +11,36 @@ const trpcCalls = vi.hoisted(() => ({
 }));
 
 // A tRPC proxy: any path resolves, and useQuery/useMutation delegate to the spies above.
-vi.mock('@/lib/trpc/client', () => {
+vi.mock('@/lib/trpc/client', async () => {
+  const { useState } = await import('react');
   const make = (path: string[]): unknown => new Proxy(() => undefined, {
     get(_target, property: string) {
       if (property === 'useQuery') {
         return (input: unknown, options?: { enabled?: boolean }) => trpcCalls.query(path.join('.'), input, options);
       }
       if (property === 'useMutation') {
-        return () => ({
-          mutateAsync: (input: unknown) => trpcCalls.mutate(path.join('.'), input),
-          mutate: (input: unknown) => trpcCalls.mutate(path.join('.'), input),
-          isPending: false,
-          error: null,
-          reset: () => undefined,
-        });
+        // Mirrors React Query: errors are kept in state and onSuccess runs after success.
+        return (options?: { onSuccess?: (value: unknown) => unknown }) => {
+          const [error, setError] = useState<Error | null>(null);
+          const run = async (input: unknown) => {
+            try {
+              const value = await trpcCalls.mutate(path.join('.'), input);
+              setError(null);
+              await options?.onSuccess?.(value);
+              return value;
+            } catch (caught) {
+              setError(caught as Error);
+              throw caught;
+            }
+          };
+          return {
+            mutateAsync: run,
+            mutate: (input: unknown) => { run(input).catch(() => undefined); },
+            isPending: false,
+            error,
+            reset: () => setError(null),
+          };
+        };
       }
       if (property === 'useUtils') return () => ({ invalidate: async () => undefined });
       return make([...path, property]);
@@ -45,6 +61,7 @@ const purchaseOrder = {
   orderNumber: 'PO-000001',
   vendorId: 'vendor-1',
   warehouseId: 'wh-1',
+  status: 'DRAFT',
   taxRate: '8',
   vendor: { name: 'Acme Supply' },
   lines: [
@@ -52,6 +69,17 @@ const purchaseOrder = {
     { id: 'line-1', lineNumber: 1, quantity: '5', quantityReceived: '2', quantityBilled: '0', unitCost: '8', product: { name: 'Widget', sku: 'W-1' } },
   ],
 };
+
+const quotes = [
+  {
+    id: 'quote-1', quoteNumber: 'QT-000001', status: 'DRAFT', customerId: 'customer-1', customer: { name: 'Northwind' },
+    taxRate: '10', notes: 'Draft', total: '22', lines: [{ id: 'ql-1', productId: 'product-1', quantity: '2', unitPrice: '10', discount: '0', total: '20', product: { name: 'Widget' } }],
+  },
+  {
+    id: 'quote-2', quoteNumber: 'QT-000002', status: 'SENT', customerId: 'customer-1', customer: { name: 'Northwind' },
+    taxRate: '0', total: '5', lines: [],
+  },
+];
 
 function result(data: unknown) {
   return { data, error: null, isLoading: false, isFetching: false, refetch: async () => undefined };
@@ -66,14 +94,22 @@ function respond(path: string, input: Record<string, unknown> | undefined, optio
   switch (path) {
     case 'auth.preferences':
       return result({ currency: 'USD', locale: 'en-US', timezone: 'UTC' });
-    case 'purchasing.purchaseOrders.list':
-      return result(page([purchaseOrder]));
     case 'purchasing.purchaseOrders.getById':
       return result(input?.id === 'po-1' ? purchaseOrder : undefined);
     case 'inventory.warehouses.list':
       return result(page([{ id: 'wh-1', name: 'Main', code: 'MAIN' }]));
     case 'purchasing.vendors.list':
       return result(page([{ id: 'vendor-1', name: 'Acme Supply', code: 'ACME' }]));
+    case 'sales.quotes.list':
+      return result(page(quotes));
+    case 'sales.quotes.getById':
+      return result(quotes.find((quote) => quote.id === input?.id));
+    case 'sales.customers.list':
+      return result(page([{ id: 'customer-1', name: 'Northwind' }]));
+    case 'inventory.products.list':
+      return result(page([{ id: 'product-1', name: 'Widget', sku: 'W-1' }]));
+    case 'purchasing.purchaseOrders.list':
+      return result(page([purchaseOrder, { ...purchaseOrder, id: 'po-2', orderNumber: 'PO-000002', status: 'APPROVED' }]));
     default:
       return result(page([]));
   }
@@ -146,5 +182,54 @@ describe('receipt and bill forms', () => {
 
     expect((container.querySelector('#line-0-orderLineId') as HTMLSelectElement).value).toBe('');
     expect((container.querySelector('#line-0-quantity') as HTMLInputElement).value).toBe('');
+  });
+});
+
+describe('draft editing', () => {
+  beforeEach(() => {
+    trpcCalls.query.mockReset().mockImplementation(respond);
+    trpcCalls.mutate.mockReset().mockResolvedValue({});
+  });
+
+  it('edits a draft quote from its full record, including its lines', async () => {
+    const { container } = render(<ResourcePage config={resourceConfigs.quotes} />);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'View' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit quote' }));
+
+    expect((container.querySelector('#line-0-quantity') as HTMLInputElement).value).toBe('2');
+    pick(container, '#line-0-quantity', '3');
+    fireEvent.submit(container.querySelector('form')!);
+
+    await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalled());
+    expect(trpcCalls.mutate).toHaveBeenCalledWith('sales.quotes.update', {
+      id: 'quote-1',
+      customerId: 'customer-1',
+      taxRate: 10,
+      notes: 'Draft',
+      lines: [{ productId: 'product-1', quantity: 3, unitPrice: 10, discount: 0 }],
+    });
+  });
+
+  it('offers no edit for a quote that has been sent', () => {
+    render(<ResourcePage config={resourceConfigs.quotes} />);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'View' })[1]);
+
+    expect(screen.queryByRole('button', { name: 'Edit quote' })).toBeNull();
+  });
+
+  it('offers delete only on draft purchase orders and shows why a delete failed', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    trpcCalls.mutate.mockRejectedValue(new Error('Only draft purchase orders can be deleted; cancel it instead'));
+    render(<ResourcePage config={resourceConfigs.purchaseOrders} />);
+
+    const deleteButtons = screen.getAllByRole('button', { name: 'Delete' });
+    expect(deleteButtons).toHaveLength(1);
+    fireEvent.click(deleteButtons[0]);
+
+    expect(trpcCalls.mutate).toHaveBeenCalledWith('purchasing.purchaseOrders.delete', { id: 'po-1' });
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    confirm.mockRestore();
   });
 });

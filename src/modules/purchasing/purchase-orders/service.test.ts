@@ -10,9 +10,12 @@ const mocks = vi.hoisted(() => {
     invProduct: { findMany: vi.fn() },
     purOrder: {
       create: vi.fn(),
+      findFirst: vi.fn(),
       findUnique: vi.fn(),
       update: vi.fn(),
+      delete: vi.fn(),
     },
+    purOrderLine: { deleteMany: vi.fn(), createMany: vi.fn() },
     auditLog: { create: vi.fn() },
   };
   return {
@@ -208,6 +211,85 @@ describe('PurchaseOrderService', () => {
       code: 'CONFLICT',
     });
     expect(mocks.tx.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  describe('draft editing', () => {
+    const draft = {
+      id: 'po-1',
+      orgId,
+      orderNumber: 'PO-000001',
+      status: 'DRAFT',
+      vendorId: 'vendor-1',
+      warehouseId: 'warehouse-1',
+      taxRate: new Prisma.Decimal(0),
+      total: new Prisma.Decimal(3),
+      lines: [
+        { lineNumber: 1, productId: 'product-1', quantity: new Prisma.Decimal(1), unitCost: new Prisma.Decimal(3) },
+      ],
+    };
+
+    it('replaces the lines of a draft and recomputes its totals', async () => {
+      mocks.tx.purOrder.findFirst.mockResolvedValue(draft);
+      mocks.tx.purOrder.update.mockResolvedValue({ id: 'po-1' });
+
+      await service.update(orgId, 'po-1', {
+        taxRate: 10,
+        lines: [
+          { productId: 'product-1', quantity: 4, unitCost: 2.5 },
+          { productId: 'product-2', quantity: 1, unitCost: 3 },
+        ],
+      }, 'user-1');
+
+      expect(mocks.tx.purOrderLine.deleteMany).toHaveBeenCalledWith({ where: { orderId: 'po-1' } });
+      expect(mocks.tx.purOrderLine.createMany).toHaveBeenCalledWith({
+        data: [
+          expect.objectContaining({ orderId: 'po-1', lineNumber: 1, productId: 'product-1', total: 10 }),
+          expect.objectContaining({ lineNumber: 2, productId: 'product-2', total: 3 }),
+        ],
+      });
+      expect(mocks.tx.purOrder.update).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ subtotal: 13, taxAmount: 1.3, total: 14.3, taxRate: 10 }),
+      }));
+      expect(mocks.tx.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ entityType: 'PurOrder', action: 'UPDATE', userId: 'user-1' }),
+      });
+    });
+
+    it('retaxes the existing lines when only the tax rate changes', async () => {
+      mocks.tx.purOrder.findFirst.mockResolvedValue(draft);
+      mocks.tx.invProduct.findMany.mockResolvedValue([{ id: 'product-1' }]);
+      mocks.tx.purOrder.update.mockResolvedValue({ id: 'po-1' });
+
+      await service.update(orgId, 'po-1', { taxRate: 20 }, 'user-1');
+
+      expect(mocks.tx.purOrderLine.deleteMany).not.toHaveBeenCalled();
+      expect(mocks.tx.purOrder.update).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ subtotal: 3, taxAmount: 0.6, total: 3.6 }),
+      }));
+    });
+
+    it.each(['PENDING', 'APPROVED', 'RECEIVED'])('neither edits nor deletes a %s order', async (status) => {
+      mocks.tx.purOrder.findFirst.mockResolvedValue({ ...draft, status });
+
+      await expect(service.update(orgId, 'po-1', { notes: 'x' })).rejects.toMatchObject({ code: 'CONFLICT' });
+      await expect(service.delete(orgId, 'po-1')).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(mocks.tx.purOrder.update).not.toHaveBeenCalled();
+      expect(mocks.tx.purOrder.delete).not.toHaveBeenCalled();
+    });
+
+    it('deletes a draft and audits it', async () => {
+      mocks.tx.purOrder.findFirst.mockResolvedValue(draft);
+
+      await service.delete(orgId, 'po-1', 'user-1');
+
+      expect(mocks.tx.purOrder.delete).toHaveBeenCalledWith({ where: { id: 'po-1' } });
+      expect(mocks.tx.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          action: 'DELETE',
+          oldValues: expect.objectContaining({ orderNumber: 'PO-000001' }),
+        }),
+      });
+    });
   });
 
   it.each(['PARTIAL', 'RECEIVED'] as const)(

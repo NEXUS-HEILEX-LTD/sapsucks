@@ -97,6 +97,30 @@ export const purchaseOrdersRouter = createTRPCRouter({
       return poService.receive(ctx.user.orgId, ctx.user.id, id, data);
     }),
 
+  update: permissionProcedure('purchasing.purchase-orders.update')
+    .input(
+      z.object({
+        id: z.string().min(1),
+        vendorId: z.string().min(1).optional(),
+        warehouseId: z.string().min(1).optional(),
+        expectedDate: z.date().nullable().optional(),
+        taxRate: z.number().finite().min(0).max(100).optional(),
+        notes: z.string().max(2_000).nullable().optional(),
+        lines: z.array(poLineSchema).min(1).optional(),
+      })
+    )
+    .mutation(({ ctx, input }) => {
+      const { id, ...data } = input;
+      return poService.update(ctx.user.orgId, id, data, ctx.user.id);
+    }),
+
+  delete: permissionProcedure('purchasing.purchase-orders.delete')
+    .input(z.object({ id: z.string().min(1) }))
+    .mutation(async ({ ctx, input }) => {
+      await poService.delete(ctx.user.orgId, input.id, ctx.user.id);
+      return { success: true };
+    }),
+
   cancel: permissionProcedure('purchasing.purchase-orders.update')
     .input(z.object({ id: z.string().min(1) }))
     .mutation(({ ctx, input }) => poService.cancel(ctx.user.orgId, input.id, ctx.user.id)),

@@ -121,9 +121,11 @@ export const ordersRouter = createTRPCRouter({
     .input(
       z.object({
         id: z.string(),
+        customerId: z.string().min(1).optional(),
         warehouseId: z.string().nullable().optional(),
         taxRate: z.number().min(0).max(100).optional(),
         notes: z.string().optional(),
+        lines: z.array(orderLineSchema).min(1).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {

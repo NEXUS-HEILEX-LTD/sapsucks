@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   updateStatus: vi.fn(),
   receive: vi.fn(),
   cancel: vi.fn(),
+  update: vi.fn(),
+  delete: vi.fn(),
 }));
 
 vi.mock('./service', () => ({
@@ -19,6 +21,8 @@ vi.mock('./service', () => ({
     updateStatus = mocks.updateStatus;
     receive = mocks.receive;
     cancel = mocks.cancel;
+    update = mocks.update;
+    delete = mocks.delete;
   },
 }));
 
@@ -36,6 +40,36 @@ describe('purchaseOrdersRouter', () => {
   };
 
   beforeEach(() => vi.clearAllMocks());
+
+  it('edits a draft with the acting user', async () => {
+    mocks.update.mockResolvedValue({ id: 'po-1', status: 'DRAFT' });
+    const caller = createCaller({ user });
+
+    await caller.purchasing.purchaseOrders.update({
+      id: 'po-1',
+      expectedDate: null,
+      lines: [{ productId: 'product-1', quantity: 2, unitCost: 5 }],
+    });
+
+    expect(mocks.update).toHaveBeenCalledWith(user.orgId, 'po-1', {
+      expectedDate: null,
+      lines: [{ productId: 'product-1', quantity: 2, unitCost: 5 }],
+    }, user.id);
+  });
+
+  it('deletes a draft only with the delete permission', async () => {
+    mocks.delete.mockResolvedValue(undefined);
+
+    await expect(createCaller({ user }).purchasing.purchaseOrders.delete({ id: 'po-1' }))
+      .resolves.toEqual({ success: true });
+    expect(mocks.delete).toHaveBeenCalledWith(user.orgId, 'po-1', user.id);
+
+    const warehouseUser = { ...user, role: 'WAREHOUSE', permissions: ['purchasing.purchase-orders.read'] };
+    await expect(createCaller({ user: warehouseUser }).purchasing.purchaseOrders.delete({ id: 'po-1' }))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(createCaller({ user: warehouseUser }).purchasing.purchaseOrders.update({ id: 'po-1', notes: 'x' }))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
 
   it('accepts canonical unitCost lines', async () => {
     mocks.create.mockResolvedValue({ id: 'po-1', status: 'DRAFT' });

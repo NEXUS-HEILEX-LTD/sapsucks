@@ -30,6 +30,16 @@ interface CreatePOInput {
   lines: POLineInput[];
 }
 
+interface UpdatePOInput {
+  vendorId?: string;
+  warehouseId?: string;
+  expectedDate?: Date | null;
+  taxRate?: number;
+  notes?: string | null;
+  /** Replaces every line of the draft when provided. */
+  lines?: POLineInput[];
+}
+
 interface ReceiveInput {
   warehouseId?: string;
   receivedAt?: Date;
@@ -76,28 +86,36 @@ const allowedTransitions: Record<POStatus, POStatus[]> = {
   CANCELLED: [],
 };
 
+function assertValidLines(lines: POLineInput[]) {
+  if (lines.length === 0) {
+    throw new DomainError('At least one purchase order line is required');
+  }
+  if (
+    lines.some(
+      (line) =>
+        !Number.isFinite(line.quantity) ||
+        line.quantity <= 0 ||
+        !Number.isFinite(line.unitCost) ||
+        line.unitCost < 0
+    )
+  ) {
+    throw new DomainError('Line quantity and unit cost are invalid');
+  }
+}
+
+function assertValidTaxRate(taxRate?: number) {
+  if (
+    taxRate !== undefined &&
+    (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100)
+  ) {
+    throw new DomainError('Tax rate must be between 0 and 100');
+  }
+}
+
 export class PurchaseOrderService {
   async create(orgId: string, input: CreatePOInput, actorId?: string) {
-    if (input.lines.length === 0) {
-      throw new DomainError('At least one purchase order line is required');
-    }
-    if (
-      input.lines.some(
-        (line) =>
-          !Number.isFinite(line.quantity) ||
-          line.quantity <= 0 ||
-          !Number.isFinite(line.unitCost) ||
-          line.unitCost < 0
-      )
-    ) {
-      throw new DomainError('Line quantity and unit cost are invalid');
-    }
-    if (
-      input.taxRate !== undefined &&
-      (!Number.isFinite(input.taxRate) || input.taxRate < 0 || input.taxRate > 100)
-    ) {
-      throw new DomainError('Tax rate must be between 0 and 100');
-    }
+    assertValidLines(input.lines);
+    assertValidTaxRate(input.taxRate);
 
     const totals = calculatePurchaseTotals(input.lines, input.taxRate);
     const { subtotal, taxAmount, total } = totals;
@@ -272,6 +290,95 @@ export class PurchaseOrderService {
         newValues: { status, orderNumber: order.orderNumber, total: order.total.toNumber() },
       });
       return updated;
+    }, transactionOptions);
+  }
+
+  /** Edits a draft purchase order; header totals are recomputed from its (new) lines. */
+  async update(orgId: string, id: string, input: UpdatePOInput, actorId?: string) {
+    if (input.lines) assertValidLines(input.lines);
+    assertValidTaxRate(input.taxRate);
+    return db.$transaction(async (tx) => {
+      const order = await tx.purOrder.findFirst({ where: { id, orgId }, include: { lines: true } });
+      if (!order) throw new DomainError('Purchase order not found', 'NOT_FOUND');
+      if (order.status !== 'DRAFT') {
+        throw new DomainError('Only draft purchase orders can be edited', 'CONFLICT');
+      }
+      const vendorId = input.vendorId ?? order.vendorId;
+      if (vendorId !== order.vendorId) {
+        const vendor = await tx.purVendor.findFirst({
+          where: { id: vendorId, orgId, isActive: true, deletedAt: null },
+          select: { id: true },
+        });
+        if (!vendor) throw new DomainError('Vendor not found or inactive', 'NOT_FOUND');
+      }
+      const warehouseId = input.warehouseId ?? order.warehouseId;
+      const lines = input.lines ?? order.lines
+        .sort((a, b) => a.lineNumber - b.lineNumber)
+        .map((line) => ({ productId: line.productId, quantity: line.quantity, unitCost: line.unitCost }));
+      await assertInventoryOwnership(tx, orgId, [warehouseId], lines.map((line) => line.productId));
+      const totals = calculatePurchaseTotals(lines, input.taxRate ?? order.taxRate);
+
+      if (input.lines) {
+        await tx.purOrderLine.deleteMany({ where: { orderId: id } });
+        await tx.purOrderLine.createMany({
+          data: input.lines.map((line, index) => ({
+            orderId: id,
+            lineNumber: index + 1,
+            productId: line.productId,
+            quantity: totals.lines[index].quantity,
+            unitCost: totals.lines[index].unitPrice,
+            total: totals.lineTotals[index],
+          })),
+        });
+      }
+      const updated = await tx.purOrder.update({
+        where: { id, orgId },
+        data: {
+          vendorId,
+          warehouseId,
+          expectedDate: input.expectedDate,
+          notes: input.notes,
+          taxRate: totals.taxRate,
+          subtotal: totals.subtotal,
+          taxAmount: totals.taxAmount,
+          total: totals.total,
+        },
+        include: orderInclude,
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'PurOrder',
+        entityId: id,
+        action: 'UPDATE',
+        oldValues: { vendorId: order.vendorId, warehouseId: order.warehouseId, total: order.total.toNumber() },
+        newValues: { vendorId, warehouseId, total: totals.total.toNumber() },
+      });
+      return updated;
+    }, transactionOptions);
+  }
+
+  /** Deletes a draft purchase order. Submitted orders are cancelled instead, keeping their history. */
+  async delete(orgId: string, id: string, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const order = await tx.purOrder.findFirst({ where: { id, orgId } });
+      if (!order) throw new DomainError('Purchase order not found', 'NOT_FOUND');
+      if (order.status !== 'DRAFT') {
+        throw new DomainError('Only draft purchase orders can be deleted; cancel it instead', 'CONFLICT');
+      }
+      await tx.purOrder.delete({ where: { id } });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'PurOrder',
+        entityId: id,
+        action: 'DELETE',
+        oldValues: {
+          orderNumber: order.orderNumber,
+          vendorId: order.vendorId,
+          total: order.total.toNumber(),
+        },
+      });
     }, transactionOptions);
   }
 

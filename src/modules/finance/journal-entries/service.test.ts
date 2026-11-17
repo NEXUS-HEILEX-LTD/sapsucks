@@ -1,9 +1,14 @@
+import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const posting = vi.hoisted(() => ({ postJournal: vi.fn(), reverseJournal: vi.fn() }));
-const { tx, writeAudit } = vi.hoisted(() => ({
-  tx: { finJournal: { findFirst: vi.fn(), update: vi.fn() } },
+const { tx, writeAudit, assertAccounts } = vi.hoisted(() => ({
+  tx: {
+    finJournal: { findFirst: vi.fn(), update: vi.fn(), delete: vi.fn() },
+    finJournalLine: { deleteMany: vi.fn(), createMany: vi.fn() },
+  },
   writeAudit: vi.fn(),
+  assertAccounts: vi.fn(),
 }));
 
 vi.mock('@/shared/db/client', () => ({
@@ -13,8 +18,11 @@ vi.mock('@/shared/db/client', () => ({
   },
 }));
 
-vi.mock('@/shared/db/erp', () => ({ writeAudit }));
-vi.mock('@/modules/finance/posting', () => posting);
+vi.mock('@/shared/db/erp', () => ({ writeAudit, assertAccounts }));
+vi.mock('@/modules/finance/posting', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/modules/finance/posting')>()),
+  ...posting,
+}));
 
 import { db } from '@/shared/db/client';
 import { JournalEntryService } from './service';
@@ -151,6 +159,89 @@ describe('JournalEntryService', () => {
 
     await expect(service.post(orgId, 'journal-1', actorId)).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(tx.finJournal.update).not.toHaveBeenCalled();
+  });
+
+  describe('draft editing', () => {
+    const draft = {
+      id: 'journal-1',
+      orgId,
+      status: 'DRAFT',
+      journalNumber: 'JE-000001',
+      referenceType: null,
+      referenceId: null,
+      date: new Date('2026-08-27T00:00:00.000Z'),
+      totalDebits: new Prisma.Decimal(100),
+    };
+
+    it('replaces the lines of a draft and its header totals together', async () => {
+      tx.finJournal.findFirst.mockResolvedValue(draft);
+      tx.finJournal.update.mockResolvedValue({ ...draft, totalDebits: new Prisma.Decimal(175.5) });
+
+      await service.update(orgId, 'journal-1', actorId, {
+        description: 'Corrected',
+        lines: [
+          { accountId: 'cash', debit: 150 },
+          { accountId: 'expense', debit: 25.5 },
+          { accountId: 'equity', credit: 175.5 },
+        ],
+      });
+
+      expect(assertAccounts).toHaveBeenCalledWith(tx, orgId, ['cash', 'expense', 'equity']);
+      expect(tx.finJournalLine.deleteMany).toHaveBeenCalledWith({ where: { journalId: 'journal-1' } });
+      expect(tx.finJournalLine.createMany).toHaveBeenCalledWith({
+        data: [
+          expect.objectContaining({ journalId: 'journal-1', lineNumber: 1, accountId: 'cash', debit: 150, credit: 0 }),
+          expect.objectContaining({ lineNumber: 2, accountId: 'expense', debit: 25.5 }),
+          expect.objectContaining({ lineNumber: 3, accountId: 'equity', debit: 0, credit: 175.5 }),
+        ],
+      });
+      expect(tx.finJournal.update).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 'journal-1' },
+        data: expect.objectContaining({ description: 'Corrected', totalDebits: 175.5, totalCredits: 175.5 }),
+      }));
+      expect(writeAudit).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'UPDATE', entityId: 'journal-1' }));
+    });
+
+    it('rejects unbalanced replacement lines before touching the database', async () => {
+      await expect(service.update(orgId, 'journal-1', actorId, {
+        lines: [{ accountId: 'cash', debit: 1 }, { accountId: 'equity', credit: 2 }],
+      })).rejects.toThrow('must balance');
+      expect(tx.finJournal.findFirst).not.toHaveBeenCalled();
+    });
+
+    it.each(['POSTED', 'REVERSED'])('never edits or deletes a %s journal', async (status) => {
+      tx.finJournal.findFirst.mockResolvedValue({ ...draft, status });
+
+      await expect(service.update(orgId, 'journal-1', actorId, { description: 'x' })).rejects.toMatchObject({
+        code: 'CONFLICT',
+      });
+      await expect(service.delete(orgId, 'journal-1', actorId)).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(tx.finJournal.update).not.toHaveBeenCalled();
+      expect(tx.finJournal.delete).not.toHaveBeenCalled();
+    });
+
+    it('keeps the reference type and ID paired and unreserved', async () => {
+      tx.finJournal.findFirst.mockResolvedValue(draft);
+
+      await expect(service.update(orgId, 'journal-1', actorId, { referenceType: 'MANUAL' })).rejects.toThrow(
+        'must be provided together'
+      );
+      await expect(
+        service.update(orgId, 'journal-1', actorId, { referenceType: 'sales_invoice', referenceId: 'x' })
+      ).rejects.toThrow('reserved');
+    });
+
+    it('deletes a draft and records it', async () => {
+      tx.finJournal.findFirst.mockResolvedValue(draft);
+
+      await service.delete(orgId, 'journal-1', actorId);
+
+      expect(tx.finJournal.delete).toHaveBeenCalledWith({ where: { id: 'journal-1' } });
+      expect(writeAudit).toHaveBeenCalledWith(tx, expect.objectContaining({
+        action: 'DELETE',
+        oldValues: expect.objectContaining({ journalNumber: 'JE-000001' }),
+      }));
+    });
   });
 
   it('delegates reversal with tenant, actor, and reason intact', async () => {

@@ -684,4 +684,51 @@ describe('OrderService', () => {
       expect.objectContaining({ data: { subtotal: 95, taxAmount: 9.5, total: 104.5 } })
     );
   });
+
+  it('edits a draft order header and lines in one update', async () => {
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'order-1', status: 'DRAFT', customerId: 'customer-1', quoteId: null, taxRate: 10, subtotal: 10, total: 11,
+    }));
+    tx.salesOrder.update.mockResolvedValue(prismaDecimals({ id: 'order-1', customerId: 'customer-2', total: 31.5 }));
+
+    await service.update(orgId, 'order-1', {
+      customerId: 'customer-2',
+      taxRate: 5,
+      lines: [{ productId: 'product-1', quantity: 2, unitPrice: 15 }],
+    }, actorId);
+
+    expect(helpers.assertCustomer).toHaveBeenCalledWith(tx, orgId, 'customer-2');
+    expect(helpers.assertProducts).toHaveBeenCalledWith(tx, orgId, ['product-1']);
+    expect(tx.salesOrderLine.createMany).toHaveBeenCalledWith({
+      data: [expect.objectContaining({ orderId: 'order-1', productId: 'product-1', quantity: 2, total: 30 })],
+    });
+    expect(tx.salesOrder.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        customer: { connect: { id: 'customer-2' } },
+        taxRate: 5,
+        subtotal: 30,
+        taxAmount: 1.5,
+        total: 31.5,
+      }),
+    }));
+  });
+
+  it('keeps the customer of an order converted from a quote', async () => {
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'order-1', status: 'DRAFT', customerId: 'customer-1', quoteId: 'quote-1', taxRate: 0, subtotal: 10, total: 10,
+    }));
+
+    await expect(service.update(orgId, 'order-1', { customerId: 'customer-2' }, actorId)).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    expect(tx.salesOrder.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses to edit an order that is no longer a draft', async () => {
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({ id: 'order-1', status: 'CONFIRMED', taxRate: 0, subtotal: 10, total: 10 }));
+
+    await expect(service.update(orgId, 'order-1', { notes: 'late' }, actorId)).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+  });
 });

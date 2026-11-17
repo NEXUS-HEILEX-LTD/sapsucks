@@ -1,8 +1,10 @@
 import type { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
+import { businessDateFor } from '@/shared/db/erp';
 import {
   ageBalance,
   balanceAsOf,
+  daysPastDue,
   emptyAgingBuckets,
   type AgingBuckets,
 } from '@/modules/finance/receivables/service';
@@ -16,11 +18,13 @@ interface ListOptions {
 
 export class PayablesService {
   async list(orgId: string, options: ListOptions) {
+    // Due dates are calendar days: a payable is overdue from the day after it is due.
+    const today = await businessDateFor(db, orgId);
     const where: Prisma.FinApEntryWhereInput = {
       orgId,
       balance: { gt: 0 },
       ...(options.vendorId ? { vendorId: options.vendorId } : {}),
-      ...(options.overdue ? { dueDate: { lt: new Date() } } : {}),
+      ...(options.overdue ? { dueDate: { lt: today } } : {}),
     };
     const [data, total] = await Promise.all([
       db.finApEntry.findMany({
@@ -33,7 +37,7 @@ export class PayablesService {
       db.finApEntry.count({ where }),
     ]);
     return {
-      data: data.map((row) => ({ ...row, daysPastDue: Math.max(0, Math.floor((Date.now() - row.dueDate.getTime()) / 86_400_000)) })),
+      data: data.map((row) => ({ ...row, daysPastDue: daysPastDue(row.dueDate, today) })),
       total,
       page: options.page,
       pageSize: options.pageSize,

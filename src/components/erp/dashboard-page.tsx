@@ -7,7 +7,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { hasPermission } from '@/core/permissions';
 import { ErrorState, MetricCard, PageHeader, StatusBadge } from './page-primitives';
-import { formatDate, formatMoney, formatNumber, normalizeRows, resolvePath, valueAt } from './utils';
+import { addDaysIso, calendarDate, endOfCalendarDate, formatDate, formatMoney, formatNumber, normalizeRows, resolvePath, todayIso, valueAt } from './utils';
 
 function firstValue(source: unknown, paths: string[], fallback: unknown = 0): unknown {
   for (const path of paths) {
@@ -17,25 +17,17 @@ function firstValue(source: unknown, paths: string[], fallback: unknown = 0): un
   return fallback;
 }
 
-function isoDate(date: Date) {
-  return date.toISOString().slice(0, 10);
-}
-
 export function DashboardPage() {
   const { user } = useAuth();
   const { currency } = useOrganizationPreferences();
   const can = (permission: string) => hasPermission(user?.permissions ?? [], permission);
-  const defaultFrom = useMemo(() => {
-    const date = new Date();
-    date.setDate(date.getDate() - 30);
-    return isoDate(date);
-  }, []);
+  const defaultFrom = useMemo(() => addDaysIso(todayIso(), -30), []);
   const [fromDate, setFromDate] = useState(defaultFrom);
-  const [toDate, setToDate] = useState(isoDate(new Date()));
+  const [toDate, setToDate] = useState(todayIso);
   const summaryProcedure = resolvePath(trpc, 'dashboard.summary') as any;
   const activityProcedure = resolvePath(trpc, 'dashboard.activity') as any;
   const summary = summaryProcedure.useQuery(
-    { fromDate: fromDate ? new Date(`${fromDate}T00:00:00`) : undefined, toDate: toDate ? new Date(`${toDate}T23:59:59`) : undefined },
+    { fromDate: fromDate ? calendarDate(fromDate) : undefined, toDate: toDate ? endOfCalendarDate(toDate) : undefined },
     { retry: false },
   );
   const canReadAudit = can('audit.read');

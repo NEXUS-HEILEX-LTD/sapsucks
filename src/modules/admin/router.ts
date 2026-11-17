@@ -6,6 +6,15 @@ import { DomainError } from '@/shared/domain';
 import { writeAudit } from '@/shared/db/erp';
 import { passwordStrengthError } from '@/core/auth/password';
 import { AdminUserService, isSupportedPermission } from './user-service';
+import { isValidTimeZone } from '@/shared/business-date';
+
+function isSupportedLocale(locale: string): boolean {
+  try {
+    return Intl.NumberFormat.supportedLocalesOf([locale]).length === 1;
+  } catch {
+    return false;
+  }
+}
 
 const roleSchema = z.enum(['OWNER', 'ADMIN', 'SALES_MANAGER', 'SALES_REP', 'WAREHOUSE', 'ACCOUNTANT', 'VIEWER']);
 const documentPrefixSchema = z
@@ -30,8 +39,8 @@ const settingsSchema = z.object({
     .regex(/^[A-Za-z]{3}$/, 'Currency must be a three-letter ISO code')
     .transform((currency) => currency.toUpperCase())
     .optional(),
-  locale: z.string().min(2).optional(),
-  timezone: z.string().min(1).optional(),
+  locale: z.string().trim().min(2).refine(isSupportedLocale, 'Unsupported locale').optional(),
+  timezone: z.string().trim().min(1).refine(isValidTimeZone, 'Unknown time zone').optional(),
   fiscalYearStartMonth: z.number().int().min(1).max(12).optional(),
   taxRate: z.number().min(0).max(100).optional(),
   defaultWarehouseId: z.string().nullable().optional(),

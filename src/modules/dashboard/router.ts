@@ -5,6 +5,7 @@ import { getEffectivePermissions, hasPermission } from '@/core/permissions';
 import { db } from '@/shared/db/client';
 import { roundMoney, sumDecimals, toDecimal, type Decimal } from '@/shared/money';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
+import { businessDateFor } from '@/shared/db/erp';
 
 /**
  * Active products with a reorder level whose available quantity across all warehouses (on hand
@@ -47,9 +48,9 @@ export const dashboardRouter = createTRPCRouter({
       const canReadReceivables = can('finance.receivables.read');
       const canReadPayables = can('finance.payables.read');
       const canReadPurchaseOrders = can('purchasing.purchase-orders.read');
-      const now = new Date();
-      const dueSoon = new Date(now);
-      dueSoon.setDate(dueSoon.getDate() + 30);
+      // Due dates are calendar days; overdue means due before today in the organization's zone.
+      const today = await businessDateFor(db, orgId);
+      const dueSoon = new Date(today.getTime() + 30 * 86_400_000);
       const date = input.fromDate || input.toDate
         ? { ...(input.fromDate ? { gte: input.fromDate } : {}), ...(input.toDate ? { lte: input.toDate } : {}) }
         : undefined;
@@ -102,7 +103,7 @@ export const dashboardRouter = createTRPCRouter({
           ? db.finArEntry.aggregate({ where: { orgId, balance: { gt: 0 } }, _sum: { balance: true } })
           : Promise.resolve({ _sum: { balance: null } }),
         canReadReceivables
-          ? db.finArEntry.aggregate({ where: { orgId, balance: { gt: 0 }, dueDate: { lt: now } }, _sum: { balance: true } })
+          ? db.finArEntry.aggregate({ where: { orgId, balance: { gt: 0 }, dueDate: { lt: today } }, _sum: { balance: true } })
           : Promise.resolve({ _sum: { balance: null } }),
         canReadPayables
           ? db.finApEntry.aggregate({ where: { orgId, balance: { gt: 0 } }, _sum: { balance: true } })

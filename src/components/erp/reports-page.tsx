@@ -6,7 +6,7 @@ import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { DataTable, EmptyState, ErrorState, LoadingTable, PageHeader, PrimaryButton, SecondaryButton } from './page-primitives';
 import { LookupSelect } from './lookup-select';
 import type { ColumnConfig } from './types';
-import { formatMoney, humanize, normalizeRows, resolvePath } from './utils';
+import { addMonthsIso, calendarDate, endOfCalendarDate, formatMoney, humanize, normalizeRows, resolvePath, todayIso } from './utils';
 
 interface ReportDefinition {
   key: 'trialBalance' | 'generalLedger' | 'balanceSheet' | 'incomeStatement' | 'cashFlow' | 'salesSummary' | 'inventoryValuation' | 'taxSummary' | 'arAging' | 'apAging' | 'reconciliation';
@@ -34,10 +34,6 @@ const reports: ReportDefinition[] = [
 
 // Report fields that carry money (served as exact decimal strings).
 const MONEY_KEY = /amount|balance|debit|credit|revenue|expense|total|value|tax|paid|earnings|income|inflow|outflow|cash|cost|current|days|over90|difference|receivable|payable|unapplied/i;
-
-function isoDate(date: Date) {
-  return date.toISOString().slice(0, 10);
-}
 
 function csvValue(value: unknown) {
   const raw = value === null || value === undefined ? '' : String(value);
@@ -167,22 +163,23 @@ function reportSummary(data: unknown): Array<[string, unknown]> {
 
 export function ReportsPage() {
   const { currency } = useOrganizationPreferences();
-  const start = useMemo(() => {
-    const date = new Date();
-    date.setMonth(date.getMonth() - 1);
-    return isoDate(date);
-  }, []);
+  const start = useMemo(() => addMonthsIso(todayIso(), -1), []);
   const [selected, setSelected] = useState<ReportDefinition['key']>('trialBalance');
   const [fromDate, setFromDate] = useState(start);
-  const [toDate, setToDate] = useState(isoDate(new Date()));
+  const [toDate, setToDate] = useState(todayIso);
   const [accountId, setAccountId] = useState('');
   const selectedReport = reports.find((report) => report.key === selected)!;
   const procedure = resolvePath(trpc, `finance.reports.${selected}`) as any;
+  // Report dates are calendar days; "to" and "as of" include the whole day.
+  const range = {
+    fromDate: fromDate ? calendarDate(fromDate) : undefined,
+    toDate: toDate ? endOfCalendarDate(toDate) : undefined,
+  };
   const input = selectedReport.current ? undefined : selectedReport.asOf
-    ? { asOf: toDate ? new Date(`${toDate}T23:59:59`) : undefined }
+    ? { asOf: toDate ? endOfCalendarDate(toDate) : undefined }
     : selectedReport.needsAccount
-      ? { accountId, fromDate: fromDate ? new Date(`${fromDate}T00:00:00`) : undefined, toDate: toDate ? new Date(`${toDate}T23:59:59`) : undefined }
-      : { fromDate: fromDate ? new Date(`${fromDate}T00:00:00`) : undefined, toDate: toDate ? new Date(`${toDate}T23:59:59`) : undefined };
+      ? { accountId, ...range }
+      : range;
   const report = procedure.useQuery(input, { enabled: !selectedReport.needsAccount || Boolean(accountId), retry: false });
   const rows: ReportRow[] = reportRows(selected, report.data).map((row) => ({ ...row, currency }));
   const firstRow = rows[0] ?? {};
@@ -207,7 +204,7 @@ export function ReportsPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${selected}-${isoDate(new Date())}.csv`;
+    link.download = `${selected}-${todayIso()}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };

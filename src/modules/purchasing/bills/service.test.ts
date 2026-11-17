@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => {
 
 const integrationMocks = vi.hoisted(() => ({
   assertBaseCurrency: vi.fn(),
+  businessDateFor: vi.fn(),
   getAccountsByCode: vi.fn(),
   postJournal: vi.fn(),
   reverseJournal: vi.fn(),
@@ -46,6 +47,7 @@ vi.mock('@/modules/finance/posting', () => ({
 
 vi.mock('@/shared/db/erp', () => ({
   assertBaseCurrency: integrationMocks.assertBaseCurrency,
+  businessDateFor: integrationMocks.businessDateFor,
   writeAudit: integrationMocks.writeAudit,
 }));
 
@@ -91,6 +93,10 @@ describe('BillService', () => {
       status: 'RECEIVED',
     });
     integrationMocks.assertBaseCurrency.mockResolvedValue('USD');
+    integrationMocks.businessDateFor.mockImplementation(async () => {
+      const now = new Date();
+      return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    });
     integrationMocks.getAccountsByCode.mockResolvedValue(
       new Map([
         ['2200', { id: 'grni-account' }],

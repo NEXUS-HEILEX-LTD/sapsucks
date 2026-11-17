@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/shared/db/client', () => ({
   db: {
+    organization: { findUnique: vi.fn(async () => ({ settings: { timezone: 'UTC' } })) },
     finApEntry: { findMany: vi.fn(), count: vi.fn() },
   },
 }));

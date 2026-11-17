@@ -4,6 +4,7 @@ const erp = vi.hoisted(() => ({
   assertBaseCurrency: vi.fn(),
   assertCustomer: vi.fn(),
   assertProducts: vi.fn(),
+  businessDateFor: vi.fn(),
   nextDocumentNumber: vi.fn(),
   writeAudit: vi.fn(),
 }));
@@ -54,6 +55,10 @@ describe('InvoiceService', () => {
   let service: InvoiceService;
 
   beforeEach(() => {
+    erp.businessDateFor.mockImplementation(async () => {
+      const now = new Date();
+      return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    });
     service = new InvoiceService();
     vi.clearAllMocks();
     erp.assertBaseCurrency.mockResolvedValue('USD');
@@ -81,16 +86,40 @@ describe('InvoiceService', () => {
     ));
   });
 
-  it('rejects past-due invoices before opening a transaction', async () => {
+  it('rejects due dates before the organization\'s current calendar day', async () => {
+    erp.businessDateFor.mockResolvedValue(new Date('2026-11-17T00:00:00.000Z'));
     await expect(
       service.create(orgId, {
         customerId: 'customer-1',
         orderId: 'order-1',
-        dueDate: new Date('2000-01-01T00:00:00.000Z'),
+        dueDate: new Date('2026-11-16T23:00:00.000Z'),
         lines: [{ productId: 'product-1', quantity: 1, unitPrice: 10 }],
       })
     ).rejects.toThrow('Due date cannot be in the past');
     expect(erp.assertCustomer).not.toHaveBeenCalled();
+  });
+
+  it('dates invoices on the organization\'s calendar day and accepts a same-day due date', async () => {
+    erp.businessDateFor.mockResolvedValue(new Date('2026-11-17T00:00:00.000Z'));
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'order-1', customerId: 'customer-1', status: 'SHIPPED', invoices: [],
+      lines: [{ productId: 'product-1', quantity: 1, quantityFulfilled: 1, unitPrice: 10, discount: 0 }],
+    }));
+    tx.salesInvoice.create.mockResolvedValue({ id: 'invoice-1' });
+
+    await service.create(orgId, {
+      customerId: 'customer-1',
+      orderId: 'order-1',
+      dueDate: new Date('2026-11-17T00:00:00.000Z'),
+      lines: [{ productId: 'product-1', quantity: 1, unitPrice: 10 }],
+    });
+
+    expect(tx.salesInvoice.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        issueDate: new Date('2026-11-17T00:00:00.000Z'),
+        dueDate: new Date('2026-11-17T00:00:00.000Z'),
+      }),
+    }));
   });
 
   it('creates a tenant-validated draft with canonical totals and audit data', async () => {

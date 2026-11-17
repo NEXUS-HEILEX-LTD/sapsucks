@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { DomainError } from '@/shared/domain';
+import { businessDate, organizationTimeZone } from '@/shared/business-date';
 
 export type TransactionClient = Prisma.TransactionClient;
 
@@ -53,6 +54,19 @@ export async function assertBaseCurrency(
     );
   }
   return baseCurrency;
+}
+
+/** Today's calendar date in the organization's time zone, as a UTC-midnight Date. */
+export async function businessDateFor(
+  tx: TransactionClient,
+  orgId: string,
+  now: Date = new Date()
+): Promise<Date> {
+  const organization = await tx.organization.findUnique({
+    where: { id: orgId },
+    select: { settings: true },
+  });
+  return businessDate(now, organizationTimeZone(organization?.settings));
 }
 
 export async function nextDocumentNumber(

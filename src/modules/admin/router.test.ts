@@ -112,6 +112,8 @@ describe('admin organization settings', () => {
     { settings: { documentPrefixes: { invoice: 'TOO-LONG-123' } } },
     { settings: { documentPrefixes: { journal: 'JE' } } },
     { settings: { unsupportedSetting: true } },
+    { settings: { timezone: 'Mars/Olympus_Mons' } },
+    { settings: { locale: 'not a locale' } },
   ])('rejects invalid or unknown settings input %#', async (input) => {
     await expect(
       createCaller(ownerContext()).organization.update(input as never)

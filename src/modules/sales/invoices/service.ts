@@ -11,11 +11,13 @@ import {
   assertCustomer,
   assertBaseCurrency,
   assertProducts,
+  businessDateFor,
   nextDocumentNumber,
   writeAudit,
 } from '@/shared/db/erp';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
+import { calendarDay } from '@/shared/business-date';
 
 export interface InvoiceLineInput {
   productId: string;
@@ -67,13 +69,14 @@ const transactionOptions = {
 
 export class InvoiceService {
   async create(orgId: string, input: CreateInvoiceInput, actorId?: string) {
-    const issueDate = new Date();
-    issueDate.setHours(0, 0, 0, 0);
-    if (input.dueDate < issueDate) {
-      throw new DomainError('Due date cannot be in the past');
-    }
     const totals = calculateDocumentTotals(input.lines, input.taxRate ?? 0);
+    const dueDate = calendarDay(input.dueDate);
     return db.$transaction(async (tx) => {
+      // The issue date is today's calendar date in the organization's time zone.
+      const issueDate = await businessDateFor(tx, orgId);
+      if (dueDate < issueDate) {
+        throw new DomainError('Due date cannot be in the past');
+      }
       const currency = await assertBaseCurrency(tx, orgId, input.currency);
       await assertCustomer(tx, orgId, input.customerId);
       await assertProducts(tx, orgId, input.lines.map((line) => line.productId));
@@ -112,7 +115,7 @@ export class InvoiceService {
           orderId: input.orderId,
           invoiceNumber,
           issueDate,
-          dueDate: input.dueDate,
+          dueDate,
           currency,
           taxRate: totals.taxRate,
           notes: input.notes,
@@ -373,10 +376,11 @@ export class InvoiceService {
       const invoice = await tx.salesInvoice.findFirst({ where: { id, orgId } });
       if (!invoice) throw new DomainError('Invoice not found', 'NOT_FOUND');
       if (invoice.status !== 'DRAFT') throw new DomainError('Only draft invoices can be edited', 'CONFLICT');
-      if (input.dueDate && input.dueDate < invoice.issueDate) {
+      const dueDate = input.dueDate ? calendarDay(input.dueDate) : undefined;
+      if (dueDate && dueDate < calendarDay(invoice.issueDate)) {
         throw new DomainError('Due date cannot be before the issue date');
       }
-      const data: Prisma.SalesInvoiceUpdateInput = { dueDate: input.dueDate, notes: input.notes };
+      const data: Prisma.SalesInvoiceUpdateInput = { dueDate, notes: input.notes };
       if (input.taxRate !== undefined) {
         const retaxed = retaxDocument(invoice.subtotal, input.taxRate);
         data.taxRate = retaxed.taxRate;

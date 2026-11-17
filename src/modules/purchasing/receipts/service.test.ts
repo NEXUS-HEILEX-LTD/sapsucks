@@ -7,6 +7,7 @@ const inventoryMocks = vi.hoisted(() => ({
 }));
 
 const accountingMocks = vi.hoisted(() => ({
+  businessDateFor: vi.fn(async () => new Date('2026-11-17T00:00:00.000Z')),
   getAccountsByCode: vi.fn(),
   postJournal: vi.fn(),
   reverseJournal: vi.fn(),
@@ -59,6 +60,7 @@ vi.mock('@/modules/finance/posting', () => ({
 }));
 
 vi.mock('@/shared/db/erp', () => ({
+  businessDateFor: accountingMocks.businessDateFor,
   writeAudit: accountingMocks.writeAudit,
 }));
 
@@ -395,5 +397,20 @@ describe('ReceiptService', () => {
     ).rejects.toThrow('later valued stock movement');
     expect(inventoryMocks.applyOnHandDelta).not.toHaveBeenCalled();
     expect(accountingMocks.reverseJournal).not.toHaveBeenCalled();
+  });
+
+  it('dates a receipt without a received date on the organization\'s calendar day', async () => {
+    await service.create('org-1', 'user-1', {
+      orderId: 'po-1',
+      lines: [{ orderLineId: 'line-1', quantity: 1 }],
+    });
+
+    expect(mocks.tx.purReceipt.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ receivedAt: new Date('2026-11-17T00:00:00.000Z') }),
+    });
+    expect(accountingMocks.postJournal).toHaveBeenCalledWith(
+      mocks.tx,
+      expect.objectContaining({ date: new Date('2026-11-17T00:00:00.000Z') })
+    );
   });
 });

@@ -16,6 +16,7 @@ vi.mock('@/shared/db/client', () => ({
     purOrder: { count: vi.fn() },
     invStock: { count: vi.fn(), findMany: vi.fn() },
     $queryRaw: vi.fn(),
+    organization: { findUnique: vi.fn(async () => ({ settings: { timezone: 'UTC' } })) },
     auditLog: { findMany: vi.fn() },
   },
 }));

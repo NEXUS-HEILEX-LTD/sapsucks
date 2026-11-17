@@ -13,7 +13,7 @@ import {
   postJournal,
   reverseJournal,
 } from '@/modules/finance/posting';
-import { writeAudit } from '@/shared/db/erp';
+import { businessDateFor, writeAudit } from '@/shared/db/erp';
 
 interface CreateReceiptInput {
   orderId: string;
@@ -67,7 +67,8 @@ export class ReceiptService {
     );
 
     return db.$transaction(async (tx) => {
-      const receivedAt = input.receivedAt ?? new Date();
+      // The received date is a calendar day; by default today in the organization's time zone.
+      const receivedAt = input.receivedAt ?? await businessDateFor(tx, orgId);
       const [order, receiver] = await Promise.all([
         tx.purOrder.findUnique({
           where: { id: input.orderId, orgId },

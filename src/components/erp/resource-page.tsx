@@ -26,7 +26,7 @@ import {
   purchaseOrderLineLabel,
   sortedOrderLines,
 } from './purchase-order-lines';
-import { formatDate, formatMoney, humanize, normalizeRows, resolvePath, totalPages, totalRows, valueAt } from './utils';
+import { calendarDate, formatDate, formatMoney, humanize, normalizeRows, resolvePath, totalPages, totalRows, valueAt } from './utils';
 
 type FieldValue = string | number | boolean;
 type FormValues = Record<string, FieldValue>;
@@ -94,7 +94,8 @@ function parsedValue(field: FieldConfig, raw: string | number | boolean): unknow
   if (field.kind === 'boolean') return Boolean(raw);
   if (raw === '' || raw === undefined) return field.nullable ? null : undefined;
   if (field.kind === 'number') return Number(raw);
-  if (field.kind === 'date') return new Date(`${String(raw)}T00:00:00`);
+  // Date fields are calendar dates, sent as UTC midnight of the chosen day.
+  if (field.kind === 'date') return calendarDate(String(raw));
   return raw;
 }
 

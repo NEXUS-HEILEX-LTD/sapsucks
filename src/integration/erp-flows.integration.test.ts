@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { afterAll, describe, expect, it } from 'vitest';
 import { db } from '@/shared/db/client';
+import { businessDate } from '@/shared/business-date';
 import { appRouter } from '@/server/trpc/root';
 import { createCallerFactory, type Context } from '@/server/trpc/trpc';
 
@@ -871,9 +872,7 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(cashFlow.netCashFlow.toFixed(2)).toBe('1270.00');
     expect(cashFlow.closingCash.minus(cashFlow.openingCash).toFixed(2)).toBe('1270.00');
 
-    // TODO(item 12): invoice issue dates still use the server's local midnight, which can be the
-    // previous UTC day; start the window a day early until business dates use the org time zone.
-    const tax = await caller.finance.reports.taxSummary({ fromDate: new Date(today.getTime() - 86_400_000) });
+    const tax = await caller.finance.reports.taxSummary({ fromDate: today });
     expect(tax.outputTax.toFixed(2)).toBe('9.60');
     expect(tax.inputTax.toFixed(2)).toBe('1.60');
     expect(tax.rates.map((rate) => [
@@ -937,6 +936,72 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     await expect(caller.inventory.products.update({ id: plenty.id, reorderLevel: -1 })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
+  });
+
+  it('dates invoices, receipts, bills and journals on the organization calendar day', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-dates-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Dates Owner',
+      orgName: `Dates Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+    // UTC+14: for most of every UTC day the organization's date is already tomorrow.
+    const timeZone = 'Pacific/Kiritimati';
+    await caller.admin.organization.update({ settings: { timezone: timeZone } });
+    expect(await caller.auth.preferences()).toMatchObject({ timezone: timeZone });
+    const today = businessDate(new Date(), timeZone);
+
+    const warehouse = await caller.inventory.warehouses.create({ code: `DT-${runId.slice(0, 8)}`, name: 'Dates WH' });
+    const product = await caller.inventory.products.create({ sku: `DT-${runId}`, name: 'Dated Widget', cost: 2 });
+    const customer = await caller.sales.customers.create({ name: 'Dated Customer' });
+    const vendor = await caller.purchasing.vendors.create({ code: `DTV-${runId.slice(0, 8)}`, name: 'Dated Vendor' });
+    await caller.inventory.stock.adjust({ warehouseId: warehouse.id, productId: product.id, quantity: 3, type: 'IN' });
+    const order = await caller.sales.orders.create({
+      customerId: customer.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: product.id, quantity: 1, unitPrice: 9 }],
+    });
+    await caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' });
+    await caller.sales.orders.updateStatus({ id: order.id, status: 'SHIPPED' });
+    // A due date of the organization's today is accepted (not "in the past").
+    const invoice = await caller.sales.invoices.createFromOrder({ orderId: order.id, dueDate: today });
+    expect(invoice.issueDate.toISOString()).toBe(today.toISOString());
+    await caller.sales.invoices.updateStatus({ id: invoice.id, status: 'SENT' });
+
+    const purchaseOrder = await caller.purchasing.purchaseOrders.create({
+      vendorId: vendor.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: product.id, quantity: 1, unitCost: 2 }],
+    });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'PENDING' });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'APPROVED' });
+    const { receipt } = await caller.purchasing.receipts.create({
+      orderId: purchaseOrder.id,
+      lines: [{ orderLineId: purchaseOrder.lines[0].id, quantity: 1 }],
+    });
+    expect(receipt.receivedAt.toISOString()).toBe(today.toISOString());
+    const bill = await caller.purchasing.bills.create({
+      vendorId: vendor.id,
+      orderId: purchaseOrder.id,
+      billNumber: `DT-${runId}`,
+      dueDate: today,
+      lines: [{ orderLineId: purchaseOrder.lines[0].id, quantity: 1, unitCost: 2 }],
+    });
+    expect(bill.issueDate.toISOString()).toBe(today.toISOString());
+
+    // Every journal the workflows posted (stock, shipment, invoice, receipt, bill) is dated today.
+    const journals = await db.finJournal.findMany({ where: { orgId }, select: { date: true, referenceType: true } });
+    expect(journals.length).toBeGreaterThanOrEqual(5);
+    expect(new Set(journals.map((journal) => journal.date.toISOString()))).toEqual(new Set([today.toISOString()]));
+
+    // Due today is not overdue yet, in lists and in the automatic statuses.
+    expect((await caller.finance.receivables.list({ overdue: true })).total).toBe(0);
+    expect((await caller.sales.invoices.getById({ id: invoice.id })).status).toBe('SENT');
+    expect((await caller.purchasing.bills.getById({ id: bill.id })).status).toBe('RECEIVED');
   });
 
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {

@@ -2,11 +2,12 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
+import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { hasPermission } from '@/core/permissions';
-import { initials } from './utils';
+import { configureFormatting, initials } from './utils';
 
 interface NavItem {
   label: string;
@@ -88,6 +89,19 @@ function ShellSkeleton() {
       </div>
     </div>
   );
+}
+
+/**
+ * Renders pages only once the organization's locale and time zone are known, so every number and
+ * date is formatted with them; pages remount if the settings change.
+ */
+function OrganizationFormatting({ children }: { children: React.ReactNode }) {
+  const { locale, timezone, isLoading } = useOrganizationPreferences();
+  if (isLoading) {
+    return <div className="h-8 w-48 animate-pulse rounded bg-slate-200" aria-label="Loading workspace settings" />;
+  }
+  configureFormatting({ locale, timeZone: timezone });
+  return <Fragment key={`${locale}|${timezone}`}>{children}</Fragment>;
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -265,7 +279,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">{children}</main>
+        <main className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          <OrganizationFormatting>{children}</OrganizationFormatting>
+        </main>
       </div>
     </div>
   );

@@ -40,6 +40,11 @@ export function businessDate(now: Date, timeZone: string): Date {
   return new Date(Date.UTC(part('year'), part('month') - 1, part('day')));
 }
 
+/** The calendar date (UTC midnight) of a date-only value, whatever its time part. */
+export function calendarDay(value: Date): Date {
+  return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
+}
+
 export function addDays(date: Date, days: number): Date {
   return new Date(date.getTime() + days * DAY_MS);
 }

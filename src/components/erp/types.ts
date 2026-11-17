@@ -51,7 +51,8 @@ export interface FieldConfig {
 export interface ColumnConfig {
   key: string;
   label: string;
-  format?: 'text' | 'money' | 'date' | 'datetime' | 'status' | 'boolean' | 'quantity';
+  /** 'date' is a calendar date; 'instantDate' is the day of a timestamp in the organization's zone. */
+  format?: 'text' | 'money' | 'date' | 'instantDate' | 'datetime' | 'status' | 'boolean' | 'quantity';
   secondaryKey?: string;
   align?: 'left' | 'right';
 }

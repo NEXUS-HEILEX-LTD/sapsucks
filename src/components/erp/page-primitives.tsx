@@ -2,7 +2,7 @@
 
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { formatDate, formatMoney, formatNumber, humanize, valueAt } from './utils';
+import { formatDate, formatInstantDate, formatMoney, formatNumber, humanize, valueAt } from './utils';
 import type { ColumnConfig } from './types';
 
 export function PageHeader({
@@ -117,6 +117,9 @@ function CellValue({ row, column }: { row: Record<string, any>; column: ColumnCo
       break;
     case 'date':
       display = formatDate(value);
+      break;
+    case 'instantDate':
+      display = formatInstantDate(value);
       break;
     case 'datetime':
       display = formatDate(value, true);

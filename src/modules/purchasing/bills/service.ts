@@ -3,7 +3,8 @@ import { db } from '@/shared/db/client';
 import { decimal } from '@/modules/inventory/stock/operations';
 import { calculatePurchaseTotals, DomainError } from '@/shared/domain';
 import { roundUnit } from '@/shared/money';
-import { assertBaseCurrency, writeAudit } from '@/shared/db/erp';
+import { assertBaseCurrency, businessDateFor, writeAudit } from '@/shared/db/erp';
+import { calendarDay } from '@/shared/business-date';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 
@@ -57,12 +58,6 @@ const billInclude = {
   paymentApplications: { include: { payment: true } },
 } as const;
 
-function startOfUtcDay(value: Date): Date {
-  return new Date(
-    Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate())
-  );
-}
-
 export class BillService {
   async create(orgId: string, input: CreateBillInput, actorId: string) {
     if (!input.billNumber.trim()) throw new DomainError('Bill number is required');
@@ -89,13 +84,17 @@ export class BillService {
       throw new DomainError('Tax rate must be between 0 and 100');
     }
 
-    const issueDate = startOfUtcDay(input.issueDate ?? new Date());
-    const dueDate = startOfUtcDay(input.dueDate);
-    if (dueDate < issueDate) {
+    const dueDate = calendarDay(input.dueDate);
+    if (input.issueDate && dueDate < calendarDay(input.issueDate)) {
       throw new DomainError('Due date cannot be before issue date');
     }
 
     return db.$transaction(async (tx) => {
+      // Bill dates are calendar days; the default issue date is today in the organization's zone.
+      const issueDate = input.issueDate ? calendarDay(input.issueDate) : await businessDateFor(tx, orgId);
+      if (dueDate < issueDate) {
+        throw new DomainError('Due date cannot be before issue date');
+      }
       const [vendor, order] = await Promise.all([
         tx.purVendor.findFirst({
           where: {

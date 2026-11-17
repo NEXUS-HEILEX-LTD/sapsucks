@@ -3,6 +3,7 @@ import { DomainError } from '@/shared/domain';
 import { roundMoney, sumDecimals, type DecimalValue } from '@/shared/money';
 import {
   assertAccounts,
+  businessDateFor,
   nextDocumentNumber,
   type TransactionClient,
   writeAudit,
@@ -85,11 +86,13 @@ export async function postJournal(
   await assertAccounts(tx, input.orgId, lines.map((line) => line.accountId));
   const journalNumber = await nextDocumentNumber(tx, input.orgId, 'FIN_JOURNAL', 'JE');
   const status = input.status ?? 'POSTED';
+  // Journal dates are calendar days; without one, use today in the organization's time zone.
+  const date = input.date ?? await businessDateFor(tx, input.orgId);
   const journal = await tx.finJournal.create({
     data: {
       orgId: input.orgId,
       journalNumber,
-      date: input.date ?? new Date(),
+      date,
       status,
       description: input.description,
       referenceType: input.referenceType,
@@ -142,7 +145,6 @@ export async function reverseJournal(
   const reversal = await postJournal(tx, {
     orgId,
     createdBy,
-    date: new Date(),
     description: `Reversal of ${original.journalNumber}: ${reason}`,
     referenceType: 'JOURNAL_REVERSAL',
     referenceId: original.id,

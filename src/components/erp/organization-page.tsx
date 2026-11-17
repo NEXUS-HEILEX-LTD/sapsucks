@@ -26,6 +26,7 @@ export function OrganizationPage() {
   const updateProcedure = resolvePath(trpc, 'admin.organization.update') as any;
   const organization = getProcedure.useQuery(undefined, { retry: false });
   const update = updateProcedure.useMutation({ retry: false });
+  const utils = trpc.useUtils();
   const [saved, setSaved] = useState(false);
   const canUpdate = hasPermission(user?.permissions ?? [], 'settings.update');
   const [form, setForm] = useState({
@@ -81,6 +82,8 @@ export function OrganizationPage() {
     });
     setSaved(true);
     await organization.refetch();
+    // Locale, time zone and defaults apply to the whole workspace.
+    await utils.auth.preferences.invalidate();
   };
 
   return (
@@ -126,7 +129,7 @@ export function OrganizationPage() {
           <aside className="h-fit xl:sticky xl:top-24">
             <section className="erp-card p-5">
               <h2 className="font-semibold text-slate-950">Save settings</h2>
-              <p className="mt-2 text-sm leading-6 text-slate-500">Changes apply to new transactions and report formatting. Existing document numbers are not rewritten.</p>
+              <p className="mt-2 text-sm leading-6 text-slate-500">Locale and time zone apply to how amounts and dates are shown and to which day counts as today. Defaults apply to new documents. Existing document numbers are not rewritten.</p>
               {saved ? <p className="mt-4 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800" role="status">Settings saved successfully.</p> : null}
               {update.error ? <p className="mt-4 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-800" role="alert">{update.error.message}</p> : null}
               <div className="mt-5 flex gap-2">

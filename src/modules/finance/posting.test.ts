@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const helpers = vi.hoisted(() => ({
   assertAccounts: vi.fn(),
+  businessDateFor: vi.fn(),
   nextDocumentNumber: vi.fn(),
   writeAudit: vi.fn(),
 }));
@@ -21,6 +22,7 @@ describe('finance posting engine', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     helpers.nextDocumentNumber.mockResolvedValue('JE-000123');
+    helpers.businessDateFor.mockResolvedValue(new Date('2026-11-17T00:00:00.000Z'));
   });
 
   it('resolves required active accounts inside the tenant', async () => {

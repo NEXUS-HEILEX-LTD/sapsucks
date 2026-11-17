@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
+import { businessDateFor } from '@/shared/db/erp';
 import { sumDecimals, toDecimal, type Decimal, type DecimalValue } from '@/shared/money';
 
 interface ListOptions {
@@ -27,6 +28,12 @@ export function emptyAgingBuckets(): AgingBuckets {
     over90: toDecimal(0),
     total: toDecimal(0),
   };
+}
+
+/** Whole calendar days a due date lies before today (0 when not yet due). */
+export function daysPastDue(dueDate: Date, today: Date): number {
+  const due = Date.UTC(dueDate.getUTCFullYear(), dueDate.getUTCMonth(), dueDate.getUTCDate());
+  return Math.max(0, Math.round((today.getTime() - due) / 86_400_000));
 }
 
 export function ageBalance(dueDate: Date, balance: DecimalValue, asOf: Date, buckets: AgingBuckets) {
@@ -67,11 +74,13 @@ export function balanceAsOf(
 
 export class ReceivablesService {
   async list(orgId: string, options: ListOptions) {
+    // Due dates are calendar days: a receivable is overdue from the day after it is due.
+    const today = await businessDateFor(db, orgId);
     const where: Prisma.FinArEntryWhereInput = {
       orgId,
       balance: { gt: 0 },
       ...(options.customerId ? { customerId: options.customerId } : {}),
-      ...(options.overdue ? { dueDate: { lt: new Date() } } : {}),
+      ...(options.overdue ? { dueDate: { lt: today } } : {}),
     };
     const [data, total] = await Promise.all([
       db.finArEntry.findMany({
@@ -84,7 +93,7 @@ export class ReceivablesService {
       db.finArEntry.count({ where }),
     ]);
     return {
-      data: data.map((row) => ({ ...row, daysPastDue: Math.max(0, Math.floor((Date.now() - row.dueDate.getTime()) / 86_400_000)) })),
+      data: data.map((row) => ({ ...row, daysPastDue: daysPastDue(row.dueDate, today) })),
       total,
       page: options.page,
       pageSize: options.pageSize,

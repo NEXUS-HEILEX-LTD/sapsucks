@@ -1,4 +1,5 @@
 import type { FieldConfig, ResourceConfig, SelectOption } from './types';
+import { addDaysIso, calendarDate, todayIso } from './utils';
 
 const activeOptions: SelectOption[] = [
   { label: 'Active', value: 'true' },
@@ -70,7 +71,7 @@ export const resourceConfigs = {
       { key: 'phone', label: 'Phone' },
       { key: 'priceList.name', label: 'Price list' },
       { key: 'isActive', label: 'Status', format: 'boolean' },
-      { key: 'createdAt', label: 'Created', format: 'date' },
+      { key: 'createdAt', label: 'Created', format: 'instantDate' },
     ],
   },
   quotes: {
@@ -131,7 +132,7 @@ export const resourceConfigs = {
       { key: 'orderNumber', label: 'Order' },
       { key: 'customer.name', label: 'Customer' },
       { key: 'status', label: 'Status', format: 'status' },
-      { key: 'createdAt', label: 'Ordered', format: 'date' },
+      { key: 'createdAt', label: 'Ordered', format: 'instantDate' },
       { key: 'total', label: 'Total', format: 'money', align: 'right' },
     ],
     rowActions: [
@@ -139,7 +140,7 @@ export const resourceConfigs = {
       { label: 'Ship', procedure: 'sales.orders.updateStatus', input: (row) => ({ id: row.id, status: 'SHIPPED' }), visible: (row) => ['CONFIRMED', 'PROCESSING'].includes(String(row.status)), tone: 'positive' },
       { label: 'Reverse shipment', procedure: 'sales.orders.reverseShipment', input: (row) => ({ id: row.id }), visible: (row) => row.status === 'SHIPPED', tone: 'danger', permission: 'sales.orders.update', confirm: 'Reverse this shipment, restore and re-reserve its stock, and reverse its COGS journal? This is only allowed before delivery or invoicing.', prompt: 'Reason for reversing this shipment:' },
       { label: 'Deliver', procedure: 'sales.orders.updateStatus', input: (row) => ({ id: row.id, status: 'DELIVERED' }), visible: (row) => row.status === 'SHIPPED', tone: 'positive' },
-      { label: 'Invoice', procedure: 'sales.invoices.createFromOrder', input: (row) => { const due = new Date(); due.setDate(due.getDate() + 30); return { orderId: row.id, dueDate: due }; }, visible: (row) => ['SHIPPED', 'DELIVERED'].includes(String(row.status)), tone: 'positive', confirm: 'Create an invoice for this order with net-30 terms?' },
+      { label: 'Invoice', procedure: 'sales.invoices.createFromOrder', input: (row) => ({ orderId: row.id, dueDate: calendarDate(addDaysIso(todayIso(), 30)) }), visible: (row) => ['SHIPPED', 'DELIVERED'].includes(String(row.status)), tone: 'positive', confirm: 'Create an invoice for this order with net-30 terms?' },
       { label: 'Cancel', procedure: 'sales.orders.updateStatus', input: (row) => ({ id: row.id, status: 'CANCELLED' }), visible: (row) => !['DELIVERED', 'CANCELLED'].includes(String(row.status)), tone: 'danger', confirm: 'Cancel this sales order?' },
     ],
   },
@@ -380,7 +381,7 @@ export const resourceConfigs = {
       ],
     },
     columns: [
-      { key: 'receivedAt', label: 'Received', format: 'datetime' },
+      { key: 'receivedAt', label: 'Received', format: 'date' },
       { key: 'order.orderNumber', label: 'Purchase order' },
       { key: 'warehouse.name', label: 'Warehouse' },
       { key: 'receiver.name', label: 'Received by' },
@@ -587,7 +588,7 @@ export const resourceConfigs = {
       { key: 'isActive', label: 'Status', format: 'boolean' },
       { key: 'mustChangePassword', label: 'Change required', format: 'boolean' },
       { key: 'lastLoginAt', label: 'Last login', format: 'datetime' },
-      { key: 'createdAt', label: 'Added', format: 'date' },
+      { key: 'createdAt', label: 'Added', format: 'instantDate' },
     ],
     rowActions: [
       {

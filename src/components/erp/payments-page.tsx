@@ -15,7 +15,7 @@ import {
   openBalanceCents,
   toCents,
 } from './payment-allocation';
-import { formatDate, formatMoney, normalizeRows, resolvePath, totalPages, totalRows } from './utils';
+import { calendarDate, formatDate, formatMoney, normalizeRows, resolvePath, todayIso, totalPages, totalRows } from './utils';
 
 type PaymentKind = 'customer' | 'vendor';
 type Allocations = Record<string, string>;
@@ -38,7 +38,7 @@ function emptyForm() {
     amount: '',
     method: 'BANK_TRANSFER',
     reference: '',
-    date: new Date().toISOString().slice(0, 10),
+    date: todayIso(),
   };
 }
 
@@ -224,7 +224,7 @@ export function PaymentsPage() {
           amount: Number(form.amount),
           method: form.method,
           reference: form.reference || undefined,
-          date: new Date(`${form.date}T12:00:00`),
+          date: calendarDate(form.date),
         };
         if (dialog.kind === 'customer') {
           await customerPayment.mutateAsync({ ...base, customerId: form.partnerId, applications });
@@ -288,7 +288,7 @@ export function PaymentsPage() {
                 { key: 'method', label: 'Method' },
                 { key: 'amount', label: 'Amount', format: 'money', align: 'right' },
                 { key: 'unappliedAmount', label: 'On account', format: 'money', align: 'right' },
-                { key: 'reversedAt', label: 'Reversed', format: 'date' },
+                { key: 'reversedAt', label: 'Reversed', format: 'instantDate' },
               ]} rows={rows} rowActions={(row) => (
                 <>
                   {canApply && !row.reversedAt && toCents(row.unappliedAmount) > 0 ? (

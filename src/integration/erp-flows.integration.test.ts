@@ -178,6 +178,14 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
       name: 'Spare Warehouse',
     });
     const product = await caller.inventory.products.create({ sku: `AUD-${runId}`, name: 'Audited' });
+    await expect(caller.inventory.products.create({ sku: `AUD-${runId}`, name: 'Duplicate' })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'A record with this SKU already exists',
+    });
+    await expect(caller.inventory.warehouses.create({ code: warehouse.code, name: 'Duplicate' })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'A record with this code already exists',
+    });
     const spareProduct = await caller.inventory.products.create({ sku: `SPARE-${runId}`, name: 'Spare' });
     const vendor = await caller.purchasing.vendors.create({ code: `VA-${runId.slice(0, 10)}`, name: 'Audit Vendor' });
     await caller.purchasing.vendors.update({ id: vendor.id, paymentTerms: 'Net 15' });

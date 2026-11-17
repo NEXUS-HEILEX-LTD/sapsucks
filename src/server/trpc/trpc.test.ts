@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { describe, it, expect } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import { DomainError } from '@/shared/domain';
@@ -230,6 +231,34 @@ describe('tRPC setup', () => {
       });
 
       await expect(caller.test()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+  });
+
+  describe('database constraint errors', () => {
+    const prismaError = (code: string, meta?: Record<string, unknown>) =>
+      new Prisma.PrismaClientKnownRequestError('constraint', { code, clientVersion: '5.22.0', meta });
+
+    it.each([
+      [prismaError('P2002', { target: ['org_id', 'sku'] }), 'CONFLICT', 'A record with this SKU already exists'],
+      [prismaError('P2002', { target: ['org_id', 'bill_number'] }), 'CONFLICT', 'A record with this bill number already exists'],
+      [prismaError('P2002', { target: 'inv_warehouses_org_id_code_key' }), 'CONFLICT', 'A record with these values already exists'],
+      [prismaError('P2025'), 'NOT_FOUND', 'Record not found'],
+    ])('reports %s as a client error', async (error, code, message) => {
+      const router = createTRPCRouter({
+        failing: publicProcedure.mutation(() => { throw error; }),
+      });
+
+      await expect(createCallerFactory(router)({ user: null }).failing()).rejects.toMatchObject({ code, message });
+    });
+
+    it('still reports other database errors as internal errors', async () => {
+      const router = createTRPCRouter({
+        failing: publicProcedure.mutation(() => { throw prismaError('P2003'); }),
+      });
+
+      await expect(createCallerFactory(router)({ user: null }).failing()).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+      });
     });
   });
 });

@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { initTRPC, TRPCError } from '@trpc/server';
 import superjson from 'superjson';
 import { ZodError } from 'zod';
@@ -38,6 +39,17 @@ const t = initTRPC.context<Context>().create({
 export const createCallerFactory = t.createCallerFactory;
 export const createTRPCRouter = t.router;
 
+/** "A record with this SKU already exists" from a unique-constraint violation's target columns. */
+export function uniqueViolationMessage(error: Prisma.PrismaClientKnownRequestError): string {
+  const target = error.meta?.target;
+  const columns = (Array.isArray(target) ? target.map(String) : typeof target === 'string' ? [target] : [])
+    .filter((column) => !['org_id', 'orgId'].includes(column) && !column.endsWith('_key'))
+    .map((column) => (column === 'sku' ? 'SKU' : column.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()));
+  return columns.length
+    ? `A record with this ${columns.join(' and ')} already exists`
+    : 'A record with these values already exists';
+}
+
 const domainErrorMiddleware = t.middleware(async ({ next }) => {
   const result = await next();
 
@@ -48,6 +60,17 @@ const domainErrorMiddleware = t.middleware(async ({ next }) => {
       message: error.message,
       cause: error,
     });
+  }
+
+  // Constraint errors the services do not handle themselves are client errors, not 500s.
+  if (!result.ok && result.error.cause instanceof Prisma.PrismaClientKnownRequestError) {
+    const error = result.error.cause;
+    if (error.code === 'P2002') {
+      throw new TRPCError({ code: 'CONFLICT', message: uniqueViolationMessage(error), cause: error });
+    }
+    if (error.code === 'P2025') {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Record not found', cause: error });
+    }
   }
 
   return result;

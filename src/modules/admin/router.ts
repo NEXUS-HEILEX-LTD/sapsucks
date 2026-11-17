@@ -58,6 +58,33 @@ const slugSchema = z
 
 const adminUserService = new AdminUserService();
 
+// The organization row also stores the owner recovery-code digest and its rotation
+// metadata. Settings readers (every role with *.read) must only ever receive these
+// explicitly listed fields.
+const organizationSettingsSelect = {
+  id: true,
+  name: true,
+  slug: true,
+  settings: true,
+  createdAt: true,
+  updatedAt: true,
+} satisfies Prisma.OrganizationSelect;
+
+type OrganizationSettingsView = Prisma.OrganizationGetPayload<{
+  select: typeof organizationSettingsSelect;
+}>;
+
+function organizationSettingsView(row: OrganizationSettingsView): OrganizationSettingsView {
+  return {
+    id: row.id,
+    name: row.name,
+    slug: row.slug,
+    settings: row.settings,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
 function settingsRecord(settings: Prisma.JsonValue): Record<string, unknown> {
   return typeof settings === 'object' && settings && !Array.isArray(settings)
     ? (settings as Record<string, unknown>)
@@ -74,7 +101,12 @@ function isUniqueConstraintError(error: unknown): boolean {
 }
 
 const organizationRouter = createTRPCRouter({
-  get: permissionProcedure('settings.read').query(({ ctx }) => db.organization.findUniqueOrThrow({ where: { id: ctx.user.orgId } })),
+  get: permissionProcedure('settings.read').query(async ({ ctx }) => organizationSettingsView(
+    await db.organization.findUniqueOrThrow({
+      where: { id: ctx.user.orgId },
+      select: organizationSettingsSelect,
+    })
+  )),
   update: permissionProcedure('settings.update')
     .input(z.object({
       name: z.string().trim().min(1).optional(),
@@ -86,6 +118,7 @@ const organizationRouter = createTRPCRouter({
         return await db.$transaction(async (tx) => {
           const existing = await tx.organization.findUniqueOrThrow({
             where: { id: ctx.user.orgId },
+            select: { slug: true, settings: true },
           });
           if (input.slug && input.slug !== existing.slug) {
             const conflict = await tx.organization.findUnique({
@@ -188,6 +221,7 @@ const organizationRouter = createTRPCRouter({
               slug: input.slug,
               settings: nextSettings as Prisma.InputJsonValue | undefined,
             },
+            select: organizationSettingsSelect,
           });
           await writeAudit(tx, {
             orgId: ctx.user.orgId,
@@ -201,7 +235,7 @@ const organizationRouter = createTRPCRouter({
               currency: requestedCurrency ?? currentCurrency,
             },
           });
-          return updated;
+          return organizationSettingsView(updated);
         }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
       } catch (error) {
         if (isUniqueConstraintError(error)) {

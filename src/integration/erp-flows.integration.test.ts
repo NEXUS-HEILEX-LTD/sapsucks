@@ -111,6 +111,51 @@ afterAll(async () => {
 });
 
 describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
+  it('never exposes owner recovery fields through organization settings', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-settings-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Settings Owner',
+      orgName: `Settings Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const stored = await db.organization.findUniqueOrThrow({
+      where: { id: registration.user.orgId },
+    });
+    expect(stored.ownerRecoveryCodeHash).toBeTruthy();
+
+    const owner = createCaller(requestContext(registration.user));
+    const viewerUser = await owner.admin.users.create({
+      email: `viewer-settings-${runId}@integration.example`,
+      name: 'Settings Viewer',
+      password: 'Integration-Viewer-Password-2026!',
+      role: 'VIEWER',
+      permissions: [],
+    });
+    const viewer = createCaller(requestContext({
+      id: viewerUser.id,
+      email: viewerUser.email,
+      name: viewerUser.name,
+      orgId: registration.user.orgId,
+      role: 'VIEWER',
+      permissions: ['*.read'],
+      mustChangePassword: false,
+    }));
+
+    const visible = await viewer.admin.organization.get();
+    expect(Object.keys(visible).sort()).toEqual(
+      ['createdAt', 'id', 'name', 'settings', 'slug', 'updatedAt']
+    );
+    expect(JSON.stringify(visible)).not.toContain(stored.ownerRecoveryCodeHash!);
+    await expect(
+      viewer.admin.organization.update({ name: 'Viewer rename attempt' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const updated = await owner.admin.organization.update({ name: 'Renamed Settings Tenant' });
+    expect(Object.keys(updated).filter((key) => /recovery/i.test(key))).toEqual([]);
+  });
+
   it(
     'preserves tenant, inventory, receivable, payable, journal, and payment invariants',
     async () => {

@@ -148,6 +148,7 @@ describe('admin organization settings', () => {
           },
         }),
       },
+      select: expect.any(Object),
     });
     expect(result.slug).toBe('updated-organization');
   });
@@ -224,6 +225,90 @@ describe('admin organization settings', () => {
         slug: 'racing-slug',
       })
     ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+});
+
+describe('admin organization recovery-field confidentiality', () => {
+  const createCaller = createCallerFactory(adminRouter);
+  const organizationRowWithRecoveryState = {
+    ...currentOrganization,
+    createdAt: new Date('2026-01-01T00:00:00Z'),
+    updatedAt: new Date('2026-02-01T00:00:00Z'),
+    ownerRecoveryCodeHash: 'recovery-digest-that-must-not-leak',
+    ownerRecoveryCodeVersion: 3,
+    ownerRecoveryCodeRotatedAt: new Date('2026-02-01T00:00:00Z'),
+  };
+
+  function viewerContext(): Context {
+    return {
+      user: {
+        id: 'viewer-1',
+        email: 'viewer@example.com',
+        name: 'Viewer',
+        orgId,
+        role: 'VIEWER',
+        permissions: ['*.read'],
+        mustChangePassword: false,
+      },
+    };
+  }
+
+  function recoveryKeys(value: unknown): string[] {
+    return Object.keys(value as Record<string, unknown>).filter((key) =>
+      /recovery/i.test(key)
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(db.$transaction).mockImplementation(async (callback: any) =>
+      callback(db)
+    );
+    // Simulate a client that ignores `select`: the router itself must still drop the fields.
+    vi.mocked(db.organization.findUniqueOrThrow).mockResolvedValue(
+      organizationRowWithRecoveryState as any
+    );
+    vi.mocked(db.organization.findUnique).mockResolvedValue(null);
+    vi.mocked(db.organization.update).mockResolvedValue(
+      organizationRowWithRecoveryState as any
+    );
+    vi.mocked(db.auditLog.create).mockResolvedValue({} as any);
+  });
+
+  it('never returns owner recovery fields to a viewer reading settings', async () => {
+    const result = await createCaller(viewerContext()).organization.get();
+
+    expect(recoveryKeys(result)).toEqual([]);
+    expect(result).toEqual({
+      id: orgId,
+      name: currentOrganization.name,
+      slug: currentOrganization.slug,
+      settings: currentOrganization.settings,
+      createdAt: organizationRowWithRecoveryState.createdAt,
+      updatedAt: organizationRowWithRecoveryState.updatedAt,
+    });
+    const query = vi.mocked(db.organization.findUniqueOrThrow).mock.calls[0][0] as any;
+    expect(recoveryKeys(query.select)).toEqual([]);
+  });
+
+  it('keeps the update procedure closed to viewers', async () => {
+    await expect(
+      createCaller(viewerContext()).organization.update({ name: 'Renamed' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(db.organization.update).not.toHaveBeenCalled();
+  });
+
+  it('returns only explicit settings fields after an owner update', async () => {
+    const result = await createCaller(ownerContext()).organization.update({
+      name: 'Renamed Organization',
+    });
+
+    expect(recoveryKeys(result)).toEqual([]);
+    expect(Object.keys(result).sort()).toEqual(
+      ['createdAt', 'id', 'name', 'settings', 'slug', 'updatedAt']
+    );
+    const update = vi.mocked(db.organization.update).mock.calls[0][0] as any;
+    expect(recoveryKeys(update.select)).toEqual([]);
   });
 });
 

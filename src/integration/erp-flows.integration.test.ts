@@ -1642,6 +1642,49 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(stock.reserved.toFixed(0)).toBe('4');
   });
 
+  it('keeps manual journals off the reference types that business workflows use', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-reserved-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Reserved Owner',
+      orgName: `Reserved Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const warehouse = await caller.inventory.warehouses.create({ code: `RS-${runId.slice(0, 8)}`, name: 'Reserved WH' });
+    const product = await caller.inventory.products.create({ sku: `RS-${runId}`, name: 'Reserved Widget' });
+    const customer = await caller.sales.customers.create({ name: 'Reserved Customer' });
+    await caller.inventory.stock.adjust({ warehouseId: warehouse.id, productId: product.id, quantity: 1, type: 'IN' });
+    const order = await caller.sales.orders.create({
+      customerId: customer.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: product.id, quantity: 1, unitPrice: 30 }],
+    });
+    await caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' });
+    await caller.sales.orders.updateStatus({ id: order.id, status: 'SHIPPED' });
+    const invoice = await caller.sales.invoices.createFromOrder({ orderId: order.id, dueDate: new Date('2099-01-01T00:00:00.000Z') });
+    await caller.sales.invoices.updateStatus({ id: invoice.id, status: 'SENT' });
+    const invoiceJournal = await db.finJournal.findFirstOrThrow({ where: { orgId, referenceType: 'SALES_INVOICE', referenceId: invoice.id } });
+    const accounts = await db.finAccount.findMany({ where: { orgId } });
+    const account = (code: string) => accounts.find((candidate) => candidate.code === code)!.id;
+
+    // A manual journal claiming the invoice journal's reversal key would block cancelling it.
+    await expect(caller.finance.journalEntries.create({
+      date: new Date('2026-11-02T00:00:00.000Z'),
+      description: 'Squatter',
+      referenceType: 'journal_reversal',
+      referenceId: invoiceJournal.id,
+      lines: [
+        { accountId: account('1000'), debit: 1, credit: 0 },
+        { accountId: account('3000'), debit: 0, credit: 1 },
+      ],
+    })).rejects.toMatchObject({ code: 'CONFLICT', message: expect.stringContaining('reserved') });
+    await caller.sales.invoices.updateStatus({ id: invoice.id, status: 'CANCELLED' });
+    expect(await db.finJournal.count({ where: { orgId, referenceType: 'JOURNAL_REVERSAL', referenceId: invoiceJournal.id } })).toBe(1);
+  });
+
   it('never edits or deletes a draft journal that was posted after it was read', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

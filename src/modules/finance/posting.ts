@@ -57,6 +57,27 @@ export function normalizePostingLines(input: PostingLine[]) {
   return lines;
 }
 
+/**
+ * Reference types that business workflows give their journals (and stock movements). The
+ * (organization, reference type, reference id) key is unique, so a manual journal using one could
+ * block the workflow (for example a reversal) for good: manual journals may not use them.
+ */
+export const SYSTEM_REFERENCE_TYPES: ReadonlySet<string> = new Set([
+  'FIN_PAYMENT',
+  'INVENTORY_ADJUSTMENT',
+  'INVENTORY_REVALUATION',
+  'JOURNAL_REVERSAL',
+  'OPENING_INVENTORY',
+  'PURCHASE_BILL',
+  'PURCHASE_RECEIPT',
+  'PURCHASE_RECEIPT_REVERSAL',
+  'SALES_INVOICE',
+  'SALES_ORDER',
+  'SALES_ORDER_SHIPMENT',
+  'SALES_ORDER_SHIPMENT_REVERSAL',
+  'STOCK_ADJUSTMENT',
+]);
+
 /** Exact debit and credit totals; throws unless they balance. */
 export function journalTotals(lines: ReturnType<typeof normalizePostingLines>) {
   const totalDebits = sumDecimals(lines.map((line) => line.debit));

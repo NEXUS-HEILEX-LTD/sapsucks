@@ -7,6 +7,7 @@ import {
   normalizePostingLines,
   postJournal,
   reverseJournal,
+  SYSTEM_REFERENCE_TYPES,
   type PostingLine,
 } from '@/modules/finance/posting';
 
@@ -44,16 +45,6 @@ const include = {
   reversals: true,
 };
 
-const DOMAIN_MANAGED_REFERENCE_TYPES = new Set([
-  'FIN_PAYMENT',
-  'INVENTORY_ADJUSTMENT',
-  'OPENING_INVENTORY',
-  'PURCHASE_BILL',
-  'PURCHASE_RECEIPT',
-  'SALES_INVOICE',
-  'SALES_ORDER_SHIPMENT',
-  'STOCK_ADJUSTMENT',
-]);
 
 /**
  * Control accounts whose balance must equal a sub-ledger: receivables (1100) equal open invoices
@@ -83,7 +74,7 @@ async function assertNoControlAccounts(tx: TransactionClient, orgId: string, acc
 
 function normalizedReferenceType(referenceType?: string | null): string | undefined {
   const normalized = referenceType?.trim().toUpperCase();
-  if (normalized && DOMAIN_MANAGED_REFERENCE_TYPES.has(normalized)) {
+  if (normalized && SYSTEM_REFERENCE_TYPES.has(normalized)) {
     throw new DomainError(
       'That reference type is reserved for an originating business workflow',
       'CONFLICT'
@@ -272,6 +263,13 @@ export class JournalEntryService {
       const entry = await tx.finJournal.findFirst({ where: { id, orgId }, include: { lines: true } });
       if (!entry) throw new DomainError('Journal not found', 'NOT_FOUND');
       if (entry.status !== 'DRAFT') throw new DomainError('Only draft journals can be posted', 'CONFLICT');
+      // Drafts saved before the reserved reference types were complete are checked again.
+      if (entry.referenceType && SYSTEM_REFERENCE_TYPES.has(entry.referenceType.trim().toUpperCase())) {
+        throw new DomainError(
+          'That reference type is reserved for an originating business workflow; edit the draft before posting',
+          'CONFLICT'
+        );
+      }
       // Accounts can be deactivated after a draft is saved, and drafts saved before the
       // control-account rule are checked again when they are posted.
       const inactive = await tx.finAccount.findFirst({
@@ -311,10 +309,11 @@ export class JournalEntryService {
         },
       });
       if (!journal) throw new DomainError('Journal not found', 'NOT_FOUND');
-      if (
-        (journal.referenceType && DOMAIN_MANAGED_REFERENCE_TYPES.has(journal.referenceType)) ||
-        (journal.reversalOf?.referenceType && DOMAIN_MANAGED_REFERENCE_TYPES.has(journal.reversalOf.referenceType))
-      ) {
+      // Journals of business documents (and their reversals) are reversed through the documents;
+      // the reversal of a manual journal may itself be reversed here.
+      const workflowOwned = (type?: string | null) =>
+        Boolean(type) && type !== 'JOURNAL_REVERSAL' && SYSTEM_REFERENCE_TYPES.has(type!);
+      if (workflowOwned(journal.referenceType) || workflowOwned(journal.reversalOf?.referenceType)) {
         throw new DomainError(
           'This journal must be reversed through its originating workflow',
           'CONFLICT'

@@ -370,4 +370,25 @@ describe('JournalEntryService', () => {
     await expect(service.delete(orgId, 'journal-1', actorId)).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(writeAudit).not.toHaveBeenCalled();
   });
+
+  it.each(['journal_reversal', 'INVENTORY_REVALUATION', 'sales_order'])(
+    'reserves the system reference type %s for business workflows',
+    async (referenceType) => {
+      tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1', orgId, status: 'DRAFT', totalDebits: new Prisma.Decimal(1), date: new Date() });
+
+      await expect(service.update(orgId, 'journal-1', actorId, { referenceType, referenceId: 'target' }))
+        .rejects.toMatchObject({ code: 'CONFLICT', message: expect.stringContaining('reserved') });
+    }
+  );
+
+  it('does not post a draft saved with a reserved reference type', async () => {
+    tx.finJournal.findFirst.mockResolvedValue({
+      id: 'journal-1', orgId, status: 'DRAFT', referenceType: 'JOURNAL_REVERSAL', lines: [{ accountId: 'cash' }],
+    });
+
+    await expect(service.post(orgId, 'journal-1', actorId)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining('reserved'),
+    });
+  });
 });

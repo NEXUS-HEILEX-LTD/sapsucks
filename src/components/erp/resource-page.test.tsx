@@ -343,3 +343,23 @@ describe('users page access controls', () => {
     expect(trpcCalls.mutate).toHaveBeenCalledWith('admin.users.update', expect.objectContaining({ permissions: [] }));
   });
 });
+
+describe('document tables', () => {
+  beforeEach(() => {
+    trpcCalls.query.mockReset();
+  });
+
+  it.each([
+    ['receipts', 'purchasing.receipts.list', { id: 'receipt-1', receivedAt: '2026-11-10T00:00:00.000Z', order: { orderNumber: 'PO-000001' }, warehouse: { name: 'Main' }, receiver: { name: 'Robin' }, _count: { lines: 3 } }],
+    ['adjustments', 'inventory.adjustments.list', { id: 'adjustment-1', createdAt: '2026-11-10T09:00:00.000Z', warehouse: { name: 'Main' }, reason: 'COUNT', creator: { name: 'Robin' }, _count: { lines: 3 } }],
+  ] as const)('shows the line count of each %s row', (configKey, listPath, row) => {
+    trpcCalls.query.mockImplementation((path: string, input: Record<string, unknown> | undefined, options?: { enabled?: boolean }) =>
+      path === listPath && options?.enabled !== false ? result(page([row])) : respond(path, input, options));
+
+    render(<ResourcePage config={resourceConfigs[configKey]} />);
+
+    const headers = screen.getAllByRole('columnheader').map((header) => header.textContent);
+    const cells = screen.getAllByRole('row')[1].querySelectorAll('td');
+    expect(cells[headers.indexOf('Lines')].textContent).toBe('3');
+  });
+});

@@ -288,7 +288,7 @@ export const resourceConfigs = {
       { key: 'warehouse.name', label: 'Warehouse' },
       { key: 'reason', label: 'Reason', format: 'status' },
       { key: 'creator.name', label: 'Created by' },
-      { key: 'lines.length', label: 'Lines', align: 'right' },
+      { key: '_count.lines', label: 'Lines', align: 'right' },
     ],
   },
   vendors: {
@@ -385,7 +385,7 @@ export const resourceConfigs = {
       { key: 'order.orderNumber', label: 'Purchase order' },
       { key: 'warehouse.name', label: 'Warehouse' },
       { key: 'receiver.name', label: 'Received by' },
-      { key: 'lines.length', label: 'Lines', align: 'right' },
+      { key: '_count.lines', label: 'Lines', align: 'right' },
       { key: 'reversedAt', label: 'Reversed', format: 'datetime' },
     ],
     rowActions: [

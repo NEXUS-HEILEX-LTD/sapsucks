@@ -7,11 +7,7 @@ vi.mock('@/shared/db/client', () => ({
 }));
 
 import { db } from '@/shared/db/client';
-import { ageBalance, ReceivablesService, type AgingBuckets } from './service';
-
-function emptyBuckets(): AgingBuckets {
-  return { current: 0, days1To30: 0, days31To60: 0, days61To90: 0, over90: 0, total: 0 };
-}
+import { ageBalance, emptyAgingBuckets, ReceivablesService } from './service';
 
 describe('receivables aging', () => {
   const asOf = new Date('2026-08-31T00:00:00.000Z');
@@ -25,12 +21,12 @@ describe('receivables aging', () => {
     ['61-90', '2026-06-02', 'days61To90'],
     ['over 90', '2026-06-01', 'over90'],
   ] as const)('classifies the %s boundary deterministically', (_label, due, bucket) => {
-    const buckets = emptyBuckets();
+    const buckets = emptyAgingBuckets();
 
     ageBalance(new Date(`${due}T00:00:00.000Z`), 25, asOf, buckets);
 
-    expect(buckets[bucket]).toBe(25);
-    expect(buckets.total).toBe(25);
+    expect(buckets[bucket]).toEqual(25);
+    expect(buckets.total).toEqual(25);
   });
 
   it('lists only positive tenant receivables with pagination', async () => {
@@ -60,10 +56,10 @@ describe('receivables aging', () => {
     expect(result.totalPages).toBe(2);
   });
 
-  it('returns rounded consolidated and per-customer aging totals', async () => {
+  it('returns exact consolidated and per-customer aging totals', async () => {
     vi.mocked(db.finArEntry.findMany).mockResolvedValue([
       {
-        id: 'ar-1', customerId: 'customer-1', amount: 10.005, balance: 0,
+        id: 'ar-1', customerId: 'customer-1', amount: 10.01, balance: 0,
         dueDate: new Date('2026-08-31T00:00:00.000Z'), customer: { id: 'customer-1' },
         invoice: { status: 'SENT', updatedAt: asOf, paymentApplications: [] },
       },
@@ -91,7 +87,7 @@ describe('receivables aging', () => {
       total: 30.01,
     });
     expect(result.customers).toHaveLength(1);
-    expect(result.customers[0].buckets.total).toBe(30.01);
+    expect(result.customers[0].buckets.total.toFixed(2)).toBe('30.01');
   });
 
   it('reconstructs the balance at the cutoff instead of using today\'s mutable balance', async () => {
@@ -110,7 +106,7 @@ describe('receivables aging', () => {
 
     const result = await new ReceivablesService().aging('org-a', asOf);
 
-    expect(result.buckets.total).toBe(100);
+    expect(result.buckets.total).toEqual(100);
   });
 
   it('uses the payment date rather than application insertion time at the cutoff', async () => {
@@ -129,7 +125,7 @@ describe('receivables aging', () => {
 
     const result = await new ReceivablesService().aging('org-a', asOf);
 
-    expect(result.buckets.total).toBe(60);
+    expect(result.buckets.total).toEqual(60);
   });
 
   it('keeps a cancelled invoice in periods before cancellation and removes it afterward', async () => {
@@ -144,7 +140,7 @@ describe('receivables aging', () => {
     }] as never);
     const service = new ReceivablesService();
 
-    expect((await service.aging('org-a', asOf)).buckets.total).toBe(80);
-    expect((await service.aging('org-a', new Date('2026-09-02T00:00:00.000Z'))).buckets.total).toBe(0);
+    expect((await service.aging('org-a', asOf)).buckets.total).toEqual(80);
+    expect((await service.aging('org-a', new Date('2026-09-02T00:00:00.000Z'))).buckets.total).toEqual(0);
   });
 });

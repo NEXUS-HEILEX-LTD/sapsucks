@@ -64,6 +64,7 @@ vi.mock('@/modules/inventory/stock/operations', async (importOriginal) => {
 
 import { db } from '@/shared/db/client';
 import { OrderService } from './service';
+import { prismaDecimals } from '@/test/decimals';
 
 describe('OrderService', () => {
   const orgId = 'org-a';
@@ -75,19 +76,19 @@ describe('OrderService', () => {
     vi.clearAllMocks();
     helpers.assertBaseCurrency.mockResolvedValue('USD');
     helpers.nextDocumentNumber.mockResolvedValue('SO-000007');
-    posting.getAccountsByCode.mockResolvedValue(
+    posting.getAccountsByCode.mockResolvedValue(prismaDecimals(
       new Map([
         ['1200', { id: 'inventory-account' }],
         ['5000', { id: 'cogs-account' }],
       ])
-    );
+    ));
     tx.finJournal.findMany.mockResolvedValue([]);
     tx.invStock.findMany.mockResolvedValue([]);
     tx.invProduct.update.mockResolvedValue({});
   });
 
   it('creates a validated order with discounted and taxed totals in one transaction', async () => {
-    tx.salesOrder.create.mockResolvedValue({ id: 'order-1', orderNumber: 'SO-000007', total: 194.4 });
+    tx.salesOrder.create.mockResolvedValue(prismaDecimals({ id: 'order-1', orderNumber: 'SO-000007', total: 194.4 }));
 
     await service.create(
       orgId,
@@ -120,14 +121,14 @@ describe('OrderService', () => {
   });
 
   it('converts only an accepted quote from the same tenant and customer', async () => {
-    tx.salesQuote.findFirst.mockResolvedValue({
+    tx.salesQuote.findFirst.mockResolvedValue(prismaDecimals({
       id: 'quote-1',
       customerId: 'customer-1',
       status: 'ACCEPTED',
       currency: 'USD',
       taxRate: 0,
       lines: [{ productId: 'product-1', quantity: 1, unitPrice: 25, discount: 0 }],
-    });
+    }));
     tx.salesQuote.updateMany.mockResolvedValue({ count: 1 });
     tx.salesOrder.create.mockResolvedValue({ id: 'order-1' });
 
@@ -168,14 +169,14 @@ describe('OrderService', () => {
   });
 
   it('rejects conversion when quote and order customers differ', async () => {
-    tx.salesQuote.findFirst.mockResolvedValue({
+    tx.salesQuote.findFirst.mockResolvedValue(prismaDecimals({
       id: 'quote-1',
       customerId: 'customer-2',
       status: 'ACCEPTED',
       currency: 'USD',
       taxRate: 0,
       lines: [{ productId: 'product-1', quantity: 1, unitPrice: 25, discount: 0 }],
-    });
+    }));
 
     await expect(
       service.create(orgId, {
@@ -188,8 +189,8 @@ describe('OrderService', () => {
   });
 
   it('uses tenant-scoped lookups for IDs and document numbers', async () => {
-    vi.mocked(db.salesOrder.findFirst).mockResolvedValue({ id: 'order-1' } as never);
-    vi.mocked(db.salesOrder.findUnique).mockResolvedValue({ id: 'order-1' } as never);
+    vi.mocked(db.salesOrder.findFirst).mockResolvedValue(prismaDecimals({ id: 'order-1' } as never));
+    vi.mocked(db.salesOrder.findUnique).mockResolvedValue(prismaDecimals({ id: 'order-1' } as never));
 
     await service.getById(orgId, 'order-1');
     await service.getByNumber(orgId, 'SO-000007');
@@ -203,22 +204,22 @@ describe('OrderService', () => {
   });
 
   it('reserves available stock when a draft order is confirmed', async () => {
-    tx.salesOrder.findFirst.mockResolvedValue({
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
       id: 'order-1',
       orgId,
       orderNumber: 'SO-000007',
       status: 'DRAFT',
       warehouseId: 'warehouse-1',
       lines: [{ id: 'line-1', productId: 'product-1', quantity: 3, quantityReserved: 0 }],
-    });
-    tx.invStock.findUnique.mockResolvedValue({
+    }));
+    tx.invStock.findUnique.mockResolvedValue(prismaDecimals({
       id: 'stock-1',
       quantity: 10,
       reserved: 2,
       available: 8,
-    });
+    }));
     tx.invStock.updateMany.mockResolvedValue({ count: 1 });
-    tx.salesOrder.update.mockResolvedValue({ id: 'order-1', status: 'CONFIRMED' });
+    tx.salesOrder.update.mockResolvedValue(prismaDecimals({ id: 'order-1', status: 'CONFIRMED' }));
 
     await service.updateStatus(orgId, 'order-1', 'CONFIRMED', actorId);
 
@@ -245,14 +246,14 @@ describe('OrderService', () => {
   });
 
   it('rolls the transition back conceptually when stock is insufficient', async () => {
-    tx.salesOrder.findFirst.mockResolvedValue({
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
       id: 'order-1',
       orderNumber: 'SO-000007',
       status: 'DRAFT',
       warehouseId: 'warehouse-1',
       lines: [{ id: 'line-1', productId: 'product-1', quantity: 9, quantityReserved: 0 }],
-    });
-    tx.invStock.findUnique.mockResolvedValue({ id: 'stock-1', quantity: 10, reserved: 2, available: 8 });
+    }));
+    tx.invStock.findUnique.mockResolvedValue(prismaDecimals({ id: 'stock-1', quantity: 10, reserved: 2, available: 8 }));
 
     await expect(service.updateStatus(orgId, 'order-1', 'CONFIRMED', actorId)).rejects.toMatchObject({
       code: 'CONFLICT',
@@ -262,16 +263,16 @@ describe('OrderService', () => {
   });
 
   it('releases reservations when an open order is cancelled', async () => {
-    tx.salesOrder.findFirst.mockResolvedValue({
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
       id: 'order-1',
       orderNumber: 'SO-000007',
       status: 'CONFIRMED',
       warehouseId: 'warehouse-1',
       lines: [{ id: 'line-1', productId: 'product-1', quantity: 3, quantityReserved: 3 }],
-    });
-    tx.invStock.findUnique.mockResolvedValue({ id: 'stock-1', quantity: 10, reserved: 3, available: 7 });
+    }));
+    tx.invStock.findUnique.mockResolvedValue(prismaDecimals({ id: 'stock-1', quantity: 10, reserved: 3, available: 7 }));
     tx.invStock.updateMany.mockResolvedValue({ count: 1 });
-    tx.salesOrder.update.mockResolvedValue({ id: 'order-1', status: 'CANCELLED' });
+    tx.salesOrder.update.mockResolvedValue(prismaDecimals({ id: 'order-1', status: 'CANCELLED' }));
 
     await service.updateStatus(orgId, 'order-1', 'CANCELLED', actorId);
 
@@ -289,17 +290,17 @@ describe('OrderService', () => {
   });
 
   it('ships only fully reserved stock and records the fulfillment movement', async () => {
-    tx.salesOrder.findFirst.mockResolvedValue({
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
       id: 'order-1',
       orderNumber: 'SO-000007',
       status: 'CONFIRMED',
       warehouseId: 'warehouse-1',
       lines: [{ id: 'line-1', productId: 'product-1', quantity: 3, quantityReserved: 3 }],
-    });
-    tx.invStock.findUnique.mockResolvedValue({ id: 'stock-1', quantity: 10, reserved: 3, available: 7 });
+    }));
+    tx.invStock.findUnique.mockResolvedValue(prismaDecimals({ id: 'stock-1', quantity: 10, reserved: 3, available: 7 }));
     tx.invStock.updateMany.mockResolvedValue({ count: 1 });
-    tx.invProduct.findMany.mockResolvedValue([{ id: 'product-1', cost: 5 }]);
-    tx.salesOrder.update.mockResolvedValue({ id: 'order-1', status: 'SHIPPED' });
+    tx.invProduct.findMany.mockResolvedValue(prismaDecimals([{ id: 'product-1', cost: 5 }]));
+    tx.salesOrder.update.mockResolvedValue(prismaDecimals({ id: 'order-1', status: 'SHIPPED' }));
 
     await service.updateStatus(orgId, 'order-1', 'SHIPPED', actorId);
 
@@ -333,7 +334,7 @@ describe('OrderService', () => {
   });
 
   it('reverses an uninvoiced shipment using its original journal and re-reserves returned stock', async () => {
-    tx.salesOrder.findFirst.mockResolvedValue({
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
       id: 'order-1',
       orgId,
       orderNumber: 'SO-000007',
@@ -348,23 +349,23 @@ describe('OrderService', () => {
         fulfillmentUnitCost: 5,
       }],
       invoices: [],
-    });
-    tx.finJournal.findMany.mockResolvedValue([{
+    }));
+    tx.finJournal.findMany.mockResolvedValue(prismaDecimals([{
       id: 'shipment-journal-1',
       status: 'POSTED',
       referenceId: 'order-1',
-    }]);
-    tx.invProduct.findMany.mockResolvedValue([{ id: 'product-1', cost: 5 }]);
-    tx.invStock.findMany.mockResolvedValue([{ productId: 'product-1', quantity: 7 }]);
+    }]));
+    tx.invProduct.findMany.mockResolvedValue(prismaDecimals([{ id: 'product-1', cost: 5 }]));
+    tx.invStock.findMany.mockResolvedValue(prismaDecimals([{ productId: 'product-1', quantity: 7 }]));
     tx.salesOrder.updateMany.mockResolvedValue({ count: 1 });
-    inventory.applyOnHandDelta.mockResolvedValue({
+    inventory.applyOnHandDelta.mockResolvedValue(prismaDecimals({
       id: 'stock-1',
       quantity: 10,
       reserved: 0,
       available: 10,
-    });
+    }));
     tx.invStock.updateMany.mockResolvedValue({ count: 1 });
-    tx.salesOrder.findUniqueOrThrow.mockResolvedValue({ id: 'order-1', status: 'CONFIRMED' });
+    tx.salesOrder.findUniqueOrThrow.mockResolvedValue(prismaDecimals({ id: 'order-1', status: 'CONFIRMED' }));
 
     const result = await service.reverseShipment(
       orgId,
@@ -445,7 +446,7 @@ describe('OrderService', () => {
   });
 
   it('reverses a zero-cost shipment that intentionally has no COGS journal', async () => {
-    tx.salesOrder.findFirst.mockResolvedValue({
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
       id: 'order-1',
       orgId,
       orderNumber: 'SO-000007',
@@ -460,19 +461,19 @@ describe('OrderService', () => {
         fulfillmentUnitCost: 0,
       }],
       invoices: [],
-    });
+    }));
     tx.finJournal.findMany.mockResolvedValue([]);
-    tx.invProduct.findMany.mockResolvedValue([{ id: 'product-1', cost: 0 }]);
+    tx.invProduct.findMany.mockResolvedValue(prismaDecimals([{ id: 'product-1', cost: 0 }]));
     tx.invStock.findMany.mockResolvedValue([]);
     tx.salesOrder.updateMany.mockResolvedValue({ count: 1 });
-    inventory.applyOnHandDelta.mockResolvedValue({
+    inventory.applyOnHandDelta.mockResolvedValue(prismaDecimals({
       id: 'stock-1',
       quantity: 2,
       reserved: 0,
       available: 2,
-    });
+    }));
     tx.invStock.updateMany.mockResolvedValue({ count: 1 });
-    tx.salesOrder.findUniqueOrThrow.mockResolvedValue({ id: 'order-1', status: 'CONFIRMED' });
+    tx.salesOrder.findUniqueOrThrow.mockResolvedValue(prismaDecimals({ id: 'order-1', status: 'CONFIRMED' }));
 
     await service.reverseShipment(orgId, 'order-1', 'Correct zero-cost shipment', actorId);
 
@@ -491,7 +492,7 @@ describe('OrderService', () => {
   });
 
   it('recalculates moving-average cost when valued stock arrived after shipment', async () => {
-    tx.salesOrder.findFirst.mockResolvedValue({
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
       id: 'order-1',
       orgId,
       orderNumber: 'SO-000007',
@@ -506,22 +507,22 @@ describe('OrderService', () => {
         fulfillmentUnitCost: 10,
       }],
       invoices: [],
-    });
-    tx.finJournal.findMany.mockResolvedValue([{
+    }));
+    tx.finJournal.findMany.mockResolvedValue(prismaDecimals([{
       id: 'shipment-journal-1',
       status: 'POSTED',
       referenceId: 'order-1',
-    }]);
+    }]));
     // Twenty units currently valued at $12 plus four returned units at their
     // original $10 shipment cost produces 24 units at $11.6667.
-    tx.invProduct.findMany.mockResolvedValue([{ id: 'product-1', cost: 12 }]);
-    tx.invStock.findMany.mockResolvedValue([{ productId: 'product-1', quantity: 20 }]);
+    tx.invProduct.findMany.mockResolvedValue(prismaDecimals([{ id: 'product-1', cost: 12 }]));
+    tx.invStock.findMany.mockResolvedValue(prismaDecimals([{ productId: 'product-1', quantity: 20 }]));
     tx.salesOrder.updateMany.mockResolvedValue({ count: 1 });
-    inventory.applyOnHandDelta.mockResolvedValue({
+    inventory.applyOnHandDelta.mockResolvedValue(prismaDecimals({
       id: 'stock-1', quantity: 24, reserved: 0, available: 24,
-    });
+    }));
     tx.invStock.updateMany.mockResolvedValue({ count: 1 });
-    tx.salesOrder.findUniqueOrThrow.mockResolvedValue({ id: 'order-1', status: 'CONFIRMED' });
+    tx.salesOrder.findUniqueOrThrow.mockResolvedValue(prismaDecimals({ id: 'order-1', status: 'CONFIRMED' }));
 
     await service.reverseShipment(orgId, 'order-1', 'Correct shipment', actorId);
 
@@ -535,18 +536,18 @@ describe('OrderService', () => {
   });
 
   it('rejects reversal of delivered, invoiced, or already reversed shipments before stock changes', async () => {
-    tx.salesOrder.findFirst.mockResolvedValueOnce({
+    tx.salesOrder.findFirst.mockResolvedValueOnce(prismaDecimals({
       id: 'order-1',
       status: 'DELIVERED',
       warehouseId: 'warehouse-1',
       lines: [],
       invoices: [],
-    });
+    }));
     await expect(
       service.reverseShipment(orgId, 'order-1', 'Delivery correction', actorId)
     ).rejects.toMatchObject({ code: 'CONFLICT' });
 
-    tx.salesOrder.findFirst.mockResolvedValueOnce({
+    tx.salesOrder.findFirst.mockResolvedValueOnce(prismaDecimals({
       id: 'order-1',
       status: 'SHIPPED',
       warehouseId: 'warehouse-1',
@@ -559,12 +560,12 @@ describe('OrderService', () => {
         fulfillmentUnitCost: 5,
       }],
       invoices: [{ id: 'invoice-1', status: 'SENT', paymentApplications: [] }],
-    });
+    }));
     await expect(
       service.reverseShipment(orgId, 'order-1', 'Invoice exists', actorId)
     ).rejects.toThrow('Cancel the active invoice');
 
-    tx.salesOrder.findFirst.mockResolvedValueOnce({
+    tx.salesOrder.findFirst.mockResolvedValueOnce(prismaDecimals({
       id: 'order-1',
       status: 'SHIPPED',
       warehouseId: 'warehouse-1',
@@ -577,12 +578,12 @@ describe('OrderService', () => {
         fulfillmentUnitCost: 5,
       }],
       invoices: [],
-    });
-    tx.finJournal.findMany.mockResolvedValueOnce([{
+    }));
+    tx.finJournal.findMany.mockResolvedValueOnce(prismaDecimals([{
       id: 'shipment-journal-1',
       status: 'REVERSED',
       referenceId: 'order-1',
-    }]);
+    }]));
     await expect(
       service.reverseShipment(orgId, 'order-1', 'Duplicate request', actorId)
     ).rejects.toThrow('already been reversed');
@@ -593,7 +594,7 @@ describe('OrderService', () => {
   });
 
   it('blocks shipment reversal while a cancelled invoice still has an active payment', async () => {
-    tx.salesOrder.findFirst.mockResolvedValue({
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
       id: 'order-1',
       status: 'SHIPPED',
       warehouseId: 'warehouse-1',
@@ -610,7 +611,7 @@ describe('OrderService', () => {
         status: 'CANCELLED',
         paymentApplications: [{ payment: { id: 'payment-1', reversedAt: null } }],
       }],
-    });
+    }));
 
     await expect(
       service.reverseShipment(orgId, 'order-1', 'Payment exists', actorId)
@@ -620,26 +621,26 @@ describe('OrderService', () => {
   });
 
   it('uses a new canonical journal reference when a corrected order is shipped again', async () => {
-    tx.salesOrder.findFirst.mockResolvedValue({
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
       id: 'order-1',
       orderNumber: 'SO-000007',
       status: 'CONFIRMED',
       warehouseId: 'warehouse-1',
       lines: [{ id: 'line-1', productId: 'product-1', quantity: 3, quantityReserved: 3 }],
-    });
-    tx.invStock.findUnique.mockResolvedValue({
+    }));
+    tx.invStock.findUnique.mockResolvedValue(prismaDecimals({
       id: 'stock-1',
       quantity: 10,
       reserved: 3,
       available: 7,
-    });
+    }));
     tx.invStock.updateMany.mockResolvedValue({ count: 1 });
-    tx.invProduct.findMany.mockResolvedValue([{ id: 'product-1', cost: 5 }]);
-    tx.finJournal.findMany.mockResolvedValue([{
+    tx.invProduct.findMany.mockResolvedValue(prismaDecimals([{ id: 'product-1', cost: 5 }]));
+    tx.finJournal.findMany.mockResolvedValue(prismaDecimals([{
       referenceId: 'order-1',
       status: 'REVERSED',
-    }]);
-    tx.salesOrder.update.mockResolvedValue({ id: 'order-1', status: 'SHIPPED' });
+    }]));
+    tx.salesOrder.update.mockResolvedValue(prismaDecimals({ id: 'order-1', status: 'SHIPPED' }));
 
     await service.updateStatus(orgId, 'order-1', 'SHIPPED', actorId);
 
@@ -653,20 +654,20 @@ describe('OrderService', () => {
   });
 
   it('rejects status transitions outside the workflow', async () => {
-    tx.salesOrder.findFirst.mockResolvedValue({
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
       id: 'order-1',
       status: 'DRAFT',
       warehouseId: null,
       lines: [],
-    });
+    }));
 
     await expect(service.updateStatus(orgId, 'order-1', 'DELIVERED', actorId)).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(tx.salesOrder.update).not.toHaveBeenCalled();
   });
 
   it('replaces draft lines and recalculates totals atomically', async () => {
-    tx.salesOrder.findFirst.mockResolvedValue({ id: 'order-1', status: 'DRAFT', taxRate: 10 });
-    tx.salesOrder.update.mockResolvedValue({ id: 'order-1', total: 104.5 });
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({ id: 'order-1', status: 'DRAFT', taxRate: 10 }));
+    tx.salesOrder.update.mockResolvedValue(prismaDecimals({ id: 'order-1', total: 104.5 }));
 
     await service.updateLines(
       orgId,

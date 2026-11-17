@@ -137,6 +137,36 @@ describe('ReceiptService', () => {
     mocks.tx.invMovement.findFirst.mockResolvedValue(null);
   });
 
+  it('values each received line in cents, as a bill for the same lines will', async () => {
+    mocks.tx.purOrder.findUnique.mockResolvedValue({
+      ...order,
+      lines: [
+        { id: 'line-1', productId: 'product-1', quantity: d(10), quantityReceived: d(0), unitCost: new Prisma.Decimal('1.3333') },
+        { id: 'line-2', productId: 'product-2', quantity: d(10), quantityReceived: d(0), unitCost: new Prisma.Decimal('1.3333') },
+      ],
+    });
+    mocks.tx.invProduct.findMany.mockResolvedValue([
+      { id: 'product-1', cost: d(0) },
+      { id: 'product-2', cost: d(0) },
+    ]);
+    mocks.tx.invStock.findMany.mockResolvedValue([]);
+
+    await service.create('org-1', 'user-1', {
+      orderId: 'po-1',
+      lines: [
+        { orderLineId: 'line-1', quantity: 1 },
+        { orderLineId: 'line-2', quantity: 1 },
+      ],
+    });
+
+    // Each line is 1.3333 -> 1.33, so the accrual is 2.66, the same as the two cent-rounded
+    // bill lines that will clear it. Rounding the receipt total once gave round(2.6666) = 2.67
+    // and left 0.01 in goods received not invoiced.
+    const journal = accountingMocks.postJournal.mock.calls[0][1];
+    expect(journal.lines[0].debit.toFixed(2)).toBe('2.66');
+    expect(journal.lines[1].credit.toFixed(2)).toBe('2.66');
+  });
+
   it('atomically receives stock, updates moving-average cost, accrues GRNI, and closes the PO', async () => {
     const receivedAt = new Date('2026-01-15T00:00:00Z');
     const result = await service.create('org-1', 'user-1', {

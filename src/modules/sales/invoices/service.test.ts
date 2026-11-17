@@ -42,6 +42,7 @@ vi.mock('@/modules/finance/posting', () => posting);
 
 import { db } from '@/shared/db/client';
 import { InvoiceService } from './service';
+import { prismaDecimals } from '@/test/decimals';
 
 describe('InvoiceService', () => {
   const orgId = 'org-a';
@@ -54,7 +55,7 @@ describe('InvoiceService', () => {
     vi.clearAllMocks();
     erp.assertBaseCurrency.mockResolvedValue('USD');
     erp.nextDocumentNumber.mockResolvedValue('INV-000009');
-    tx.salesOrder.findFirst.mockResolvedValue({
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
       id: 'order-1',
       customerId: 'customer-1',
       status: 'SHIPPED',
@@ -66,15 +67,15 @@ describe('InvoiceService', () => {
         discount: 5,
       }],
       invoices: [],
-    });
-    posting.getAccountsByCode.mockResolvedValue(
+    }));
+    posting.getAccountsByCode.mockResolvedValue(prismaDecimals(
       new Map([
         ['1000', { id: 'cash' }],
         ['1100', { id: 'receivables' }],
         ['2100', { id: 'tax-payable' }],
         ['4000', { id: 'revenue' }],
       ])
-    );
+    ));
   });
 
   it('rejects past-due invoices before opening a transaction', async () => {
@@ -90,7 +91,7 @@ describe('InvoiceService', () => {
   });
 
   it('creates a tenant-validated draft with canonical totals and audit data', async () => {
-    tx.salesInvoice.create.mockResolvedValue({ id: 'invoice-1', invoiceNumber: 'INV-000009', total: 214.2 });
+    tx.salesInvoice.create.mockResolvedValue(prismaDecimals({ id: 'invoice-1', invoiceNumber: 'INV-000009', total: 214.2 }));
 
     await service.create(
       orgId,
@@ -123,11 +124,11 @@ describe('InvoiceService', () => {
   });
 
   it('requires an order to belong to the tenant and be shipped before invoicing', async () => {
-    tx.salesOrder.findFirst.mockResolvedValue({
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
       id: 'order-1',
       customerId: 'customer-1',
       status: 'CONFIRMED',
-    });
+    }));
 
     await expect(
       service.create(orgId, {
@@ -144,8 +145,8 @@ describe('InvoiceService', () => {
   });
 
   it('uses tenant-scoped lookups for IDs and invoice numbers', async () => {
-    vi.mocked(db.salesInvoice.findFirst).mockResolvedValue({ id: 'invoice-1' } as never);
-    vi.mocked(db.salesInvoice.findUnique).mockResolvedValue({ id: 'invoice-1' } as never);
+    vi.mocked(db.salesInvoice.findFirst).mockResolvedValue(prismaDecimals({ id: 'invoice-1' } as never));
+    vi.mocked(db.salesInvoice.findUnique).mockResolvedValue(prismaDecimals({ id: 'invoice-1' } as never));
 
     await service.getById(orgId, 'invoice-1');
     await service.getByNumber(orgId, 'INV-000009');
@@ -171,8 +172,8 @@ describe('InvoiceService', () => {
       taxAmount: 19,
       total: 209,
     };
-    tx.salesInvoice.findFirst.mockResolvedValue(invoice);
-    tx.salesInvoice.update.mockResolvedValue({ ...invoice, status: 'SENT' });
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals(invoice));
+    tx.salesInvoice.update.mockResolvedValue(prismaDecimals({ ...invoice, status: 'SENT' }));
 
     await service.issue(orgId, 'invoice-1', actorId);
 
@@ -206,14 +207,14 @@ describe('InvoiceService', () => {
   });
 
   it('rejects issuing anything other than a tenant draft', async () => {
-    tx.salesInvoice.findFirst.mockResolvedValue({ id: 'invoice-1', status: 'SENT' });
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({ id: 'invoice-1', status: 'SENT' }));
 
     await expect(service.issue(orgId, 'invoice-1', actorId)).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(posting.postJournal).not.toHaveBeenCalled();
   });
 
   it('records a partial payment, applies AR, and posts cash against receivables', async () => {
-    tx.salesInvoice.findFirst.mockResolvedValue({
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({
       id: 'invoice-1',
       customerId: 'customer-1',
       invoiceNumber: 'INV-000009',
@@ -221,10 +222,10 @@ describe('InvoiceService', () => {
       total: 209,
       paidAmount: 0,
       arEntries: [{ id: 'ar-1' }],
-    });
+    }));
     tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
     tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
-    tx.salesInvoice.update.mockResolvedValue({ id: 'invoice-1', status: 'PARTIAL', paidAmount: 50 });
+    tx.salesInvoice.update.mockResolvedValue(prismaDecimals({ id: 'invoice-1', status: 'PARTIAL', paidAmount: 50 }));
 
     await service.recordPayment(orgId, 'invoice-1', 50, actorId);
 
@@ -240,7 +241,7 @@ describe('InvoiceService', () => {
       }),
     });
     expect(tx.finArEntry.updateMany).toHaveBeenCalledWith({
-      where: { orgId, invoiceId: 'invoice-1' },
+      where: { orgId, invoiceId: 'invoice-1', balance: { gte: 50 } },
       data: { balance: { decrement: 50 } },
     });
     expect(posting.postJournal).toHaveBeenCalledWith(
@@ -259,14 +260,14 @@ describe('InvoiceService', () => {
   });
 
   it('prevents overpayment and leaves financial records untouched', async () => {
-    tx.salesInvoice.findFirst.mockResolvedValue({
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({
       id: 'invoice-1',
       invoiceNumber: 'INV-000009',
       status: 'PARTIAL',
       total: 100,
       paidAmount: 80,
       arEntries: [],
-    });
+    }));
 
     await expect(service.recordPayment(orgId, 'invoice-1', 21, actorId)).rejects.toThrow(
       'Payment exceeds the invoice balance'
@@ -276,14 +277,14 @@ describe('InvoiceService', () => {
   });
 
   it('cancels an issued unpaid invoice by reversing its journal and removing AR', async () => {
-    tx.salesInvoice.findFirst.mockResolvedValue({
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({
       id: 'invoice-1',
       status: 'SENT',
       paidAmount: 0,
       arEntries: [{ id: 'ar-1' }],
-    });
+    }));
     tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1' });
-    tx.salesInvoice.update.mockResolvedValue({ id: 'invoice-1', status: 'CANCELLED' });
+    tx.salesInvoice.update.mockResolvedValue(prismaDecimals({ id: 'invoice-1', status: 'CANCELLED' }));
 
     await service.updateStatus(orgId, 'invoice-1', 'CANCELLED', actorId);
 
@@ -309,12 +310,12 @@ describe('InvoiceService', () => {
   });
 
   it('never cancels a paid invoice', async () => {
-    tx.salesInvoice.findFirst.mockResolvedValue({
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({
       id: 'invoice-1',
       status: 'PARTIAL',
       paidAmount: 1,
       arEntries: [],
-    });
+    }));
 
     await expect(service.updateStatus(orgId, 'invoice-1', 'CANCELLED', actorId)).rejects.toMatchObject({
       code: 'CONFLICT',

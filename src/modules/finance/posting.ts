@@ -1,5 +1,6 @@
 import type { JournalStatus } from '@prisma/client';
-import { decimal, DomainError, money } from '@/shared/domain';
+import { DomainError } from '@/shared/domain';
+import { roundMoney, sumDecimals, type DecimalValue } from '@/shared/money';
 import {
   assertAccounts,
   nextDocumentNumber,
@@ -9,8 +10,8 @@ import {
 
 export interface PostingLine {
   accountId: string;
-  debit?: number;
-  credit?: number;
+  debit?: DecimalValue;
+  credit?: DecimalValue;
   description?: string;
 }
 
@@ -31,6 +32,40 @@ export async function getAccountsByCode(
   return result;
 }
 
+/**
+ * Rounds every line to currency precision, drops zero lines and validates that each
+ * remaining line is one-sided and non-negative. Shared by posting and draft editing.
+ */
+export function normalizePostingLines(input: PostingLine[]) {
+  const lines = input
+    .map((line) => ({
+      ...line,
+      debit: roundMoney(line.debit ?? 0),
+      credit: roundMoney(line.credit ?? 0),
+    }))
+    .filter((line) => !line.debit.isZero() || !line.credit.isZero());
+  if (lines.length < 2) throw new DomainError('A journal requires at least two non-zero lines');
+  for (const line of lines) {
+    if (line.debit.isNegative() || line.credit.isNegative()) {
+      throw new DomainError('Journal amounts cannot be negative');
+    }
+    if (line.debit.greaterThan(0) === line.credit.greaterThan(0)) {
+      throw new DomainError('Each journal line must contain either a debit or a credit');
+    }
+  }
+  return lines;
+}
+
+/** Exact debit and credit totals; throws unless they balance. */
+export function journalTotals(lines: ReturnType<typeof normalizePostingLines>) {
+  const totalDebits = sumDecimals(lines.map((line) => line.debit));
+  const totalCredits = sumDecimals(lines.map((line) => line.credit));
+  if (!totalDebits.equals(totalCredits)) {
+    throw new DomainError('Journal debits and credits must balance');
+  }
+  return { totalDebits, totalCredits };
+}
+
 export async function postJournal(
   tx: TransactionClient,
   input: {
@@ -45,32 +80,8 @@ export async function postJournal(
     lines: PostingLine[];
   }
 ) {
-  const lines = input.lines
-    .map((line) => {
-      const debit = line.debit ?? 0;
-      const credit = line.credit ?? 0;
-      if (!Number.isFinite(debit) || !Number.isFinite(credit)) {
-        throw new DomainError('Journal amounts must be finite numbers');
-      }
-      return { ...line, debit: money(debit), credit: money(credit) };
-    })
-    .filter((line) => line.debit !== 0 || line.credit !== 0);
-  if (lines.length < 2) throw new DomainError('A journal requires at least two non-zero lines');
-  for (const line of lines) {
-    if ((line.debit ?? 0) < 0 || (line.credit ?? 0) < 0) {
-      throw new DomainError('Journal amounts cannot be negative');
-    }
-    if (((line.debit ?? 0) > 0) === ((line.credit ?? 0) > 0)) {
-      throw new DomainError('Each journal line must contain either a debit or a credit');
-    }
-  }
-  const debitCents = lines.reduce((sum, line) => sum + Math.round(line.debit * 100), 0);
-  const creditCents = lines.reduce((sum, line) => sum + Math.round(line.credit * 100), 0);
-  if (debitCents !== creditCents) {
-    throw new DomainError('Journal debits and credits must balance');
-  }
-  const totalDebits = debitCents / 100;
-  const totalCredits = creditCents / 100;
+  const lines = normalizePostingLines(input.lines);
+  const { totalDebits, totalCredits } = journalTotals(lines);
   await assertAccounts(tx, input.orgId, lines.map((line) => line.accountId));
   const journalNumber = await nextDocumentNumber(tx, input.orgId, 'FIN_JOURNAL', 'JE');
   const status = input.status ?? 'POSTED';
@@ -106,7 +117,11 @@ export async function postJournal(
     entityType: 'FinJournal',
     entityId: journal.id,
     action: status === 'POSTED' ? 'POST' : 'CREATE',
-    newValues: { journalNumber, totalDebits, totalCredits },
+    newValues: {
+      journalNumber,
+      totalDebits: totalDebits.toNumber(),
+      totalCredits: totalCredits.toNumber(),
+    },
   });
   return journal;
 }
@@ -134,8 +149,8 @@ export async function reverseJournal(
     reversalOfId: original.id,
     lines: original.lines.map((line) => ({
       accountId: line.accountId,
-      debit: decimal(line.credit),
-      credit: decimal(line.debit),
+      debit: line.credit,
+      credit: line.debit,
       description: line.description ?? undefined,
     })),
   });

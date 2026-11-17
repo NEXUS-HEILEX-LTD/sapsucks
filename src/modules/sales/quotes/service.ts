@@ -1,6 +1,7 @@
 import type { Prisma, QuoteStatus } from '@prisma/client';
 import { db } from '@/shared/db/client';
-import { calculateDocumentTotals, DomainError } from '@/shared/domain';
+import { calculateDocumentTotals, DomainError, retaxDocument } from '@/shared/domain';
+import type { DecimalValue } from '@/shared/money';
 import {
   assertCustomer,
   assertBaseCurrency,
@@ -11,9 +12,9 @@ import {
 
 export interface QuoteLineInput {
   productId: string;
-  quantity: number;
-  unitPrice: number;
-  discount?: number;
+  quantity: DecimalValue;
+  unitPrice: DecimalValue;
+  discount?: DecimalValue;
 }
 
 export interface CreateQuoteInput {
@@ -68,7 +69,7 @@ export class QuoteService {
           quoteNumber,
           currency,
           validUntil: input.validUntil,
-          taxRate: input.taxRate ?? 0,
+          taxRate: totals.taxRate,
           notes: input.notes,
           subtotal: totals.subtotal,
           taxAmount: totals.taxAmount,
@@ -76,9 +77,9 @@ export class QuoteService {
           lines: {
             create: input.lines.map((line, index) => ({
               productId: line.productId,
-              quantity: line.quantity,
-              unitPrice: line.unitPrice,
-              discount: line.discount ?? 0,
+              quantity: totals.lines[index].quantity,
+              unitPrice: totals.lines[index].unitPrice,
+              discount: totals.lines[index].discount,
               total: totals.lineTotals[index],
             })),
           },
@@ -91,7 +92,7 @@ export class QuoteService {
         entityType: 'SalesQuote',
         entityId: quote.id,
         action: 'CREATE',
-        newValues: { quoteNumber, total: totals.total },
+        newValues: { quoteNumber, total: totals.total.toNumber() },
       });
       return quote;
     });
@@ -176,15 +177,15 @@ export class QuoteService {
       if (!quote) throw new DomainError('Quote not found', 'NOT_FOUND');
       if (quote.status !== 'DRAFT') throw new DomainError('Only draft quotes can be edited', 'CONFLICT');
       await assertProducts(tx, orgId, lines.map((line) => line.productId));
-      const totals = calculateDocumentTotals(lines, Number(quote.taxRate));
+      const totals = calculateDocumentTotals(lines, quote.taxRate);
       await tx.salesQuoteLine.deleteMany({ where: { quoteId: id } });
       await tx.salesQuoteLine.createMany({
         data: lines.map((line, index) => ({
           quoteId: id,
           productId: line.productId,
-          quantity: line.quantity,
-          unitPrice: line.unitPrice,
-          discount: line.discount ?? 0,
+          quantity: totals.lines[index].quantity,
+          unitPrice: totals.lines[index].unitPrice,
+          discount: totals.lines[index].discount,
           total: totals.lineTotals[index],
         })),
       });
@@ -199,7 +200,7 @@ export class QuoteService {
         entityType: 'SalesQuote',
         entityId: id,
         action: 'UPDATE_LINES',
-        newValues: { lineCount: lines.length, total: totals.total },
+        newValues: { lineCount: lines.length, total: totals.total.toNumber() },
       });
       return updated;
     });
@@ -212,10 +213,10 @@ export class QuoteService {
       if (quote.status !== 'DRAFT') throw new DomainError('Only draft quotes can be edited', 'CONFLICT');
       const data: Prisma.SalesQuoteUpdateInput = { validUntil: input.validUntil, notes: input.notes };
       if (input.taxRate !== undefined) {
-        const taxAmount = Math.round(Number(quote.subtotal) * input.taxRate) / 100;
-        data.taxRate = input.taxRate;
-        data.taxAmount = taxAmount;
-        data.total = Number(quote.subtotal) + taxAmount;
+        const retaxed = retaxDocument(quote.subtotal, input.taxRate);
+        data.taxRate = retaxed.taxRate;
+        data.taxAmount = retaxed.taxAmount;
+        data.total = retaxed.total;
       }
       const updated = await tx.salesQuote.update({ where: { id }, data, include: quoteInclude });
       await writeAudit(tx, {

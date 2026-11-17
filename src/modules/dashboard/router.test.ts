@@ -19,6 +19,7 @@ vi.mock('@/shared/db/client', () => ({
 import { db } from '@/shared/db/client';
 import { createCallerFactory, type Context } from '@/server/trpc/trpc';
 import { dashboardRouter } from './router';
+import { prismaDecimals } from '@/test/decimals';
 
 const createCaller = createCallerFactory(dashboardRouter);
 
@@ -44,15 +45,15 @@ describe('dashboardRouter.summary', () => {
     vi.mocked(db.salesQuote.count).mockResolvedValue(0);
     vi.mocked(db.salesCustomer.count).mockResolvedValue(0);
     vi.mocked(db.invProduct.count).mockResolvedValue(4);
-    vi.mocked(db.finPayment.aggregate).mockResolvedValue({ _sum: { amount: null } } as never);
-    vi.mocked(db.finArEntry.aggregate).mockResolvedValue({ _sum: { balance: null } } as never);
-    vi.mocked(db.finApEntry.aggregate).mockResolvedValue({ _sum: { balance: null } } as never);
+    vi.mocked(db.finPayment.aggregate).mockResolvedValue(prismaDecimals({ _sum: { amount: null } } as never));
+    vi.mocked(db.finArEntry.aggregate).mockResolvedValue(prismaDecimals({ _sum: { balance: null } } as never));
+    vi.mocked(db.finApEntry.aggregate).mockResolvedValue(prismaDecimals({ _sum: { balance: null } } as never));
     vi.mocked(db.finApEntry.count).mockResolvedValue(0);
     vi.mocked(db.purOrder.count).mockResolvedValue(3);
     vi.mocked(db.invStock.count).mockResolvedValue(2);
-    vi.mocked(db.invStock.findMany).mockResolvedValue([
+    vi.mocked(db.invStock.findMany).mockResolvedValue(prismaDecimals([
       { quantity: 5, product: { cost: 12 } },
-    ] as never);
+    ] as never));
   });
 
   it('does not query or return finance and sales metrics for warehouse users', async () => {
@@ -82,18 +83,18 @@ describe('dashboardRouter.summary', () => {
   });
 
   it('returns tenant-scoped metrics to an administrator', async () => {
-    vi.mocked(db.salesInvoice.findMany).mockResolvedValue([
+    vi.mocked(db.salesInvoice.findMany).mockResolvedValue(prismaDecimals([
       { issueDate: new Date('2026-08-02T00:00:00.000Z'), subtotal: 75.55, status: 'SENT' },
       { issueDate: new Date('2026-08-12T00:00:00.000Z'), subtotal: 24.45, status: 'OVERDUE' },
-    ] as never);
+    ] as never));
     vi.mocked(db.salesOrder.count).mockResolvedValueOnce(7).mockResolvedValueOnce(2);
     vi.mocked(db.salesQuote.count).mockResolvedValue(1);
     vi.mocked(db.salesCustomer.count).mockResolvedValue(5);
-    vi.mocked(db.finPayment.aggregate).mockResolvedValue({ _sum: { amount: 50 } } as never);
+    vi.mocked(db.finPayment.aggregate).mockResolvedValue(prismaDecimals({ _sum: { amount: 50 } } as never));
     vi.mocked(db.finArEntry.aggregate)
-      .mockResolvedValueOnce({ _sum: { balance: 110 } } as never)
-      .mockResolvedValueOnce({ _sum: { balance: 30 } } as never);
-    vi.mocked(db.finApEntry.aggregate).mockResolvedValue({ _sum: { balance: 45 } } as never);
+      .mockResolvedValueOnce(prismaDecimals({ _sum: { balance: 110 } } as never))
+      .mockResolvedValueOnce(prismaDecimals({ _sum: { balance: 30 } } as never));
+    vi.mocked(db.finApEntry.aggregate).mockResolvedValue(prismaDecimals({ _sum: { balance: 45 } } as never));
     vi.mocked(db.finApEntry.count).mockResolvedValue(2);
 
     const result = await createCaller(context('ADMIN')).summary({

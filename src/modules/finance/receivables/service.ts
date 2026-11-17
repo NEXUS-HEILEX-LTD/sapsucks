@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
-import { decimal, money } from '@/shared/domain';
+import { sumDecimals, toDecimal, type Decimal, type DecimalValue } from '@/shared/money';
 
 interface ListOptions {
   page: number;
@@ -10,22 +10,59 @@ interface ListOptions {
 }
 
 export interface AgingBuckets {
-  current: number;
-  days1To30: number;
-  days31To60: number;
-  days61To90: number;
-  over90: number;
-  total: number;
+  current: Decimal;
+  days1To30: Decimal;
+  days31To60: Decimal;
+  days61To90: Decimal;
+  over90: Decimal;
+  total: Decimal;
 }
 
-export function ageBalance(dueDate: Date, balance: number, asOf: Date, buckets: AgingBuckets) {
+export function emptyAgingBuckets(): AgingBuckets {
+  return {
+    current: toDecimal(0),
+    days1To30: toDecimal(0),
+    days31To60: toDecimal(0),
+    days61To90: toDecimal(0),
+    over90: toDecimal(0),
+    total: toDecimal(0),
+  };
+}
+
+export function ageBalance(dueDate: Date, balance: DecimalValue, asOf: Date, buckets: AgingBuckets) {
+  const amount = toDecimal(balance);
   const days = Math.floor((asOf.getTime() - dueDate.getTime()) / 86_400_000);
-  if (days <= 0) buckets.current += balance;
-  else if (days <= 30) buckets.days1To30 += balance;
-  else if (days <= 60) buckets.days31To60 += balance;
-  else if (days <= 90) buckets.days61To90 += balance;
-  else buckets.over90 += balance;
-  buckets.total += balance;
+  const bucket: keyof AgingBuckets = days <= 0
+    ? 'current'
+    : days <= 30
+      ? 'days1To30'
+      : days <= 60
+        ? 'days31To60'
+        : days <= 90
+          ? 'days61To90'
+          : 'over90';
+  buckets[bucket] = buckets[bucket].plus(amount);
+  buckets.total = buckets.total.plus(amount);
+}
+
+/**
+ * Open balance of a receivable or payable at a cutoff: the original amount less every
+ * payment application dated on or before the cutoff and not reversed by then.
+ */
+export function balanceAsOf(
+  amount: DecimalValue,
+  applications: Array<{ amount: DecimalValue; payment: { date: Date; reversedAt: Date | null } }>,
+  asOf: Date,
+  cancelledByCutoff: boolean
+): Decimal {
+  if (cancelledByCutoff) return toDecimal(0);
+  const applied = sumDecimals(
+    applications
+      .filter(({ payment }) => payment.date <= asOf && (!payment.reversedAt || payment.reversedAt > asOf))
+      .map((application) => application.amount)
+  );
+  const balance = toDecimal(amount).minus(applied);
+  return balance.isNegative() ? toDecimal(0) : balance;
 }
 
 export class ReceivablesService {
@@ -68,33 +105,19 @@ export class ReceivablesService {
       },
       orderBy: { dueDate: 'asc' },
     });
-    const buckets: AgingBuckets = { current: 0, days1To30: 0, days31To60: 0, days61To90: 0, over90: 0, total: 0 };
+    const buckets = emptyAgingBuckets();
     const byCustomer = new Map<string, { customer: typeof entries[number]['customer']; buckets: AgingBuckets }>();
     for (const entry of entries) {
       const cancelledByCutoff = entry.invoice.status === 'CANCELLED' && entry.invoice.updatedAt <= asOf;
-      const appliedByCutoff = entry.invoice.paymentApplications.reduce((sum, application) => {
-        const payment = application.payment;
-        const effective = payment.date <= asOf &&
-          (!payment.reversedAt || payment.reversedAt > asOf);
-        return effective ? sum + decimal(application.amount) : sum;
-      }, 0);
-      const balance = cancelledByCutoff
-        ? 0
-        : Math.max(0, money(decimal(entry.amount) - appliedByCutoff));
-      if (balance <= 0) continue;
+      const balance = balanceAsOf(entry.amount, entry.invoice.paymentApplications, asOf, cancelledByCutoff);
+      if (balance.lessThanOrEqualTo(0)) continue;
       ageBalance(entry.dueDate, balance, asOf, buckets);
       const group = byCustomer.get(entry.customerId) ?? {
         customer: entry.customer,
-        buckets: { current: 0, days1To30: 0, days31To60: 0, days61To90: 0, over90: 0, total: 0 },
+        buckets: emptyAgingBuckets(),
       };
       ageBalance(entry.dueDate, balance, asOf, group.buckets);
       byCustomer.set(entry.customerId, group);
-    }
-    for (const key of Object.keys(buckets) as Array<keyof AgingBuckets>) buckets[key] = money(buckets[key]);
-    for (const group of byCustomer.values()) {
-      for (const key of Object.keys(group.buckets) as Array<keyof AgingBuckets>) {
-        group.buckets[key] = money(group.buckets[key]);
-      }
     }
     return { asOf, buckets, customers: [...byCustomer.values()] };
   }

@@ -99,6 +99,46 @@ describe('BillService', () => {
 
   afterEach(() => vi.useRealTimers());
 
+  it('keeps the payable and its journal at the same cent total for sub-cent unit costs', async () => {
+    mocks.tx.purOrder.findUnique.mockResolvedValue(receivedOrder({
+      lines: [{
+        id: 'order-line-1',
+        productId: 'product-1',
+        quantityReceived: d(3),
+        quantityBilled: d(0),
+        unitCost: new Prisma.Decimal('1.3333'),
+      }],
+    }));
+
+    await service.create(
+      'org-1',
+      {
+        vendorId: 'vendor-1',
+        orderId: 'po-1',
+        billNumber: 'B-101',
+        issueDate: new Date('2026-01-01T12:00:00Z'),
+        dueDate: new Date('2026-01-31T12:00:00Z'),
+        taxRate: 10,
+        lines: [{ orderLineId: 'order-line-1', quantity: 3, unitCost: 1.3333 }],
+      },
+      'actor-1'
+    );
+
+    // 3 x 1.3333 = 3.9999 is billed as 4.00; 10% tax is 0.40. Previously the bill and its
+    // payable stored 4.3999 while the journal posted 4.40, so a full payment of 4.40 broke
+    // the paid_amount <= total constraint.
+    const bill = mocks.tx.purBill.create.mock.calls[0][0].data;
+    expect(bill.lines.create[0].total.toFixed(4)).toBe('4.0000');
+    expect(bill.subtotal.toFixed(4)).toBe('4.0000');
+    expect(bill.taxAmount.toFixed(4)).toBe('0.4000');
+    expect(bill.total.toFixed(4)).toBe('4.4000');
+    const payable = mocks.tx.finApEntry.create.mock.calls[0][0].data;
+    expect(payable.amount.toFixed(4)).toBe('4.4000');
+    const journal = integrationMocks.postJournal.mock.calls[0][1];
+    expect(journal.lines.map((line: { debit?: unknown; credit?: unknown }) => String(line.debit ?? line.credit)))
+      .toEqual(['4', '0.4', '4.4']);
+  });
+
   it('matches received PO quantities and clears GRNI into AP', async () => {
     await service.create(
       'org-1',

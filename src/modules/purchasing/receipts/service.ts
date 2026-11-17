@@ -6,7 +6,8 @@ import {
   assertPositiveQuantity,
   decimal,
 } from '@/modules/inventory/stock/operations';
-import { DomainError, money } from '@/shared/domain';
+import { DomainError } from '@/shared/domain';
+import { roundMoney, sumDecimals } from '@/shared/money';
 import {
   getAccountsByCode,
   postJournal,
@@ -238,12 +239,12 @@ export class ReceiptService {
         });
       }
 
-      const receiptValue = [...receiptValueByProduct.values()].reduce(
-        (total, value) => total.plus(value),
-        decimal(0)
+      // Each receipt line is valued in cents, exactly as a bill for the same line will be,
+      // so goods received not invoiced (2200) clears when the received lines are billed.
+      const journalValue = sumDecimals(
+        selectedLines.map(({ line, amount }) => roundMoney(amount.times(line.unitCost)))
       );
-      const journalValue = money(receiptValue.toNumber());
-      if (journalValue > 0) {
+      if (journalValue.greaterThan(0)) {
         const accounts = await getAccountsByCode(tx, orgId, ['1200', '2200']);
         await postJournal(tx, {
           orgId,
@@ -275,7 +276,7 @@ export class ReceiptService {
         newValues: {
           orderId: order.id,
           warehouseId,
-          receiptValue: journalValue,
+          receiptValue: journalValue.toNumber(),
         },
       });
 
@@ -463,11 +464,10 @@ export class ReceiptService {
         }
       }
 
-      const receiptValue = receipt.lines.reduce(
-        (total, line) => total.plus(line.quantityReceived.times(line.unitCost)),
-        decimal(0)
+      const receiptValue = sumDecimals(
+        receipt.lines.map((line) => roundMoney(line.quantityReceived.times(line.unitCost)))
       );
-      if (money(receiptValue.toNumber()) > 0 && !journal) {
+      if (receiptValue.greaterThan(0) && !journal) {
         throw new DomainError('Receipt journal was not found', 'CONFLICT');
       }
 

@@ -34,6 +34,7 @@ vi.mock('@/modules/finance/posting', () => posting);
 
 import { db } from '@/shared/db/client';
 import { PaymentService } from './service';
+import { prismaDecimals } from '@/test/decimals';
 
 describe('PaymentService', () => {
   const orgId = 'org-a';
@@ -53,6 +54,50 @@ describe('PaymentService', () => {
     });
   });
 
+  it('rejects payment and application amounts finer than a cent', async () => {
+    await expect(
+      service.createCustomer(
+        orgId,
+        {
+          customerId: 'customer-1', amount: 10.005, method: 'ACH', date,
+          applications: [{ invoiceId: 'invoice-1', amount: 10.005 }],
+        },
+        actorId
+      )
+    ).rejects.toThrow('Payment amount cannot have more than 2 decimal places');
+    expect(erp.assertCustomer).not.toHaveBeenCalled();
+  });
+
+  it('matches applications to the payment amount exactly, without float drift', async () => {
+    tx.salesInvoice.findMany.mockResolvedValue(prismaDecimals([
+      { id: 'invoice-1', invoiceNumber: 'INV-1', total: 0.1, paidAmount: 0, status: 'SENT', arEntries: [] },
+      { id: 'invoice-2', invoiceNumber: 'INV-2', total: 0.2, paidAmount: 0, status: 'SENT', arEntries: [] },
+    ]));
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
+    tx.finPayment.findUniqueOrThrow.mockResolvedValue({ id: 'payment-1' });
+    tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
+
+    // 0.1 + 0.2 is 0.30000000000000004 in binary floating point.
+    await service.createCustomer(
+      orgId,
+      {
+        customerId: 'customer-1', amount: 0.3, method: 'ACH', date,
+        applications: [
+          { invoiceId: 'invoice-1', amount: 0.1 },
+          { invoiceId: 'invoice-2', amount: 0.2 },
+        ],
+      },
+      actorId
+    );
+
+    const payment = tx.finPayment.create.mock.calls[0][0].data;
+    expect(payment.amount.toString()).toBe('0.3');
+    expect(tx.salesInvoice.update).toHaveBeenCalledWith({
+      where: { id: 'invoice-1' },
+      data: { paidAmount: 0.1, status: 'PAID', paidAt: expect.any(Date) },
+    });
+  });
+
   it('rejects applications that do not equal the payment before starting database work', async () => {
     await expect(
       service.createCustomer(
@@ -68,14 +113,14 @@ describe('PaymentService', () => {
   });
 
   it('aggregates invoice applications, enforces tenant ownership, and posts customer cash', async () => {
-    tx.salesInvoice.findMany.mockResolvedValue([
+    tx.salesInvoice.findMany.mockResolvedValue(prismaDecimals([
       {
         id: 'invoice-1', invoiceNumber: 'INV-1', total: 100, paidAmount: 20, status: 'PARTIAL',
         arEntries: [{ id: 'ar-1' }],
       },
-    ]);
+    ]));
     tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
-    tx.finPayment.findUniqueOrThrow.mockResolvedValue({ id: 'payment-1', amount: 80 });
+    tx.finPayment.findUniqueOrThrow.mockResolvedValue(prismaDecimals({ id: 'payment-1', amount: 80 }));
     tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
 
     const result = await service.createCustomer(
@@ -129,9 +174,9 @@ describe('PaymentService', () => {
 
   it('accepts an explicit cash account only after tenant validation', async () => {
     tx.finAccount.findFirst.mockResolvedValue({ id: 'bank-2' });
-    tx.salesInvoice.findMany.mockResolvedValue([
+    tx.salesInvoice.findMany.mockResolvedValue(prismaDecimals([
       { id: 'invoice-1', invoiceNumber: 'INV-1', total: 20, paidAmount: 0, status: 'SENT', arEntries: [] },
-    ]);
+    ]));
     tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
     tx.finPayment.findUniqueOrThrow.mockResolvedValue({ id: 'payment-1' });
     tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
@@ -175,9 +220,9 @@ describe('PaymentService', () => {
   });
 
   it('rejects applying more than an invoice balance', async () => {
-    tx.salesInvoice.findMany.mockResolvedValue([
+    tx.salesInvoice.findMany.mockResolvedValue(prismaDecimals([
       { id: 'invoice-1', invoiceNumber: 'INV-1', total: 100, paidAmount: 90, status: 'PARTIAL', arEntries: [] },
-    ]);
+    ]));
 
     await expect(
       service.createCustomer(
@@ -192,9 +237,9 @@ describe('PaymentService', () => {
   });
 
   it('posts a vendor payment against AP and updates the bill balance', async () => {
-    tx.purBill.findMany.mockResolvedValue([
+    tx.purBill.findMany.mockResolvedValue(prismaDecimals([
       { id: 'bill-1', billNumber: 'BILL-1', total: 75, paidAmount: 0, status: 'RECEIVED', apEntries: [] },
-    ]);
+    ]));
     tx.finPayment.create.mockResolvedValue({ id: 'payment-2' });
     tx.finPayment.findUniqueOrThrow.mockResolvedValue({ id: 'payment-2' });
     tx.finApEntry.updateMany.mockResolvedValue({ count: 1 });
@@ -229,14 +274,14 @@ describe('PaymentService', () => {
   });
 
   it('reverses applications and the associated journal inside the tenant transaction', async () => {
-    tx.finPayment.findFirst.mockResolvedValue({
+    tx.finPayment.findFirst.mockResolvedValue(prismaDecimals({
       id: 'payment-1',
       reversedAt: null,
       applications: [{ invoiceId: 'invoice-1', billId: null, amount: 50 }],
-    });
-    tx.salesInvoice.findUniqueOrThrow.mockResolvedValue({ id: 'invoice-1', paidAmount: 50 });
+    }));
+    tx.salesInvoice.findUniqueOrThrow.mockResolvedValue(prismaDecimals({ id: 'invoice-1', paidAmount: 50 }));
     tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1' });
-    tx.finPayment.update.mockResolvedValue({ id: 'payment-1', reversedAt: new Date() });
+    tx.finPayment.update.mockResolvedValue(prismaDecimals({ id: 'payment-1', reversedAt: new Date() }));
 
     await service.reverse(orgId, 'payment-1', 'Chargeback', actorId);
 

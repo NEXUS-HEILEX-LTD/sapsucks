@@ -1,6 +1,6 @@
 import type { AccountType } from '@prisma/client';
 import { db } from '@/shared/db/client';
-import { decimal, money } from '@/shared/domain';
+import { roundMoney, sumDecimals, toDecimal, type Decimal } from '@/shared/money';
 import { ReceivablesService } from '@/modules/finance/receivables/service';
 import { PayablesService } from '@/modules/finance/payables/service';
 
@@ -9,8 +9,8 @@ interface DateRange {
   toDate?: Date;
 }
 
-function normalBalance(type: AccountType, debit: number, credit: number) {
-  return ['ASSET', 'EXPENSE'].includes(type) ? money(debit - credit) : money(credit - debit);
+function normalBalance(type: AccountType, debit: Decimal, credit: Decimal): Decimal {
+  return ['ASSET', 'EXPENSE'].includes(type) ? debit.minus(credit) : credit.minus(debit);
 }
 
 export class ReportsService {
@@ -34,15 +34,15 @@ export class ReportsService {
       },
     });
     const rows = accounts.map((account) => {
-      const debit = money(account.journalLines.reduce((sum, line) => sum + decimal(line.debit), 0));
-      const credit = money(account.journalLines.reduce((sum, line) => sum + decimal(line.credit), 0));
+      const debit = sumDecimals(account.journalLines.map((line) => line.debit));
+      const credit = sumDecimals(account.journalLines.map((line) => line.credit));
       return { id: account.id, code: account.code, name: account.name, type: account.type, debit, credit, balance: normalBalance(account.type, debit, credit) };
     });
     return {
       range,
       rows,
-      totalDebit: money(rows.reduce((sum, row) => sum + row.debit, 0)),
-      totalCredit: money(rows.reduce((sum, row) => sum + row.credit, 0)),
+      totalDebit: sumDecimals(rows.map((row) => row.debit)),
+      totalCredit: sumDecimals(rows.map((row) => row.credit)),
     };
   }
 
@@ -63,12 +63,12 @@ export class ReportsService {
       include: { journal: true },
       orderBy: [{ journal: { date: 'asc' } }, { lineNumber: 'asc' }],
     });
-    let runningBalance = 0;
+    let runningBalance = toDecimal(0);
     return {
       account,
       range,
       rows: lines.map((line) => {
-        runningBalance = money(runningBalance + normalBalance(account.type, decimal(line.debit), decimal(line.credit)));
+        runningBalance = runningBalance.plus(normalBalance(account.type, line.debit, line.credit));
         return { ...line, runningBalance };
       }),
     };
@@ -82,16 +82,16 @@ export class ReportsService {
       if (row.type === 'LIABILITY') groups.liabilities.push(row);
       if (row.type === 'EQUITY') groups.equity.push(row);
     }
-    const revenue = trial.rows.filter((row) => row.type === 'REVENUE').reduce((sum, row) => sum + row.balance, 0);
-    const expense = trial.rows.filter((row) => row.type === 'EXPENSE').reduce((sum, row) => sum + row.balance, 0);
-    const retainedEarnings = money(revenue - expense);
+    const revenue = sumDecimals(trial.rows.filter((row) => row.type === 'REVENUE').map((row) => row.balance));
+    const expense = sumDecimals(trial.rows.filter((row) => row.type === 'EXPENSE').map((row) => row.balance));
+    const retainedEarnings = revenue.minus(expense);
     return {
       asOf,
       ...groups,
       retainedEarnings,
-      totalAssets: money(groups.assets.reduce((sum, row) => sum + row.balance, 0)),
-      totalLiabilities: money(groups.liabilities.reduce((sum, row) => sum + row.balance, 0)),
-      totalEquity: money(groups.equity.reduce((sum, row) => sum + row.balance, 0) + retainedEarnings),
+      totalAssets: sumDecimals(groups.assets.map((row) => row.balance)),
+      totalLiabilities: sumDecimals(groups.liabilities.map((row) => row.balance)),
+      totalEquity: sumDecimals(groups.equity.map((row) => row.balance)).plus(retainedEarnings),
     };
   }
 
@@ -99,15 +99,17 @@ export class ReportsService {
     const trial = await this.trialBalance(orgId, range);
     const revenue = trial.rows.filter((row) => row.type === 'REVENUE');
     const expenses = trial.rows.filter((row) => row.type === 'EXPENSE');
-    const totalRevenue = money(revenue.reduce((sum, row) => sum + row.balance, 0));
-    const totalExpenses = money(expenses.reduce((sum, row) => sum + row.balance, 0));
-    return { range, revenue, expenses, totalRevenue, totalExpenses, netIncome: money(totalRevenue - totalExpenses) };
+    const totalRevenue = sumDecimals(revenue.map((row) => row.balance));
+    const totalExpenses = sumDecimals(expenses.map((row) => row.balance));
+    return { range, revenue, expenses, totalRevenue, totalExpenses, netIncome: totalRevenue.minus(totalExpenses) };
   }
 
   async cashFlow(orgId: string, range: DateRange) {
     const cashAccounts = await db.finAccount.findMany({ where: { orgId, type: 'ASSET', code: { startsWith: '10' } } });
     const rows = await Promise.all(cashAccounts.map((account) => this.generalLedger(orgId, account.id, range)));
-    const netCashFlow = money(rows.flatMap((row) => row?.rows ?? []).reduce((sum, row) => sum + decimal(row.debit) - decimal(row.credit), 0));
+    const netCashFlow = sumDecimals(
+      rows.flatMap((row) => row?.rows ?? []).map((row) => row.debit.minus(row.credit))
+    );
     return { range, accounts: rows.filter(Boolean), netCashFlow };
   }
 
@@ -140,19 +142,19 @@ export class ReportsService {
         select: { debit: true, credit: true, account: { select: { code: true } } },
       }),
     ]);
-    const revenue = money(ledgerLines
+    const revenue = sumDecimals(ledgerLines
       .filter((line) => line.account.code === '4000')
-      .reduce((sum, line) => sum + decimal(line.credit) - decimal(line.debit), 0));
-    const tax = money(ledgerLines
+      .map((line) => line.credit.minus(line.debit)));
+    const tax = sumDecimals(ledgerLines
       .filter((line) => line.account.code === '2100')
-      .reduce((sum, line) => sum + decimal(line.credit) - decimal(line.debit), 0));
+      .map((line) => line.credit.minus(line.debit)));
     return {
       range,
       invoiceCount: invoices.length,
       subtotal: revenue,
       tax,
       revenue,
-      paid: money(invoices.reduce((sum, invoice) => sum + decimal(invoice.paidAmount), 0)),
+      paid: sumDecimals(invoices.map((invoice) => invoice.paidAmount)),
       invoices,
     };
   }
@@ -161,9 +163,9 @@ export class ReportsService {
     const stock = await db.invStock.findMany({ where: { orgId }, include: { product: true, warehouse: true } });
     const rows = stock.map((row) => ({
       ...row,
-      value: money(decimal(row.quantity) * decimal(row.product.cost)),
+      value: roundMoney(row.quantity.times(row.product.cost)),
     }));
-    return { rows, totalValue: money(rows.reduce((sum, row) => sum + row.value, 0)) };
+    return { rows, totalValue: sumDecimals(rows.map((row) => row.value)) };
   }
 
   async taxSummary(orgId: string, range: DateRange) {
@@ -180,13 +182,13 @@ export class ReportsService {
       },
       select: { debit: true, credit: true, account: { select: { code: true } } },
     });
-    const outputTax = money(lines
+    const outputTax = sumDecimals(lines
       .filter((line) => line.account.code === '2100')
-      .reduce((sum, line) => sum + decimal(line.credit) - decimal(line.debit), 0));
-    const inputTax = money(lines
+      .map((line) => line.credit.minus(line.debit)));
+    const inputTax = sumDecimals(lines
       .filter((line) => line.account.code === '1300')
-      .reduce((sum, line) => sum + decimal(line.debit) - decimal(line.credit), 0));
-    return { range, outputTax, inputTax, netTaxPayable: money(outputTax - inputTax) };
+      .map((line) => line.debit.minus(line.credit)));
+    return { range, outputTax, inputTax, netTaxPayable: outputTax.minus(inputTax) };
   }
 
   arAging(orgId: string, asOf?: Date) {

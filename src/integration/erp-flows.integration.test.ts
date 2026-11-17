@@ -156,6 +156,72 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(Object.keys(updated).filter((key) => /recovery/i.test(key))).toEqual([]);
   });
 
+  it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-cents-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Cents Owner',
+      orgName: `Cents Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+
+    const warehouse = await caller.inventory.warehouses.create({
+      code: `C-${runId.slice(0, 8)}`,
+      name: 'Cents Warehouse',
+    });
+    const product = await caller.inventory.products.create({
+      sku: `CENTS-${runId}`,
+      name: 'Sub-cent widget',
+    });
+    const vendor = await caller.purchasing.vendors.create({
+      code: `VC-${runId.slice(0, 10)}`,
+      name: 'Cents Vendor',
+    });
+    const purchaseOrder = await caller.purchasing.purchaseOrders.create({
+      vendorId: vendor.id,
+      warehouseId: warehouse.id,
+      taxRate: 10,
+      lines: [{ productId: product.id, quantity: 3, unitCost: 1.3333 }],
+    });
+    expect(purchaseOrder.total.toFixed(2)).toBe('4.40');
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'PENDING' });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'APPROVED' });
+    await caller.purchasing.receipts.create({
+      orderId: purchaseOrder.id,
+      lines: [{ orderLineId: purchaseOrder.lines[0].id, quantity: 3 }],
+    });
+    const bill = await caller.purchasing.bills.create({
+      vendorId: vendor.id,
+      orderId: purchaseOrder.id,
+      billNumber: `CENTS-${runId}`,
+      dueDate: new Date(Date.now() + 14 * 86_400_000),
+      taxRate: 10,
+      lines: [{ orderLineId: purchaseOrder.lines[0].id, quantity: 3, unitCost: 1.3333 }],
+    });
+    expect(bill.total.toFixed(4)).toBe('4.4000');
+
+    await caller.finance.payments.createVendor({
+      vendorId: vendor.id,
+      amount: 4.4,
+      method: 'ACH',
+      date: new Date(),
+      applications: [{ billId: bill.id, amount: 4.4 }],
+    });
+
+    const paidBill = await caller.purchasing.bills.getById({ id: bill.id });
+    expect(paidBill.status).toBe('PAID');
+    expect(paidBill.apEntries[0].balance.isZero()).toBe(true);
+    const trialBalance = await caller.finance.reports.trialBalance({});
+    expect(trialBalance.totalDebit.equals(trialBalance.totalCredit)).toBe(true);
+    const balanceOf = (code: string) =>
+      trialBalance.rows.find((row) => row.code === code)?.balance.toFixed(2);
+    expect(balanceOf('2000')).toBe('0.00');
+    expect(balanceOf('2200')).toBe('0.00');
+    expect(balanceOf('1200')).toBe('4.00');
+  });
+
   it(
     'preserves tenant, inventory, receivable, payable, journal, and payment invariants',
     async () => {
@@ -483,20 +549,17 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
       ).rejects.toThrow(/header\/line totals are inconsistent/);
 
       const trialBalance = await tenantA.finance.reports.trialBalance({});
-      expect(trialBalance.totalDebit).toBeCloseTo(
-        trialBalance.totalCredit,
-        4
-      );
-      expect(trialBalance.totalDebit).toBe(668);
+      expect(trialBalance.totalDebit.equals(trialBalance.totalCredit)).toBe(true);
+      expect(trialBalance.totalDebit.toFixed(2)).toBe('668.00');
       expect(
-        trialBalance.rows.find(({ code }) => code === '1200')?.balance
-      ).toBe(200);
+        trialBalance.rows.find(({ code }) => code === '1200')?.balance.toFixed(2)
+      ).toBe('200.00');
       expect(
-        trialBalance.rows.find(({ code }) => code === '2200')?.balance
-      ).toBe(0);
+        trialBalance.rows.find(({ code }) => code === '2200')?.balance.toFixed(2)
+      ).toBe('0.00');
 
       const inventoryValuation = await tenantA.finance.reports.inventoryValuation();
-      expect(inventoryValuation.totalValue).toBe(200);
+      expect(inventoryValuation.totalValue.toFixed(2)).toBe('200.00');
 
       const movements = await tenantA.inventory.stock.getMovements({
         productId: product.id,
@@ -572,8 +635,8 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
       const tenantBTrialBalance = await tenantB.finance.reports.trialBalance(
         {}
       );
-      expect(tenantBTrialBalance.totalDebit).toBe(0);
-      expect(tenantBTrialBalance.totalCredit).toBe(0);
+      expect(tenantBTrialBalance.totalDebit.isZero()).toBe(true);
+      expect(tenantBTrialBalance.totalCredit.isZero()).toBe(true);
     },
     60_000
   );

@@ -78,6 +78,6 @@ describe('PayablesService', () => {
 
     const result = await new PayablesService().aging('org-a', asOf);
 
-    expect(result.buckets.total).toBe(65);
+    expect(result.buckets.total).toEqual(65);
   });
 });

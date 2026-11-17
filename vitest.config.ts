@@ -6,6 +6,7 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
+    setupFiles: ['./src/test/setup.ts'],
     env: {
       JWT_SECRET: 'vitest-only-secret-with-at-least-32-characters',
       JWT_EXPIRES_IN: '15m',

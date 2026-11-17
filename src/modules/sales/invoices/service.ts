@@ -1,6 +1,12 @@
 import { Prisma, type InvoiceStatus } from '@prisma/client';
 import { db } from '@/shared/db/client';
-import { calculateDocumentTotals, decimal, DomainError, money } from '@/shared/domain';
+import {
+  calculateDocumentTotals,
+  documentLineSnapshots,
+  DomainError,
+  retaxDocument,
+} from '@/shared/domain';
+import { assertMoneyAmount, type DecimalValue } from '@/shared/money';
 import {
   assertCustomer,
   assertBaseCurrency,
@@ -12,9 +18,9 @@ import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/financ
 
 export interface InvoiceLineInput {
   productId: string;
-  quantity: number;
-  unitPrice: number;
-  discount?: number;
+  quantity: DecimalValue;
+  unitPrice: DecimalValue;
+  discount?: DecimalValue;
 }
 
 export interface CreateInvoiceInput {
@@ -22,7 +28,7 @@ export interface CreateInvoiceInput {
   orderId: string;
   dueDate: Date;
   currency?: string;
-  taxRate?: number;
+  taxRate?: DecimalValue;
   notes?: string;
   lines: InvoiceLineInput[];
 }
@@ -81,26 +87,16 @@ export class InvoiceService {
       if (order.invoices.length > 0) {
         throw new DomainError('This order already has an active invoice', 'CONFLICT');
       }
-      const expected = order.lines
-        .map((line) => ({
-          productId: line.productId,
-          quantity: decimal(line.quantityFulfilled) > 0
-            ? decimal(line.quantityFulfilled)
-            : decimal(line.quantity),
-          unitPrice: decimal(line.unitPrice),
-          discount: decimal(line.discount),
-        }))
-        .sort((a, b) => `${a.productId}:${a.unitPrice}:${a.quantity}`.localeCompare(`${b.productId}:${b.unitPrice}:${b.quantity}`));
-      const supplied = input.lines
-        .map((line) => ({ ...line, discount: line.discount ?? 0 }))
-        .sort((a, b) => `${a.productId}:${a.unitPrice}:${a.quantity}`.localeCompare(`${b.productId}:${b.unitPrice}:${b.quantity}`));
-      if (expected.length !== supplied.length || expected.some((line, index) => {
-        const candidate = supplied[index];
-        return !candidate || candidate.productId !== line.productId ||
-          Math.abs(candidate.quantity - line.quantity) > 0.0001 ||
-          Math.abs(candidate.unitPrice - line.unitPrice) > 0.0001 ||
-          Math.abs((candidate.discount ?? 0) - line.discount) > 0.0001;
-      })) {
+      const expected = documentLineSnapshots(order.lines.map((line) => ({
+        productId: line.productId,
+        quantity: line.quantityFulfilled.greaterThan(0) ? line.quantityFulfilled : line.quantity,
+        unitPrice: line.unitPrice,
+        discount: line.discount,
+      })));
+      const supplied = documentLineSnapshots(
+        input.lines.map((line, index) => ({ productId: line.productId, ...totals.lines[index] }))
+      );
+      if (expected.length !== supplied.length || expected.some((line, index) => line !== supplied[index])) {
         throw new DomainError('Invoice lines must match the fulfilled order lines');
       }
       const invoiceNumber = await nextDocumentNumber(tx, orgId, 'SALES_INVOICE', 'INV');
@@ -113,7 +109,7 @@ export class InvoiceService {
           issueDate,
           dueDate: input.dueDate,
           currency,
-          taxRate: input.taxRate ?? 0,
+          taxRate: totals.taxRate,
           notes: input.notes,
           subtotal: totals.subtotal,
           taxAmount: totals.taxAmount,
@@ -121,9 +117,9 @@ export class InvoiceService {
           lines: {
             create: input.lines.map((line, index) => ({
               productId: line.productId,
-              quantity: line.quantity,
-              unitPrice: line.unitPrice,
-              discount: line.discount ?? 0,
+              quantity: totals.lines[index].quantity,
+              unitPrice: totals.lines[index].unitPrice,
+              discount: totals.lines[index].discount,
               total: totals.lineTotals[index],
             })),
           },
@@ -136,7 +132,7 @@ export class InvoiceService {
         entityType: 'SalesInvoice',
         entityId: invoice.id,
         action: 'CREATE_FROM_ORDER',
-        newValues: { invoiceNumber, total: totals.total },
+        newValues: { invoiceNumber, total: totals.total.toNumber() },
       });
       return invoice;
     }, transactionOptions);
@@ -155,15 +151,13 @@ export class InvoiceService {
         orderId,
         dueDate,
         currency: order.currency,
-        taxRate: decimal(order.taxRate),
+        taxRate: order.taxRate,
         notes: order.notes ?? undefined,
         lines: order.lines.map((line) => ({
           productId: line.productId,
-          quantity: decimal(line.quantityFulfilled) > 0
-            ? decimal(line.quantityFulfilled)
-            : decimal(line.quantity),
-          unitPrice: decimal(line.unitPrice),
-          discount: decimal(line.discount),
+          quantity: line.quantityFulfilled.greaterThan(0) ? line.quantityFulfilled : line.quantity,
+          unitPrice: line.unitPrice,
+          discount: line.discount,
         })),
       },
       actorId
@@ -232,10 +226,10 @@ export class InvoiceService {
       if (status === 'OVERDUE' && invoice.dueDate >= new Date()) {
         throw new DomainError('Invoice is not overdue', 'CONFLICT');
       }
-      if (status === 'PAID' && decimal(invoice.paidAmount) < decimal(invoice.total)) {
+      if (status === 'PAID' && invoice.paidAmount.lessThan(invoice.total)) {
         throw new DomainError('Invoice balance has not been fully paid', 'CONFLICT');
       }
-      if (status === 'PARTIAL' && (decimal(invoice.paidAmount) <= 0 || decimal(invoice.paidAmount) >= decimal(invoice.total))) {
+      if (status === 'PARTIAL' && (invoice.paidAmount.lessThanOrEqualTo(0) || invoice.paidAmount.greaterThanOrEqualTo(invoice.total))) {
         throw new DomainError('Invoice does not have a partial payment balance', 'CONFLICT');
       }
       if (['PAID', 'CANCELLED'].includes(invoice.status)) {
@@ -269,9 +263,9 @@ export class InvoiceService {
         referenceType: 'SALES_INVOICE',
         referenceId: invoice.id,
         lines: [
-          { accountId: accounts.get('1100')!.id, debit: decimal(invoice.total), description: 'Accounts receivable' },
-          { accountId: accounts.get('4000')!.id, credit: decimal(invoice.subtotal), description: 'Sales revenue' },
-          { accountId: accounts.get('2100')!.id, credit: decimal(invoice.taxAmount), description: 'Sales tax payable' },
+          { accountId: accounts.get('1100')!.id, debit: invoice.total, description: 'Accounts receivable' },
+          { accountId: accounts.get('4000')!.id, credit: invoice.subtotal, description: 'Sales revenue' },
+          { accountId: accounts.get('2100')!.id, credit: invoice.taxAmount, description: 'Sales tax payable' },
         ],
       });
       await tx.finArEntry.create({
@@ -300,15 +294,16 @@ export class InvoiceService {
     }, transactionOptions);
   }
 
-  async recordPayment(orgId: string, id: string, amount: number, actorId: string) {
+  async recordPayment(orgId: string, id: string, requestedAmount: number, actorId: string) {
+    const amount = assertMoneyAmount(requestedAmount, 'Payment amount');
     return db.$transaction(async (tx) => {
       const invoice = await tx.salesInvoice.findFirst({ where: { id, orgId }, include: { arEntries: true } });
       if (!invoice) throw new DomainError('Invoice not found', 'NOT_FOUND');
       if (!['SENT', 'PARTIAL', 'OVERDUE'].includes(invoice.status)) {
         throw new DomainError('Invoice is not open for payment', 'CONFLICT');
       }
-      const balance = money(decimal(invoice.total) - decimal(invoice.paidAmount));
-      if (amount <= 0 || amount > balance) throw new DomainError('Payment exceeds the invoice balance');
+      const balance = invoice.total.minus(invoice.paidAmount);
+      if (amount.greaterThan(balance)) throw new DomainError('Payment exceeds the invoice balance');
       const accounts = await getAccountsByCode(tx, orgId, ['1000', '1100']);
       const payment = await tx.finPayment.create({
         data: {
@@ -323,10 +318,10 @@ export class InvoiceService {
           applications: { create: { invoiceId: invoice.id, amount } },
         },
       });
-      const paidAmount = money(decimal(invoice.paidAmount) + amount);
-      const paid = paidAmount >= decimal(invoice.total);
+      const paidAmount = invoice.paidAmount.plus(amount);
+      const paid = paidAmount.greaterThanOrEqualTo(invoice.total);
       const arUpdate = await tx.finArEntry.updateMany({
-        where: { orgId, invoiceId: invoice.id },
+        where: { orgId, invoiceId: invoice.id, balance: { gte: amount } },
         data: { balance: { decrement: amount } },
       });
       if (arUpdate.count !== 1) throw new DomainError('Accounts receivable entry is missing', 'CONFLICT');
@@ -352,7 +347,7 @@ export class InvoiceService {
         entityType: 'SalesInvoice',
         entityId: id,
         action: 'RECORD_PAYMENT',
-        newValues: { paymentId: payment.id, amount, paidAmount },
+        newValues: { paymentId: payment.id, amount: amount.toNumber(), paidAmount: paidAmount.toNumber() },
       });
       return updated;
     }, transactionOptions);
@@ -368,10 +363,10 @@ export class InvoiceService {
       }
       const data: Prisma.SalesInvoiceUpdateInput = { dueDate: input.dueDate, notes: input.notes };
       if (input.taxRate !== undefined) {
-        const taxAmount = money(decimal(invoice.subtotal) * input.taxRate / 100);
-        data.taxRate = input.taxRate;
-        data.taxAmount = taxAmount;
-        data.total = money(decimal(invoice.subtotal) + taxAmount);
+        const retaxed = retaxDocument(invoice.subtotal, input.taxRate);
+        data.taxRate = retaxed.taxRate;
+        data.taxAmount = retaxed.taxAmount;
+        data.total = retaxed.total;
       }
       const updated = await tx.salesInvoice.update({ where: { id }, data, include: invoiceInclude });
       await writeAudit(tx, {
@@ -392,7 +387,7 @@ export class InvoiceService {
         include: { arEntries: true },
       });
       if (!invoice) throw new DomainError('Invoice not found', 'NOT_FOUND');
-      if (decimal(invoice.paidAmount) > 0) throw new DomainError('Paid invoices cannot be cancelled', 'CONFLICT');
+      if (invoice.paidAmount.greaterThan(0)) throw new DomainError('Paid invoices cannot be cancelled', 'CONFLICT');
       if (!['DRAFT', 'SENT', 'OVERDUE'].includes(invoice.status)) {
         throw new DomainError('Invoice cannot be cancelled in its current state', 'CONFLICT');
       }

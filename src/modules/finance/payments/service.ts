@@ -1,12 +1,13 @@
 import { Prisma, type PaymentType } from '@prisma/client';
 import { db } from '@/shared/db/client';
-import { decimal, DomainError, money } from '@/shared/domain';
+import { DomainError } from '@/shared/domain';
+import { assertMoneyAmount, sumDecimals, type Decimal, type DecimalValue } from '@/shared/money';
 import { assertCustomer, assertVendor, type TransactionClient, writeAudit } from '@/shared/db/erp';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
 
 interface BasePaymentInput {
   accountId?: string;
-  amount: number;
+  amount: DecimalValue;
   method: string;
   reference?: string;
   date: Date;
@@ -15,12 +16,12 @@ interface BasePaymentInput {
 
 interface CustomerPaymentInput extends BasePaymentInput {
   customerId: string;
-  applications: Array<{ invoiceId: string; amount: number }>;
+  applications: Array<{ invoiceId: string; amount: DecimalValue }>;
 }
 
 interface VendorPaymentInput extends BasePaymentInput {
   vendorId: string;
-  applications: Array<{ billId: string; amount: number }>;
+  applications: Array<{ billId: string; amount: DecimalValue }>;
 }
 
 interface ListOptions {
@@ -41,16 +42,16 @@ const transactionOptions = {
   isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
 } as const;
 
-function validateApplications(amount: number, applications: Array<{ amount: number }>) {
-  if (!Number.isFinite(amount) || amount <= 0) throw new DomainError('Payment amount must be positive');
+function validateApplications(amount: DecimalValue, applications: Array<{ amount: DecimalValue }>): Decimal {
+  const paymentAmount = assertMoneyAmount(amount, 'Payment amount');
   if (applications.length === 0) throw new DomainError('At least one payment application is required');
-  if (applications.some((application) => application.amount <= 0)) {
-    throw new DomainError('Application amounts must be positive');
-  }
-  const applied = money(applications.reduce((sum, application) => sum + application.amount, 0));
-  if (Math.abs(applied - money(amount)) > 0.005) {
+  const applied = sumDecimals(
+    applications.map((application) => assertMoneyAmount(application.amount, 'Application amount'))
+  );
+  if (!applied.equals(paymentAmount)) {
     throw new DomainError('Payment applications must equal the payment amount');
   }
+  return paymentAmount;
 }
 
 export class PaymentService {
@@ -82,7 +83,7 @@ export class PaymentService {
   }
 
   async createCustomer(orgId: string, input: CustomerPaymentInput, actorId: string) {
-    validateApplications(input.amount, input.applications);
+    const amount = validateApplications(input.amount, input.applications);
     return db.$transaction(async (tx) => {
       await assertCustomer(tx, orgId, input.customerId);
       const accountId = await this.resolveCashAccount(tx, orgId, input.accountId);
@@ -94,8 +95,8 @@ export class PaymentService {
       if (invoices.length !== applicationMap.size) throw new DomainError('One or more invoices were not found', 'NOT_FOUND');
       for (const invoice of invoices) {
         const applied = applicationMap.get(invoice.id)!;
-        const balance = money(decimal(invoice.total) - decimal(invoice.paidAmount));
-        if (applied > balance) throw new DomainError(`Application exceeds balance for ${invoice.invoiceNumber}`);
+        const balance = invoice.total.minus(invoice.paidAmount);
+        if (applied.greaterThan(balance)) throw new DomainError(`Application exceeds balance for ${invoice.invoiceNumber}`);
         if (!['SENT', 'PARTIAL', 'OVERDUE'].includes(invoice.status)) {
           throw new DomainError(`Invoice ${invoice.invoiceNumber} is not open`, 'CONFLICT');
         }
@@ -106,7 +107,7 @@ export class PaymentService {
           type: 'CUSTOMER_PAYMENT',
           entityId: input.customerId,
           accountId,
-          amount: input.amount,
+          amount,
           method: input.method,
           reference: input.reference,
           date: input.date,
@@ -119,8 +120,8 @@ export class PaymentService {
       });
       for (const invoice of invoices) {
         const applied = applicationMap.get(invoice.id)!;
-        const paidAmount = money(decimal(invoice.paidAmount) + applied);
-        const paid = paidAmount >= decimal(invoice.total);
+        const paidAmount = invoice.paidAmount.plus(applied);
+        const paid = paidAmount.greaterThanOrEqualTo(invoice.total);
         await tx.salesInvoice.update({
           where: { id: invoice.id },
           data: { paidAmount, status: paid ? 'PAID' : 'PARTIAL', paidAt: paid ? new Date() : null },
@@ -142,8 +143,8 @@ export class PaymentService {
         referenceType: 'FIN_PAYMENT',
         referenceId: payment.id,
         lines: [
-          { accountId, debit: input.amount, description: 'Cash received' },
-          { accountId: accounts.get('1100')!.id, credit: input.amount, description: 'Accounts receivable' },
+          { accountId, debit: amount, description: 'Cash received' },
+          { accountId: accounts.get('1100')!.id, credit: amount, description: 'Accounts receivable' },
         ],
       });
       await writeAudit(tx, {
@@ -152,14 +153,14 @@ export class PaymentService {
         entityType: 'FinPayment',
         entityId: payment.id,
         action: 'CREATE_CUSTOMER_PAYMENT',
-        newValues: { amount: input.amount, applicationCount: applicationMap.size },
+        newValues: { amount: amount.toNumber(), applicationCount: applicationMap.size },
       });
       return tx.finPayment.findUniqueOrThrow({ where: { id: payment.id }, include: paymentInclude });
     }, transactionOptions);
   }
 
   async createVendor(orgId: string, input: VendorPaymentInput, actorId: string) {
-    validateApplications(input.amount, input.applications);
+    const amount = validateApplications(input.amount, input.applications);
     return db.$transaction(async (tx) => {
       await assertVendor(tx, orgId, input.vendorId);
       const accountId = await this.resolveCashAccount(tx, orgId, input.accountId);
@@ -171,8 +172,8 @@ export class PaymentService {
       if (bills.length !== applicationMap.size) throw new DomainError('One or more bills were not found', 'NOT_FOUND');
       for (const bill of bills) {
         const applied = applicationMap.get(bill.id)!;
-        const balance = money(decimal(bill.total) - decimal(bill.paidAmount));
-        if (applied > balance) throw new DomainError(`Application exceeds balance for ${bill.billNumber}`);
+        const balance = bill.total.minus(bill.paidAmount);
+        if (applied.greaterThan(balance)) throw new DomainError(`Application exceeds balance for ${bill.billNumber}`);
         if (!['RECEIVED', 'PARTIAL', 'OVERDUE'].includes(bill.status)) {
           throw new DomainError(`Bill ${bill.billNumber} is not open`, 'CONFLICT');
         }
@@ -183,7 +184,7 @@ export class PaymentService {
           type: 'VENDOR_PAYMENT',
           entityId: input.vendorId,
           accountId,
-          amount: input.amount,
+          amount,
           method: input.method,
           reference: input.reference,
           date: input.date,
@@ -196,8 +197,8 @@ export class PaymentService {
       });
       for (const bill of bills) {
         const applied = applicationMap.get(bill.id)!;
-        const paidAmount = money(decimal(bill.paidAmount) + applied);
-        const paid = paidAmount >= decimal(bill.total);
+        const paidAmount = bill.paidAmount.plus(applied);
+        const paid = paidAmount.greaterThanOrEqualTo(bill.total);
         await tx.purBill.update({
           where: { id: bill.id },
           data: { paidAmount, status: paid ? 'PAID' : 'PARTIAL', paidAt: paid ? new Date() : null },
@@ -219,8 +220,8 @@ export class PaymentService {
         referenceType: 'FIN_PAYMENT',
         referenceId: payment.id,
         lines: [
-          { accountId: accounts.get('2000')!.id, debit: input.amount, description: 'Accounts payable' },
-          { accountId, credit: input.amount, description: 'Cash paid' },
+          { accountId: accounts.get('2000')!.id, debit: amount, description: 'Accounts payable' },
+          { accountId, credit: amount, description: 'Cash paid' },
         ],
       });
       await writeAudit(tx, {
@@ -229,7 +230,7 @@ export class PaymentService {
         entityType: 'FinPayment',
         entityId: payment.id,
         action: 'CREATE_VENDOR_PAYMENT',
-        newValues: { amount: input.amount, applicationCount: applicationMap.size },
+        newValues: { amount: amount.toNumber(), applicationCount: applicationMap.size },
       });
       return tx.finPayment.findUniqueOrThrow({ where: { id: payment.id }, include: paymentInclude });
     }, transactionOptions);
@@ -244,22 +245,22 @@ export class PaymentService {
       if (!payment) throw new DomainError('Payment not found', 'NOT_FOUND');
       if (payment.reversedAt) throw new DomainError('Payment is already reversed', 'CONFLICT');
       for (const application of payment.applications) {
-        const amount = decimal(application.amount);
+        const amount = application.amount;
         if (application.invoiceId) {
           const invoice = await tx.salesInvoice.findUniqueOrThrow({ where: { id: application.invoiceId } });
-          const paidAmount = money(decimal(invoice.paidAmount) - amount);
+          const paidAmount = invoice.paidAmount.minus(amount);
           await tx.salesInvoice.update({
             where: { id: invoice.id },
-            data: { paidAmount, paidAt: null, status: paidAmount > 0 ? 'PARTIAL' : 'SENT' },
+            data: { paidAmount, paidAt: null, status: paidAmount.greaterThan(0) ? 'PARTIAL' : 'SENT' },
           });
           await tx.finArEntry.update({ where: { invoiceId: invoice.id }, data: { balance: { increment: amount } } });
         }
         if (application.billId) {
           const bill = await tx.purBill.findUniqueOrThrow({ where: { id: application.billId } });
-          const paidAmount = money(decimal(bill.paidAmount) - amount);
+          const paidAmount = bill.paidAmount.minus(amount);
           await tx.purBill.update({
             where: { id: bill.id },
-            data: { paidAmount, paidAt: null, status: paidAmount > 0 ? 'PARTIAL' : 'RECEIVED' },
+            data: { paidAmount, paidAt: null, status: paidAmount.greaterThan(0) ? 'PARTIAL' : 'RECEIVED' },
           });
           await tx.finApEntry.update({ where: { billId: bill.id }, data: { balance: { increment: amount } } });
         }
@@ -285,9 +286,11 @@ export class PaymentService {
     }, transactionOptions);
   }
 
-  private aggregate<T extends Record<K, string> & { amount: number }, K extends keyof T>(items: T[], key: K) {
-    const result = new Map<string, number>();
-    for (const item of items) result.set(item[key], money((result.get(item[key]) ?? 0) + item.amount));
+  private aggregate<T extends Record<K, string> & { amount: DecimalValue }, K extends keyof T>(items: T[], key: K) {
+    const result = new Map<string, Decimal>();
+    for (const item of items) {
+      result.set(item[key], sumDecimals([result.get(item[key]), item.amount]));
+    }
     return result;
   }
 

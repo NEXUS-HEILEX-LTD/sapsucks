@@ -51,6 +51,27 @@ describe('QuoteService', () => {
     helpers.nextDocumentNumber.mockResolvedValue('QT-000042');
   });
 
+  it('stores exact half-up cent totals where binary floats rounded the wrong way', async () => {
+    tx.salesQuote.create.mockResolvedValue({ id: 'quote-2', quoteNumber: 'QT-000042' });
+
+    await service.create(orgId, {
+      customerId: 'customer-1',
+      taxRate: 7.25,
+      lines: [
+        { productId: 'product-1', quantity: 1, unitPrice: 6.1, discount: 5 },
+        { productId: 'product-2', quantity: 1, unitPrice: 192.2 },
+      ],
+    }, actorId);
+
+    const data = tx.salesQuote.create.mock.calls[0][0].data;
+    // 6.10 less 5% = 5.795 -> 5.80 (floats gave 5.79); 198.00 x 7.25% = 14.355 -> 14.36.
+    expect(data.lines.create.map((line: { total: { toFixed(places: number): string } }) => line.total.toFixed(2)))
+      .toEqual(['5.80', '192.20']);
+    expect(data.subtotal.toFixed(2)).toBe('198.00');
+    expect(data.taxAmount.toFixed(2)).toBe('14.36');
+    expect(data.total.toFixed(2)).toBe('212.36');
+  });
+
   it('creates a tenant-validated quote with canonical totals and an audit record', async () => {
     tx.salesQuote.create.mockResolvedValue({ id: 'quote-1', quoteNumber: 'QT-000042', total: 194.4 });
     const lines = [{ productId: 'product-1', quantity: 2, unitPrice: 100, discount: 10 }];

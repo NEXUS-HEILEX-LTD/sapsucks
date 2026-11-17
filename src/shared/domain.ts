@@ -1,51 +1,121 @@
-export class DomainError extends Error {
-  constructor(
-    message: string,
-    public readonly code:
-      | 'BAD_REQUEST'
-      | 'CONFLICT'
-      | 'FORBIDDEN'
-      | 'NOT_FOUND' = 'BAD_REQUEST'
-  ) {
-    super(message);
-    this.name = 'DomainError';
-  }
+import { DomainError } from './errors';
+import {
+  DISCOUNT_PLACES,
+  roundMoney,
+  roundTo,
+  roundUnit,
+  sumDecimals,
+  taxOn,
+  toDecimal,
+  type Decimal,
+  type DecimalValue,
+} from './money';
+
+export { DomainError };
+
+export interface DocumentLineInput {
+  quantity: DecimalValue;
+  unitPrice: DecimalValue;
+  discount?: DecimalValue | null;
 }
 
-export function money(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+export interface NormalizedDocumentLine {
+  quantity: Decimal;
+  unitPrice: Decimal;
+  discount: Decimal;
 }
 
-export function decimal(value: unknown): number {
-  return Number(value ?? 0);
-}
-
+/**
+ * Totals for a sales document, computed with exact decimals. Quantities and prices are
+ * normalized to the scale of their columns first, so the values that are stored are the
+ * values the totals were computed from. Each line total is rounded to cents, the subtotal is
+ * the sum of the rounded lines, tax is rounded once on the subtotal, and total = subtotal + tax.
+ */
 export function calculateDocumentTotals(
-  lines: Array<{ quantity: number; unitPrice: number; discount?: number }>,
-  taxRate = 0
+  lines: DocumentLineInput[],
+  taxRate: DecimalValue = 0
 ) {
   if (lines.length === 0) {
     throw new DomainError('At least one line is required');
   }
 
-  for (const line of lines) {
-    if (line.quantity <= 0 || line.unitPrice < 0) {
+  const normalizedLines: NormalizedDocumentLine[] = lines.map((line) => ({
+    quantity: roundUnit(line.quantity),
+    unitPrice: roundUnit(line.unitPrice),
+    discount: roundTo(line.discount ?? 0, DISCOUNT_PLACES),
+  }));
+
+  for (const line of normalizedLines) {
+    if (line.quantity.lessThanOrEqualTo(0) || line.unitPrice.isNegative()) {
       throw new DomainError('Quantities must be positive and prices cannot be negative');
     }
-    if ((line.discount ?? 0) < 0 || (line.discount ?? 0) > 100) {
+    if (line.discount.isNegative() || line.discount.greaterThan(100)) {
       throw new DomainError('Discount must be between 0 and 100');
     }
   }
 
-  if (taxRate < 0 || taxRate > 100) {
+  const rate = roundUnit(taxRate);
+  if (rate.isNegative() || rate.greaterThan(100)) {
     throw new DomainError('Tax rate must be between 0 and 100');
   }
 
-  const lineTotals = lines.map((line) =>
-    money(line.quantity * line.unitPrice * (1 - (line.discount ?? 0) / 100))
+  const lineTotals = normalizedLines.map((line) =>
+    roundMoney(
+      line.quantity
+        .times(line.unitPrice)
+        .times(toDecimal(100).minus(line.discount))
+        .dividedBy(100)
+    )
   );
-  const subtotal = money(lineTotals.reduce((sum, value) => sum + value, 0));
-  const taxAmount = money(subtotal * (taxRate / 100));
-  return { lineTotals, subtotal, taxAmount, total: money(subtotal + taxAmount) };
+  const subtotal = sumDecimals(lineTotals);
+  const taxAmount = taxOn(subtotal, rate);
+  return {
+    lines: normalizedLines,
+    lineTotals,
+    subtotal,
+    taxRate: rate,
+    taxAmount,
+    total: subtotal.plus(taxAmount),
+  };
 }
 
+/** Purchase documents follow the same policy: cent-rounded lines, tax once on the subtotal. */
+export function calculatePurchaseTotals(
+  lines: Array<{ quantity: DecimalValue; unitCost: DecimalValue }>,
+  taxRate: DecimalValue = 0
+) {
+  return calculateDocumentTotals(
+    lines.map((line) => ({ quantity: line.quantity, unitPrice: line.unitCost })),
+    taxRate
+  );
+}
+
+/** Re-prices a document header after its tax rate changes, keeping the stored subtotal. */
+export function retaxDocument(subtotal: DecimalValue, taxRate: DecimalValue) {
+  const rate = roundUnit(taxRate);
+  if (rate.isNegative() || rate.greaterThan(100)) {
+    throw new DomainError('Tax rate must be between 0 and 100');
+  }
+  const base = toDecimal(subtotal);
+  const taxAmount = taxOn(base, rate);
+  return { taxRate: rate, taxAmount, total: base.plus(taxAmount) };
+}
+
+/** Canonical, exactly comparable line snapshots (product, quantity, price, discount), sorted. */
+export function documentLineSnapshots(
+  lines: Array<{
+    productId: string;
+    quantity: DecimalValue;
+    unitPrice: DecimalValue;
+    discount?: DecimalValue | null;
+  }>
+): string[] {
+  return lines
+    .map((line) => [
+      line.productId,
+      toDecimal(line.quantity).toString(),
+      toDecimal(line.unitPrice).toString(),
+      toDecimal(line.discount ?? 0).toString(),
+    ].join(':'))
+    .sort();
+}

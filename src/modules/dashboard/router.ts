@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { getEffectivePermissions, hasPermission } from '@/core/permissions';
 import { db } from '@/shared/db/client';
-import { decimal, money } from '@/shared/domain';
+import { roundMoney, sumDecimals, toDecimal, type Decimal } from '@/shared/money';
 
 export const dashboardRouter = createTRPCRouter({
   summary: permissionProcedure('dashboard.read')
@@ -94,14 +94,14 @@ export const dashboardRouter = createTRPCRouter({
           ? db.invStock.findMany({ where: { orgId }, include: { product: { select: { cost: true } } } })
           : Promise.resolve([]),
       ]);
-      const monthly = new Map<string, number>();
+      const monthly = new Map<string, Decimal>();
       for (const invoice of invoices) {
         const key = invoice.issueDate.toISOString().slice(0, 7);
-        monthly.set(key, money((monthly.get(key) ?? 0) + decimal(invoice.subtotal)));
+        monthly.set(key, sumDecimals([monthly.get(key), invoice.subtotal]));
       }
       return {
-        netSales: canReadInvoices ? money(invoices.reduce((sum, invoice) => sum + decimal(invoice.subtotal), 0)) : null,
-        cashCollected: canReadPayments ? money(decimal(customerPayments._sum.amount)) : null,
+        netSales: canReadInvoices ? sumDecimals(invoices.map((invoice) => invoice.subtotal)) : null,
+        cashCollected: canReadPayments ? toDecimal(customerPayments._sum.amount) : null,
         invoiceCount: canReadInvoices ? invoices.length : null,
         orderCount: canReadOrders ? orderCount : null,
         openOrderCount: canReadOrders ? openOrderCount : null,
@@ -109,12 +109,12 @@ export const dashboardRouter = createTRPCRouter({
         quotesAwaitingResponse: canReadQuotes ? quotesAwaitingResponse : null,
         customers: canReadCustomers ? customers : null,
         products: canReadProducts ? products : null,
-        openReceivables: canReadReceivables ? decimal(openAr._sum.balance) : null,
-        overdueReceivables: canReadReceivables ? decimal(overdueAr._sum.balance) : null,
-        openPayables: canReadPayables ? decimal(openAp._sum.balance) : null,
+        openReceivables: canReadReceivables ? toDecimal(openAr._sum.balance) : null,
+        overdueReceivables: canReadReceivables ? toDecimal(overdueAr._sum.balance) : null,
+        openPayables: canReadPayables ? toDecimal(openAp._sum.balance) : null,
         billsDueSoon: canReadPayables ? billsDueSoon : null,
         inventoryValue: canReadStock
-          ? money(stock.reduce((sum, item) => sum + decimal(item.quantity) * decimal(item.product.cost), 0))
+          ? roundMoney(sumDecimals(stock.map((item) => item.quantity.times(item.product.cost))))
           : null,
         lowStockCount: canReadStock ? lowStock : null,
         pendingPurchaseOrders: canReadPurchaseOrders ? pendingPurchaseOrders : null,

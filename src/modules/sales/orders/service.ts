@@ -1,6 +1,12 @@
 import { Prisma, type OrderStatus } from '@prisma/client';
 import { db } from '@/shared/db/client';
-import { calculateDocumentTotals, decimal, DomainError, money } from '@/shared/domain';
+import {
+  calculateDocumentTotals,
+  documentLineSnapshots,
+  DomainError,
+  retaxDocument,
+} from '@/shared/domain';
+import { roundMoney, sumDecimals, toDecimal, type DecimalValue } from '@/shared/money';
 import {
   assertCustomer,
   assertBaseCurrency,
@@ -11,16 +17,13 @@ import {
   writeAudit,
 } from '@/shared/db/erp';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
-import {
-  applyOnHandDelta,
-  decimal as inventoryDecimal,
-} from '@/modules/inventory/stock/operations';
+import { applyOnHandDelta } from '@/modules/inventory/stock/operations';
 
 export interface OrderLineInput {
   productId: string;
-  quantity: number;
-  unitPrice: number;
-  discount?: number;
+  quantity: DecimalValue;
+  unitPrice: DecimalValue;
+  discount?: DecimalValue;
 }
 
 export interface CreateOrderInput {
@@ -28,7 +31,7 @@ export interface CreateOrderInput {
   quoteId?: string;
   warehouseId: string;
   currency?: string;
-  taxRate?: number;
+  taxRate?: DecimalValue;
   notes?: string;
   lines: OrderLineInput[];
 }
@@ -89,28 +92,16 @@ export class OrderService {
         if (quote.status !== 'ACCEPTED') {
           throw new DomainError('Only accepted quotes can be converted', 'CONFLICT');
         }
-        const expectedLines = quote.lines
-          .map((line) => ({
-            productId: line.productId,
-            quantity: decimal(line.quantity),
-            unitPrice: decimal(line.unitPrice),
-            discount: decimal(line.discount),
-          }))
-          .sort((a, b) => `${a.productId}:${a.quantity}:${a.unitPrice}:${a.discount}`.localeCompare(`${b.productId}:${b.quantity}:${b.unitPrice}:${b.discount}`));
-        const suppliedLines = input.lines
-          .map((line) => ({ ...line, discount: line.discount ?? 0 }))
-          .sort((a, b) => `${a.productId}:${a.quantity}:${a.unitPrice}:${a.discount}`.localeCompare(`${b.productId}:${b.quantity}:${b.unitPrice}:${b.discount}`));
-        const linesMatch = expectedLines.length === suppliedLines.length && expectedLines.every((line, index) => {
-          const supplied = suppliedLines[index];
-          return supplied && supplied.productId === line.productId &&
-            Math.abs(supplied.quantity - line.quantity) <= 0.0001 &&
-            Math.abs(supplied.unitPrice - line.unitPrice) <= 0.0001 &&
-            Math.abs((supplied.discount ?? 0) - line.discount) <= 0.0001;
-        });
+        const expectedLines = documentLineSnapshots(quote.lines);
+        const suppliedLines = documentLineSnapshots(
+          input.lines.map((line, index) => ({ productId: line.productId, ...totals.lines[index] }))
+        );
+        const linesMatch = expectedLines.length === suppliedLines.length &&
+          expectedLines.every((line, index) => line === suppliedLines[index]);
         if (
           !linesMatch ||
           currency !== quote.currency.toUpperCase() ||
-          Math.abs((input.taxRate ?? 0) - decimal(quote.taxRate)) > 0.0001
+          !totals.taxRate.equals(quote.taxRate)
         ) {
           throw new DomainError(
             'Converted order must exactly match the accepted quote snapshot',
@@ -135,7 +126,7 @@ export class OrderService {
           warehouseId: input.warehouseId,
           orderNumber,
           currency,
-          taxRate: input.taxRate ?? 0,
+          taxRate: totals.taxRate,
           notes: input.notes,
           subtotal: totals.subtotal,
           taxAmount: totals.taxAmount,
@@ -143,9 +134,9 @@ export class OrderService {
           lines: {
             create: input.lines.map((line, index) => ({
               productId: line.productId,
-              quantity: line.quantity,
-              unitPrice: line.unitPrice,
-              discount: line.discount ?? 0,
+              quantity: totals.lines[index].quantity,
+              unitPrice: totals.lines[index].unitPrice,
+              discount: totals.lines[index].discount,
               total: totals.lineTotals[index],
             })),
           },
@@ -159,7 +150,7 @@ export class OrderService {
         entityType: 'SalesOrder',
         entityId: order.id,
         action: input.quoteId ? 'CONVERT_FROM_QUOTE' : 'CREATE',
-        newValues: { orderNumber, total: totals.total },
+        newValues: { orderNumber, total: totals.total.toNumber() },
       });
       return order;
     }, transactionOptions);
@@ -194,13 +185,13 @@ export class OrderService {
         quoteId,
         warehouseId: fulfillmentWarehouseId,
         currency: quote.currency,
-        taxRate: decimal(quote.taxRate),
+        taxRate: quote.taxRate,
         notes: quote.notes ?? undefined,
         lines: quote.lines.map((line) => ({
           productId: line.productId,
-          quantity: decimal(line.quantity),
-          unitPrice: decimal(line.unitPrice),
-          discount: decimal(line.discount),
+          quantity: line.quantity,
+          unitPrice: line.unitPrice,
+          discount: line.discount,
         })),
       },
       actorId
@@ -339,12 +330,10 @@ export class OrderService {
         throw new DomainError('A shipment without order lines cannot be reversed safely', 'CONFLICT');
       }
       for (const line of order.lines) {
-        const ordered = decimal(line.quantity);
-        const fulfilled = decimal(line.quantityFulfilled);
         if (
-          ordered <= 0 ||
-          Math.abs(fulfilled - ordered) > 0.0001 ||
-          decimal(line.quantityReserved) !== 0
+          line.quantity.lessThanOrEqualTo(0) ||
+          !line.quantityFulfilled.equals(line.quantity) ||
+          !line.quantityReserved.isZero()
         ) {
           throw new DomainError('Shipment quantities are inconsistent and cannot be reversed safely', 'CONFLICT');
         }
@@ -386,15 +375,15 @@ export class OrderService {
       const returnedQuantityByProduct = new Map<string, Prisma.Decimal>();
       const returnedValueByProduct = new Map<string, Prisma.Decimal>();
       for (const line of order.lines) {
-        const quantity = inventoryDecimal(line.quantityFulfilled);
-        const unitCost = inventoryDecimal(line.fulfillmentUnitCost!);
+        const quantity = line.quantityFulfilled;
+        const unitCost = line.fulfillmentUnitCost!;
         returnedQuantityByProduct.set(
           line.productId,
-          (returnedQuantityByProduct.get(line.productId) ?? inventoryDecimal(0)).plus(quantity)
+          (returnedQuantityByProduct.get(line.productId) ?? toDecimal(0)).plus(quantity)
         );
         returnedValueByProduct.set(
           line.productId,
-          (returnedValueByProduct.get(line.productId) ?? inventoryDecimal(0)).plus(
+          (returnedValueByProduct.get(line.productId) ?? toDecimal(0)).plus(
             quantity.times(unitCost)
           )
         );
@@ -416,12 +405,12 @@ export class OrderService {
       for (const stock of stockRows) {
         onHandByProduct.set(
           stock.productId,
-          (onHandByProduct.get(stock.productId) ?? inventoryDecimal(0)).plus(stock.quantity)
+          (onHandByProduct.get(stock.productId) ?? toDecimal(0)).plus(stock.quantity)
         );
       }
       const costAfterReturnByProduct = new Map<string, Prisma.Decimal>();
       for (const product of products) {
-        const currentQuantity = onHandByProduct.get(product.id) ?? inventoryDecimal(0);
+        const currentQuantity = onHandByProduct.get(product.id) ?? toDecimal(0);
         const returnedQuantity = returnedQuantityByProduct.get(product.id)!;
         const returnedValue = returnedValueByProduct.get(product.id)!;
         const quantityAfterReturn = currentQuantity.plus(returnedQuantity);
@@ -444,12 +433,12 @@ export class OrderService {
       }
 
       for (const line of order.lines) {
-        const quantity = decimal(line.quantityFulfilled);
+        const quantity = line.quantityFulfilled;
         const returnedStock = await applyOnHandDelta(tx, {
           orgId,
           warehouseId: order.warehouseId,
           productId: line.productId,
-          delta: inventoryDecimal(quantity),
+          delta: quantity,
           type: 'IN',
           reference: {
             referenceType: 'SALES_ORDER_SHIPMENT_REVERSAL',
@@ -522,11 +511,7 @@ export class OrderService {
           status: 'CONFIRMED',
           reason: reversalReason,
           journalId: shipmentJournal?.id ?? null,
-          returnedInventoryValue: money(
-            [...returnedValueByProduct.values()]
-              .reduce((total, value) => total.plus(value), inventoryDecimal(0))
-              .toNumber()
-          ),
+          returnedInventoryValue: roundMoney(sumDecimals(returnedValueByProduct.values())).toNumber(),
         },
       });
 
@@ -543,15 +528,15 @@ export class OrderService {
       if (!order) throw new DomainError('Order not found', 'NOT_FOUND');
       if (order.status !== 'DRAFT') throw new DomainError('Only draft orders can be edited', 'CONFLICT');
       await assertProducts(tx, orgId, lines.map((line) => line.productId));
-      const totals = calculateDocumentTotals(lines, decimal(order.taxRate));
+      const totals = calculateDocumentTotals(lines, order.taxRate);
       await tx.salesOrderLine.deleteMany({ where: { orderId: id } });
       await tx.salesOrderLine.createMany({
         data: lines.map((line, index) => ({
           orderId: id,
           productId: line.productId,
-          quantity: line.quantity,
-          unitPrice: line.unitPrice,
-          discount: line.discount ?? 0,
+          quantity: totals.lines[index].quantity,
+          unitPrice: totals.lines[index].unitPrice,
+          discount: totals.lines[index].discount,
           total: totals.lineTotals[index],
         })),
       });
@@ -586,10 +571,10 @@ export class OrderService {
             : undefined,
       };
       if (input.taxRate !== undefined) {
-        const taxAmount = Math.round(decimal(order.subtotal) * input.taxRate) / 100;
-        data.taxRate = input.taxRate;
-        data.taxAmount = taxAmount;
-        data.total = decimal(order.subtotal) + taxAmount;
+        const retaxed = retaxDocument(order.subtotal, input.taxRate);
+        data.taxRate = retaxed.taxRate;
+        data.taxAmount = retaxed.taxAmount;
+        data.total = retaxed.total;
       }
       const updated = await tx.salesOrder.update({ where: { id }, data, include: orderInclude });
       await writeAudit(tx, {
@@ -611,13 +596,13 @@ export class OrderService {
     if (!order.warehouseId) throw new DomainError('Select a warehouse before confirming the order');
     await assertWarehouse(tx, orgId, order.warehouseId);
     for (const line of order.lines) {
-      const quantity = decimal(line.quantity);
+      const quantity = line.quantity;
       const stock = await tx.invStock.findUnique({
         where: {
           orgId_productId_warehouseId: { orgId, productId: line.productId, warehouseId: order.warehouseId },
         },
       });
-      if (!stock || decimal(stock.available) < quantity) {
+      if (!stock || stock.available.lessThan(quantity)) {
         throw new DomainError(`Insufficient available stock for product ${line.productId}`, 'CONFLICT');
       }
       const reserved = await tx.invStock.updateMany({
@@ -652,14 +637,14 @@ export class OrderService {
   ) {
     if (!order.warehouseId) return;
     for (const line of order.lines) {
-      const quantity = decimal(line.quantityReserved);
-      if (quantity <= 0) continue;
+      const quantity = line.quantityReserved;
+      if (quantity.lessThanOrEqualTo(0)) continue;
       const stock = await tx.invStock.findUnique({
         where: {
           orgId_productId_warehouseId: { orgId, productId: line.productId, warehouseId: order.warehouseId },
         },
       });
-      if (!stock || decimal(stock.reserved) < quantity) {
+      if (!stock || stock.reserved.lessThan(quantity)) {
         throw new DomainError('Reserved stock is inconsistent', 'CONFLICT');
       }
       const released = await tx.invStock.updateMany({
@@ -718,18 +703,19 @@ export class OrderService {
     const shipmentReferenceId = priorShipmentJournals.length === 0
       ? order.id
       : `${order.id}:shipment:${priorShipmentJournals.length + 1}`;
-    const productCosts = new Map(products.map((product) => [product.id, decimal(product.cost)]));
-    let costOfGoodsSold = inventoryDecimal(0);
+    const productCosts = new Map(products.map((product) => [product.id, product.cost]));
+    let costOfGoodsSold = toDecimal(0);
     for (const line of order.lines) {
-      const quantity = decimal(line.quantity);
-      const reserved = decimal(line.quantityReserved);
-      if (reserved < quantity) throw new DomainError('Order is not fully reserved', 'CONFLICT');
+      const quantity = line.quantity;
+      if (line.quantityReserved.lessThan(quantity)) {
+        throw new DomainError('Order is not fully reserved', 'CONFLICT');
+      }
       const stock = await tx.invStock.findUnique({
         where: {
           orgId_productId_warehouseId: { orgId, productId: line.productId, warehouseId: order.warehouseId },
         },
       });
-      if (!stock || decimal(stock.quantity) < quantity || decimal(stock.reserved) < quantity) {
+      if (!stock || stock.quantity.lessThan(quantity) || stock.reserved.lessThan(quantity)) {
         throw new DomainError('Stock is inconsistent for shipment', 'CONFLICT');
       }
       const shipped = await tx.invStock.updateMany({
@@ -748,12 +734,12 @@ export class OrderService {
           productId: line.productId,
           warehouseId: order.warehouseId,
           type: 'OUT',
-          quantity: -quantity,
+          quantity: quantity.negated(),
           referenceType: 'SALES_ORDER',
           referenceId: order.id,
           reason: `Shipped ${order.orderNumber}`,
           quantityBefore: stock.quantity,
-          quantityAfter: decimal(stock.quantity) - quantity,
+          quantityAfter: stock.quantity.minus(quantity),
         },
       });
       await tx.salesOrderLine.update({
@@ -765,11 +751,11 @@ export class OrderService {
         },
       });
       costOfGoodsSold = costOfGoodsSold.plus(
-        inventoryDecimal(quantity).times(productCosts.get(line.productId) ?? 0)
+        quantity.times(productCosts.get(line.productId) ?? 0)
       );
     }
-    const journalCost = money(costOfGoodsSold.toNumber());
-    if (journalCost > 0) {
+    const journalCost = roundMoney(costOfGoodsSold);
+    if (journalCost.greaterThan(0)) {
       const accounts = await getAccountsByCode(tx, orgId, ['1200', '5000']);
       await postJournal(tx, {
         orgId,

@@ -1,7 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { decimal } from '@/modules/inventory/stock/operations';
-import { DomainError, money } from '@/shared/domain';
+import { calculatePurchaseTotals, DomainError } from '@/shared/domain';
+import { roundUnit } from '@/shared/money';
 import { assertBaseCurrency, writeAudit } from '@/shared/db/erp';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
 
@@ -49,15 +50,6 @@ const billInclude = {
   apEntries: true,
   paymentApplications: { include: { payment: true } },
 } as const;
-
-function calculateTotals(lines: BillLineInput[], taxRate = 0) {
-  const subtotal = lines.reduce(
-    (sum, line) => sum.plus(decimal(line.quantity).times(line.unitCost)),
-    decimal(0)
-  );
-  const taxAmount = subtotal.times(taxRate).dividedBy(100).toDecimalPlaces(4);
-  return { subtotal, taxAmount, total: subtotal.plus(taxAmount) };
-}
 
 function startOfUtcDay(value: Date): Date {
   return new Date(
@@ -157,8 +149,8 @@ export class BillService {
             'NOT_FOUND'
           );
         }
-        const quantity = decimal(requested.quantity);
-        if (!decimal(requested.unitCost).equals(orderLine.unitCost)) {
+        const quantity = roundUnit(requested.quantity);
+        if (!roundUnit(requested.unitCost).equals(orderLine.unitCost)) {
           throw new DomainError(
             `Bill unit cost must match purchase order line ${orderLine.id}`,
             'CONFLICT'
@@ -175,17 +167,14 @@ export class BillService {
         }
         return { requested, orderLine, quantity };
       });
-      const normalizedLines: BillLineInput[] = matchedLines.map(
-        ({ orderLine, quantity }) => ({
-          orderLineId: orderLine.id,
-          quantity: quantity.toNumber(),
-          unitCost: orderLine.unitCost.toNumber(),
-        })
-      );
-      const { subtotal, taxAmount, total } = calculateTotals(
-        normalizedLines,
+      const totals = calculatePurchaseTotals(
+        matchedLines.map(({ orderLine, quantity }) => ({
+          quantity,
+          unitCost: orderLine.unitCost,
+        })),
         input.taxRate
       );
+      const { subtotal, taxAmount, total } = totals;
 
       const bill = await tx.purBill.create({
         data: {
@@ -196,19 +185,19 @@ export class BillService {
           status: 'RECEIVED',
           subtotal,
           taxAmount,
-          taxRate: input.taxRate ?? 0,
+          taxRate: totals.taxRate,
           total,
           currency,
           issueDate,
           dueDate,
           notes: input.notes,
           lines: {
-            create: matchedLines.map(({ orderLine, quantity }) => ({
+            create: matchedLines.map(({ orderLine, quantity }, index) => ({
               orderLineId: orderLine.id,
               productId: orderLine.productId,
               quantity,
               unitCost: orderLine.unitCost,
-              total: quantity.times(orderLine.unitCost),
+              total: totals.lineTotals[index],
             })),
           },
         },
@@ -232,10 +221,11 @@ export class BillService {
         },
       });
 
-      const journalSubtotal = money(subtotal.toNumber());
-      const journalTax = money(taxAmount.toNumber());
-      const journalTotal = money(journalSubtotal + journalTax);
-      if (journalTotal > 0) {
+      // Header amounts are already in cents, so the journal and the payable carry the same total.
+      const journalSubtotal = subtotal;
+      const journalTax = taxAmount;
+      const journalTotal = total;
+      if (journalTotal.greaterThan(0)) {
         const accounts = await getAccountsByCode(tx, orgId, ['2200', '1300', '2000']);
         await postJournal(tx, {
           orgId,

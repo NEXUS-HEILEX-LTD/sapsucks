@@ -10,13 +10,14 @@ vi.mock('@/shared/db/client', () => ({
 }));
 
 import { db } from '@/shared/db/client';
+import { prismaDecimals } from '@/test/decimals';
 import { ReportsService } from './service';
 
 describe('ReportsService', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('calculates a tenant-scoped balanced trial balance with normal balances', async () => {
-    vi.mocked(db.finAccount.findMany).mockResolvedValue([
+    vi.mocked(db.finAccount.findMany).mockResolvedValue(prismaDecimals([
       {
         id: 'cash', code: '1000', name: 'Cash', type: 'ASSET',
         journalLines: [{ debit: 125, credit: 25 }],
@@ -25,7 +26,7 @@ describe('ReportsService', () => {
         id: 'revenue', code: '4000', name: 'Revenue', type: 'REVENUE',
         journalLines: [{ debit: 0, credit: 100 }],
       },
-    ] as never);
+    ]) as never);
     const fromDate = new Date('2026-01-01');
     const toDate = new Date('2026-12-31');
     const service = new ReportsService();
@@ -56,7 +57,7 @@ describe('ReportsService', () => {
   });
 
   it('nets a reversed journal and its posted reversal to zero in the trial balance', async () => {
-    vi.mocked(db.finAccount.findMany).mockResolvedValue([
+    vi.mocked(db.finAccount.findMany).mockResolvedValue(prismaDecimals([
       {
         id: 'cash',
         code: '1000',
@@ -67,7 +68,7 @@ describe('ReportsService', () => {
           { debit: 0, credit: 100 },
         ],
       },
-    ] as never);
+    ]) as never);
     const service = new ReportsService();
 
     const result = await service.trialBalance('org-a', {});
@@ -104,10 +105,10 @@ describe('ReportsService', () => {
 
   it('computes running general-ledger balances using the account normal side', async () => {
     vi.mocked(db.finAccount.findFirst).mockResolvedValue({ id: 'cash', type: 'ASSET' } as never);
-    vi.mocked(db.finJournalLine.findMany).mockResolvedValue([
+    vi.mocked(db.finJournalLine.findMany).mockResolvedValue(prismaDecimals([
       { id: 'line-1', debit: 100, credit: 0, journal: {} },
       { id: 'line-2', debit: 0, credit: 30, journal: {} },
-    ] as never);
+    ]) as never);
     const service = new ReportsService();
 
     const result = await service.generalLedger('org-a', 'cash', {});
@@ -125,10 +126,10 @@ describe('ReportsService', () => {
 
   it('returns a zero running balance after a posted reversal of a reversed journal', async () => {
     vi.mocked(db.finAccount.findFirst).mockResolvedValue({ id: 'cash', type: 'ASSET' } as never);
-    vi.mocked(db.finJournalLine.findMany).mockResolvedValue([
+    vi.mocked(db.finJournalLine.findMany).mockResolvedValue(prismaDecimals([
       { id: 'original-line', debit: 100, credit: 0, journal: { status: 'REVERSED' } },
       { id: 'reversal-line', debit: 0, credit: 100, journal: { status: 'POSTED' } },
-    ] as never);
+    ]) as never);
     const service = new ReportsService();
 
     const result = await service.generalLedger('org-a', 'cash', {});
@@ -146,7 +147,7 @@ describe('ReportsService', () => {
 
   it('rolls current-period earnings into balance-sheet equity', async () => {
     const service = new ReportsService();
-    vi.spyOn(service, 'trialBalance').mockResolvedValue({
+    vi.spyOn(service, 'trialBalance').mockResolvedValue(prismaDecimals({
       range: {},
       totalDebit: 0,
       totalCredit: 0,
@@ -157,7 +158,7 @@ describe('ReportsService', () => {
         { id: 'r', code: '4000', name: 'Revenue', type: 'REVENUE', debit: 0, credit: 0, balance: 60 },
         { id: 'x', code: '5000', name: 'Expense', type: 'EXPENSE', debit: 0, credit: 0, balance: 30 },
       ],
-    });
+    }) as never);
 
     const result = await service.balanceSheet('org-a');
 
@@ -170,14 +171,14 @@ describe('ReportsService', () => {
   });
 
   it('summarizes issued documents while deriving revenue and tax from period ledger activity', async () => {
-    vi.mocked(db.salesInvoice.findMany).mockResolvedValue([
+    vi.mocked(db.salesInvoice.findMany).mockResolvedValue(prismaDecimals([
       { subtotal: 100, taxAmount: 8, total: 108, paidAmount: 50, customer: {} },
       { subtotal: 20, taxAmount: 1.6, total: 21.6, paidAmount: 21.6, customer: {} },
-    ] as never);
-    vi.mocked(db.finJournalLine.findMany).mockResolvedValue([
+    ]) as never);
+    vi.mocked(db.finJournalLine.findMany).mockResolvedValue(prismaDecimals([
       { debit: 0, credit: 120, account: { code: '4000' } },
       { debit: 0, credit: 9.6, account: { code: '2100' } },
-    ] as never);
+    ]) as never);
     const service = new ReportsService();
 
     const result = await service.salesSummary('org-a', {});
@@ -190,10 +191,10 @@ describe('ReportsService', () => {
 
   it('reports a later-period invoice cancellation as negative revenue and tax', async () => {
     vi.mocked(db.salesInvoice.findMany).mockResolvedValue([]);
-    vi.mocked(db.finJournalLine.findMany).mockResolvedValue([
+    vi.mocked(db.finJournalLine.findMany).mockResolvedValue(prismaDecimals([
       { debit: 100, credit: 0, account: { code: '4000' } },
       { debit: 8, credit: 0, account: { code: '2100' } },
-    ] as never);
+    ]) as never);
     const service = new ReportsService();
 
     const result = await service.salesSummary('org-a', {
@@ -205,10 +206,10 @@ describe('ReportsService', () => {
   });
 
   it('values tenant inventory from on-hand quantity and product cost', async () => {
-    vi.mocked(db.invStock.findMany).mockResolvedValue([
+    vi.mocked(db.invStock.findMany).mockResolvedValue(prismaDecimals([
       { id: 'stock-1', quantity: 3, product: { cost: 19.995 }, warehouse: {} },
       { id: 'stock-2', quantity: 2, product: { cost: 10 }, warehouse: {} },
-    ] as never);
+    ]) as never);
     const service = new ReportsService();
 
     const result = await service.inventoryValuation('org-a');
@@ -218,16 +219,16 @@ describe('ReportsService', () => {
       include: { product: true, warehouse: true },
     });
     expect(result.rows.map((row) => row.value)).toEqual([59.99, 20]);
-    expect(result.totalValue).toBe(79.99);
+    expect(result.totalValue).toEqual(79.99);
   });
 
   it('nets ledger-backed output and input tax including dated reversals', async () => {
-    vi.mocked(db.finJournalLine.findMany).mockResolvedValue([
+    vi.mocked(db.finJournalLine.findMany).mockResolvedValue(prismaDecimals([
       { debit: 0, credit: 40, account: { code: '2100' } },
       { debit: 5, credit: 0, account: { code: '2100' } },
       { debit: 15.25, credit: 0, account: { code: '1300' } },
       { debit: 0, credit: 2, account: { code: '1300' } },
-    ] as never);
+    ]) as never);
     const service = new ReportsService();
 
     const result = await service.taxSummary('org-a', {});

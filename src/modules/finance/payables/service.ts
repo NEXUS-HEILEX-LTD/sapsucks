@@ -1,7 +1,11 @@
 import type { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
-import { decimal, money } from '@/shared/domain';
-import { ageBalance, type AgingBuckets } from '@/modules/finance/receivables/service';
+import {
+  ageBalance,
+  balanceAsOf,
+  emptyAgingBuckets,
+  type AgingBuckets,
+} from '@/modules/finance/receivables/service';
 
 interface ListOptions {
   page: number;
@@ -50,33 +54,19 @@ export class PayablesService {
       },
       orderBy: { dueDate: 'asc' },
     });
-    const buckets: AgingBuckets = { current: 0, days1To30: 0, days31To60: 0, days61To90: 0, over90: 0, total: 0 };
+    const buckets = emptyAgingBuckets();
     const byVendor = new Map<string, { vendor: typeof entries[number]['vendor']; buckets: AgingBuckets }>();
     for (const entry of entries) {
       const cancelledByCutoff = entry.bill.status === 'CANCELLED' && entry.bill.updatedAt <= asOf;
-      const appliedByCutoff = entry.bill.paymentApplications.reduce((sum, application) => {
-        const payment = application.payment;
-        const effective = payment.date <= asOf &&
-          (!payment.reversedAt || payment.reversedAt > asOf);
-        return effective ? sum + decimal(application.amount) : sum;
-      }, 0);
-      const balance = cancelledByCutoff
-        ? 0
-        : Math.max(0, money(decimal(entry.amount) - appliedByCutoff));
-      if (balance <= 0) continue;
+      const balance = balanceAsOf(entry.amount, entry.bill.paymentApplications, asOf, cancelledByCutoff);
+      if (balance.lessThanOrEqualTo(0)) continue;
       ageBalance(entry.dueDate, balance, asOf, buckets);
       const group = byVendor.get(entry.vendorId) ?? {
         vendor: entry.vendor,
-        buckets: { current: 0, days1To30: 0, days31To60: 0, days61To90: 0, over90: 0, total: 0 },
+        buckets: emptyAgingBuckets(),
       };
       ageBalance(entry.dueDate, balance, asOf, group.buckets);
       byVendor.set(entry.vendorId, group);
-    }
-    for (const key of Object.keys(buckets) as Array<keyof AgingBuckets>) buckets[key] = money(buckets[key]);
-    for (const group of byVendor.values()) {
-      for (const key of Object.keys(group.buckets) as Array<keyof AgingBuckets>) {
-        group.buckets[key] = money(group.buckets[key]);
-      }
     }
     return { asOf, buckets, vendors: [...byVendor.values()] };
   }

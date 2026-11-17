@@ -1,8 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
-import { assertInventoryOwnership, decimal } from '@/modules/inventory/stock/operations';
+import { assertInventoryOwnership } from '@/modules/inventory/stock/operations';
 import { ReceiptService } from '../receipts/service';
-import { DomainError } from '@/shared/domain';
+import { calculatePurchaseTotals, DomainError } from '@/shared/domain';
 import { assertBaseCurrency, nextDocumentNumber } from '@/shared/db/erp';
 
 type POStatus =
@@ -65,15 +65,6 @@ const allowedTransitions: Record<POStatus, POStatus[]> = {
   CANCELLED: [],
 };
 
-function calculateTotals(lines: POLineInput[], taxRate = 0) {
-  const subtotal = lines.reduce(
-    (sum, line) => sum.plus(decimal(line.quantity).times(line.unitCost)),
-    decimal(0)
-  );
-  const taxAmount = subtotal.times(taxRate).dividedBy(100).toDecimalPlaces(4);
-  return { subtotal, taxAmount, total: subtotal.plus(taxAmount) };
-}
-
 export class PurchaseOrderService {
   async create(orgId: string, input: CreatePOInput) {
     if (input.lines.length === 0) {
@@ -97,10 +88,8 @@ export class PurchaseOrderService {
       throw new DomainError('Tax rate must be between 0 and 100');
     }
 
-    const { subtotal, taxAmount, total } = calculateTotals(
-      input.lines,
-      input.taxRate
-    );
+    const totals = calculatePurchaseTotals(input.lines, input.taxRate);
+    const { subtotal, taxAmount, total } = totals;
 
     return db.$transaction(async (tx) => {
       const currency = await assertBaseCurrency(tx, orgId, input.currency);
@@ -139,7 +128,7 @@ export class PurchaseOrderService {
           expectedDate: input.expectedDate,
           currency,
           subtotal,
-          taxRate: input.taxRate ?? 0,
+          taxRate: totals.taxRate,
           taxAmount,
           total,
           notes: input.notes,
@@ -147,9 +136,9 @@ export class PurchaseOrderService {
             create: input.lines.map((line, index) => ({
               lineNumber: index + 1,
               productId: line.productId,
-              quantity: line.quantity,
-              unitCost: line.unitCost,
-              total: decimal(line.quantity).times(line.unitCost),
+              quantity: totals.lines[index].quantity,
+              unitCost: totals.lines[index].unitPrice,
+              total: totals.lineTotals[index],
             })),
           },
         },

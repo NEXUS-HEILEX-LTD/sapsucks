@@ -155,6 +155,44 @@ describe('finance posting engine', () => {
     );
   });
 
+  it('balances journals with exact decimal totals', async () => {
+    const tx = makeTx();
+    tx.finJournal.create.mockResolvedValue({ id: 'journal-1', journalNumber: 'JE-000123' });
+
+    await postJournal(tx as never, {
+      orgId: 'org-a',
+      createdBy: 'user-a',
+      description: 'Exact totals',
+      lines: [
+        { accountId: 'cash', debit: 0.1 },
+        { accountId: 'cash', debit: 0.2 },
+        { accountId: 'revenue', credit: '0.3' },
+      ],
+    });
+
+    const data = tx.finJournal.create.mock.calls[0][0].data;
+    expect(data.totalDebits.toString()).toBe('0.3');
+    expect(data.totalCredits.toString()).toBe('0.3');
+  });
+
+  it('rounds journal lines half away from zero before balancing', async () => {
+    const tx = makeTx();
+    tx.finJournal.create.mockResolvedValue({ id: 'journal-1', journalNumber: 'JE-000123' });
+
+    await postJournal(tx as never, {
+      orgId: 'org-a',
+      createdBy: 'user-a',
+      description: 'Half cents',
+      lines: [
+        { accountId: 'cash', debit: 10.075 },
+        { accountId: 'revenue', credit: 10.08 },
+      ],
+    });
+
+    const data = tx.finJournal.create.mock.calls[0][0].data;
+    expect(data.lines.create[0].debit.toFixed(2)).toBe('10.08');
+  });
+
   it('reverses a tenant-owned posted journal by swapping debits and credits', async () => {
     const tx = makeTx();
     tx.finJournal.findFirst.mockResolvedValue({

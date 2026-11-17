@@ -28,6 +28,9 @@ const reports: ReportDefinition[] = [
   { key: 'apAging', label: 'AP aging', description: 'Vendor balances grouped into aging buckets.', asOf: true },
 ];
 
+// Report fields that carry money (served as exact decimal strings).
+const MONEY_KEY = /amount|balance|debit|credit|revenue|expense|total|value|tax|paid|earnings|income|inflow|outflow|cash|cost|current|days|over90|difference/i;
+
 function isoDate(date: Date) {
   return date.toISOString().slice(0, 10);
 }
@@ -175,8 +178,8 @@ export function ReportsPage() {
     .map((key) => ({
       key,
       label: humanize(key),
-      format: /amount|balance|debit|credit|revenue|expense|total|value|tax/i.test(key) ? 'money' : /date|period/i.test(key) ? 'date' : 'text',
-      align: /amount|balance|debit|credit|revenue|expense|total|value|tax|quantity/i.test(key) ? 'right' : 'left',
+      format: MONEY_KEY.test(key) ? 'money' : /date|period/i.test(key) ? 'date' : 'text',
+      align: MONEY_KEY.test(key) || /quantity/i.test(key) ? 'right' : 'left',
     }));
   const summaryEntries = reportSummary(report.data);
 
@@ -255,7 +258,7 @@ export function ReportsPage() {
                     {summaryEntries.map(([key, value]) => (
                       <article key={key} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
                         <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{humanize(key)}</p>
-                        <p className="mt-2 text-xl font-bold text-slate-950">{/amount|balance|revenue|expense|total|value|tax/i.test(key) ? formatMoney(value, currency) : String(value)}</p>
+                        <p className="mt-2 text-xl font-bold text-slate-950">{MONEY_KEY.test(key) ? formatMoney(value, currency) : String(value)}</p>
                       </article>
                     ))}
                   </div> : null}

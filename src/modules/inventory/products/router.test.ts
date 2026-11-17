@@ -82,7 +82,7 @@ describe('products router', () => {
       expect(mockCreate).toHaveBeenCalledWith('org-456', {
         sku: 'SKU-001',
         name: 'Widget',
-      });
+      }, 'user-123');
     });
 
     it('validates SKU is required', async () => {
@@ -235,7 +235,7 @@ describe('products router', () => {
       expect(mockUpdate).toHaveBeenCalledWith('org-456', 'prod-123', {
         name: 'Updated Name',
         cost: 29.99,
-      });
+      }, 'user-123');
     });
   });
 
@@ -256,7 +256,7 @@ describe('products router', () => {
       const result = await caller.inventory.products.delete({ id: 'prod-123' });
 
       expect(result.success).toBe(true);
-      expect(mockDelete).toHaveBeenCalledWith('org-456', 'prod-123');
+      expect(mockDelete).toHaveBeenCalledWith('org-456', 'prod-123', 'user-123');
     });
   });
 
@@ -269,7 +269,7 @@ describe('products router', () => {
       const result = await caller.inventory.products.restore({ id: 'prod-123' });
 
       expect(result.success).toBe(true);
-      expect(mockRestore).toHaveBeenCalledWith('org-456', 'prod-123');
+      expect(mockRestore).toHaveBeenCalledWith('org-456', 'prod-123', 'user-123');
     });
   });
 

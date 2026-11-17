@@ -27,7 +27,7 @@ export const vendorsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      return vendorService.create(ctx.user.orgId, input);
+      return vendorService.create(ctx.user.orgId, input, ctx.user.id);
     }),
 
   getById: permissionProcedure('purchasing.vendors.read')
@@ -71,18 +71,18 @@ export const vendorsRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const { id, ...data } = input;
-      return vendorService.update(ctx.user.orgId, id, data);
+      return vendorService.update(ctx.user.orgId, id, data, ctx.user.id);
     }),
 
   delete: permissionProcedure('purchasing.vendors.delete')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      return vendorService.delete(ctx.user.orgId, input.id);
+      return vendorService.delete(ctx.user.orgId, input.id, ctx.user.id);
     }),
 
   restore: permissionProcedure('purchasing.vendors.update')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      return vendorService.restore(ctx.user.orgId, input.id);
+      return vendorService.restore(ctx.user.orgId, input.id, ctx.user.id);
     }),
 });

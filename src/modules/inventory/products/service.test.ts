@@ -7,16 +7,22 @@ vi.mock('@/shared/db/client', () => ({
     $transaction: vi.fn(),
     invProduct: {
       create: vi.fn(),
+      findFirst: vi.fn(),
       findUnique: vi.fn(),
       findMany: vi.fn(),
       count: vi.fn(),
       update: vi.fn(),
     },
     invStock: { aggregate: vi.fn() },
+    auditLog: { create: vi.fn() },
   },
 }));
 
+const retirement = vi.hoisted(() => ({ assertProductCanBeRetired: vi.fn() }));
+vi.mock('../retirement', () => retirement);
+
 import { db } from '@/shared/db/client';
+import { DomainError } from '@/shared/domain';
 
 describe('ProductService', () => {
   let service: ProductService;
@@ -37,6 +43,8 @@ describe('ProductService', () => {
     vi.mocked(db.invStock.aggregate).mockResolvedValue({
       _sum: { quantity: new Prisma.Decimal(0) },
     } as never);
+    vi.mocked(db.invProduct.findFirst).mockResolvedValue({ id: 'prod-1', orgId } as never);
+    retirement.assertProductCanBeRetired.mockResolvedValue(undefined);
   });
 
   describe('create', () => {
@@ -363,14 +371,76 @@ describe('ProductService', () => {
 
       vi.mocked(db.invProduct.update).mockResolvedValue(mockDeleted as never);
 
-      await service.delete(orgId, 'prod-1');
+      await service.delete(orgId, 'prod-1', 'user-1');
 
       expect(db.invProduct.update).toHaveBeenCalledWith({
         where: { id: 'prod-1', orgId },
         data: { deletedAt: expect.any(Date) },
       });
+      expect(retirement.assertProductCanBeRetired).toHaveBeenCalledWith(db, orgId, 'prod-1', 'deleted');
+      expect(db.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          entityType: 'InvProduct',
+          entityId: 'prod-1',
+          action: 'DELETE',
+          userId: 'user-1',
+        }),
+      });
 
       vi.useRealTimers();
+    });
+
+    it('does not delete a product with stock, reservations or open documents', async () => {
+      retirement.assertProductCanBeRetired.mockRejectedValue(
+        new DomainError('This product cannot be deleted while it has stock on hand.', 'CONFLICT')
+      );
+
+      await expect(service.delete(orgId, 'prod-1')).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(db.invProduct.update).not.toHaveBeenCalled();
+      expect(db.auditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('reports a missing or already deleted product as not found', async () => {
+      vi.mocked(db.invProduct.findUnique).mockResolvedValue(null);
+
+      await expect(service.delete(orgId, 'prod-1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(db.invProduct.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('audit trail', () => {
+    it('records product creation with the acting user', async () => {
+      vi.mocked(db.invProduct.create).mockResolvedValue({
+        id: 'prod-9', sku: 'SKU-9', name: 'New', unit: 'EA', cost: new Prisma.Decimal(2.5),
+        category: null, isActive: true,
+      } as never);
+
+      await service.create(orgId, { sku: 'SKU-9', name: 'New', cost: 2.5 }, 'user-1');
+
+      expect(db.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          entityType: 'InvProduct',
+          entityId: 'prod-9',
+          action: 'CREATE',
+          userId: 'user-1',
+          newValues: expect.objectContaining({ sku: 'SKU-9', cost: '2.5' }),
+        }),
+      });
+    });
+
+    it('checks stock and open documents before deactivating', async () => {
+      vi.mocked(db.invProduct.findUnique).mockResolvedValue({
+        id: 'prod-1', orgId, cost: new Prisma.Decimal(0), isActive: true, deletedAt: null,
+      } as never);
+      retirement.assertProductCanBeRetired.mockRejectedValue(
+        new DomainError('This product cannot be deactivated while it has an open sales order (SO-000001).', 'CONFLICT')
+      );
+
+      await expect(service.update(orgId, 'prod-1', { isActive: false })).rejects.toMatchObject({
+        code: 'CONFLICT',
+      });
+      expect(retirement.assertProductCanBeRetired).toHaveBeenCalledWith(db, orgId, 'prod-1', 'deactivated');
+      expect(db.invProduct.update).not.toHaveBeenCalled();
     });
   });
 

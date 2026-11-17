@@ -41,7 +41,7 @@ export const purchaseOrdersRouter = createTRPCRouter({
         lines: z.array(poLineSchema).min(1, 'At least one line is required'),
       })
     )
-    .mutation(({ ctx, input }) => poService.create(ctx.user.orgId, input)),
+    .mutation(({ ctx, input }) => poService.create(ctx.user.orgId, input, ctx.user.id)),
 
   getById: permissionProcedure('purchasing.purchase-orders.read')
     .input(z.object({ id: z.string().min(1) }))
@@ -68,7 +68,7 @@ export const purchaseOrdersRouter = createTRPCRouter({
   updateStatus: permissionProcedure('purchasing.purchase-orders.update')
     .input(z.object({ id: z.string().min(1), status: manualPOStatusSchema }))
     .mutation(({ ctx, input }) =>
-      poService.updateStatus(ctx.user.orgId, input.id, input.status)
+      poService.updateStatus(ctx.user.orgId, input.id, input.status, ctx.user.id)
     ),
 
   receive: permissionProcedure('purchasing.receipts.create')
@@ -95,5 +95,5 @@ export const purchaseOrdersRouter = createTRPCRouter({
 
   cancel: permissionProcedure('purchasing.purchase-orders.update')
     .input(z.object({ id: z.string().min(1) }))
-    .mutation(({ ctx, input }) => poService.cancel(ctx.user.orgId, input.id)),
+    .mutation(({ ctx, input }) => poService.cancel(ctx.user.orgId, input.id, ctx.user.id)),
 });

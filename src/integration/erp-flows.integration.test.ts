@@ -156,6 +156,90 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(Object.keys(updated).filter((key) => /recovery/i.test(key))).toEqual([]);
   });
 
+  it('audits master data and purchase orders and guards deleting stocked records', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-audit-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Audit Owner',
+      orgName: `Audit Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+
+    const warehouse = await caller.inventory.warehouses.create({
+      code: `A-${runId.slice(0, 8)}`,
+      name: 'Audit Warehouse',
+    });
+    const spareWarehouse = await caller.inventory.warehouses.create({
+      code: `B-${runId.slice(0, 8)}`,
+      name: 'Spare Warehouse',
+    });
+    const product = await caller.inventory.products.create({ sku: `AUD-${runId}`, name: 'Audited' });
+    const spareProduct = await caller.inventory.products.create({ sku: `SPARE-${runId}`, name: 'Spare' });
+    const vendor = await caller.purchasing.vendors.create({ code: `VA-${runId.slice(0, 10)}`, name: 'Audit Vendor' });
+    await caller.purchasing.vendors.update({ id: vendor.id, paymentTerms: 'Net 15' });
+    const purchaseOrder = await caller.purchasing.purchaseOrders.create({
+      vendorId: vendor.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: product.id, quantity: 2, unitCost: 3 }],
+    });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'PENDING' });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'APPROVED' });
+
+    const events = await db.auditLog.findMany({
+      where: { orgId, entityType: { in: ['InvWarehouse', 'InvProduct', 'PurVendor', 'PurOrder'] } },
+      orderBy: { timestamp: 'asc' },
+    });
+    const summary = events.map((event) => `${event.entityType}:${event.action}`);
+    expect(summary).toEqual(expect.arrayContaining([
+      'InvWarehouse:CREATE',
+      'InvProduct:CREATE',
+      'PurVendor:CREATE',
+      'PurVendor:UPDATE',
+      'PurOrder:CREATE',
+      'PurOrder:SUBMIT',
+      'PurOrder:APPROVE',
+    ]));
+    expect(events.every((event) => event.userId === registration.user.id)).toBe(true);
+
+    // An approved purchase order keeps both the warehouse and the product in use.
+    await expect(caller.inventory.warehouses.delete({ id: warehouse.id })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining(purchaseOrder.orderNumber),
+    });
+    await expect(caller.inventory.products.delete({ id: product.id })).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+
+    // Stock on hand also blocks deletion and deactivation.
+    await caller.purchasing.purchaseOrders.cancel({ id: purchaseOrder.id });
+    await caller.inventory.stock.adjust({
+      warehouseId: warehouse.id,
+      productId: product.id,
+      quantity: 1,
+      type: 'IN',
+      reason: 'Opening stock',
+    });
+    await expect(caller.inventory.products.delete({ id: product.id })).rejects.toThrow('stock on hand');
+    await expect(
+      caller.inventory.warehouses.update({ id: warehouse.id, isActive: false })
+    ).rejects.toThrow('cannot be deactivated while it has stock on hand');
+
+    // Unused records can still be deleted, and the deletion is audited.
+    await caller.inventory.warehouses.delete({ id: spareWarehouse.id });
+    await caller.inventory.products.delete({ id: spareProduct.id });
+    const deletions = await db.auditLog.findMany({
+      where: { orgId, action: 'DELETE', entityId: { in: [spareWarehouse.id, spareProduct.id] } },
+    });
+    expect(deletions).toHaveLength(2);
+    expect(await db.invProduct.findUniqueOrThrow({ where: { id: product.id } })).toMatchObject({
+      deletedAt: null,
+      isActive: true,
+    });
+  });
+
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

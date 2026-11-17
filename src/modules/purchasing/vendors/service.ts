@@ -1,5 +1,7 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, type PurVendor } from '@prisma/client';
 import { db } from '@/shared/db/client';
+import { writeAudit } from '@/shared/db/erp';
+import { DomainError } from '@/shared/domain';
 
 interface Address extends Prisma.InputJsonObject {
   street?: string;
@@ -38,20 +40,42 @@ interface ListOptions {
   isActive?: boolean;
 }
 
+function auditSnapshot(vendor: PurVendor): Prisma.InputJsonObject {
+  return {
+    code: vendor.code,
+    name: vendor.name,
+    email: vendor.email,
+    paymentTerms: vendor.paymentTerms,
+    taxId: vendor.taxId,
+    isActive: vendor.isActive,
+  };
+}
+
 export class VendorService {
-  async create(orgId: string, input: CreateVendorInput) {
-    return db.purVendor.create({
-      data: {
+  async create(orgId: string, input: CreateVendorInput, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const vendor = await tx.purVendor.create({
+        data: {
+          orgId,
+          code: input.code.trim().toUpperCase(),
+          name: input.name.trim(),
+          email: input.email?.trim().toLowerCase(),
+          phone: input.phone,
+          address: input.address,
+          taxId: input.taxId,
+          paymentTerms: input.paymentTerms,
+          notes: input.notes,
+        },
+      });
+      await writeAudit(tx, {
         orgId,
-        code: input.code.trim().toUpperCase(),
-        name: input.name.trim(),
-        email: input.email?.trim().toLowerCase(),
-        phone: input.phone,
-        address: input.address,
-        taxId: input.taxId,
-        paymentTerms: input.paymentTerms,
-        notes: input.notes,
-      },
+        userId: actorId,
+        entityType: 'PurVendor',
+        entityId: vendor.id,
+        action: 'CREATE',
+        newValues: auditSnapshot(vendor),
+      });
+      return vendor;
     });
   }
 
@@ -106,37 +130,77 @@ export class VendorService {
     };
   }
 
-  async update(orgId: string, id: string, input: UpdateVendorInput) {
-    return db.purVendor.update({
-      where: { id, orgId, deletedAt: null },
-      data: {
-        name: input.name?.trim(),
-        email:
-          input.email === undefined
-            ? undefined
-            : input.email?.trim().toLowerCase() ?? null,
-        phone: input.phone,
-        address:
-          input.address === null ? Prisma.JsonNull : input.address,
-        taxId: input.taxId,
-        paymentTerms: input.paymentTerms,
-        notes: input.notes,
-        isActive: input.isActive,
-      },
+  async update(orgId: string, id: string, input: UpdateVendorInput, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const existing = await tx.purVendor.findFirst({ where: { id, orgId, deletedAt: null } });
+      if (!existing) throw new DomainError('Vendor not found', 'NOT_FOUND');
+      const vendor = await tx.purVendor.update({
+        where: { id, orgId, deletedAt: null },
+        data: {
+          name: input.name?.trim(),
+          email:
+            input.email === undefined
+              ? undefined
+              : input.email?.trim().toLowerCase() ?? null,
+          phone: input.phone,
+          address:
+            input.address === null ? Prisma.JsonNull : input.address,
+          taxId: input.taxId,
+          paymentTerms: input.paymentTerms,
+          notes: input.notes,
+          isActive: input.isActive,
+        },
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'PurVendor',
+        entityId: id,
+        action: 'UPDATE',
+        oldValues: auditSnapshot(existing),
+        newValues: auditSnapshot(vendor),
+      });
+      return vendor;
     });
   }
 
-  async delete(orgId: string, id: string) {
-    return db.purVendor.update({
-      where: { id, orgId, deletedAt: null },
-      data: { deletedAt: new Date(), isActive: false },
+  async delete(orgId: string, id: string, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const existing = await tx.purVendor.findFirst({ where: { id, orgId, deletedAt: null } });
+      if (!existing) throw new DomainError('Vendor not found', 'NOT_FOUND');
+      const vendor = await tx.purVendor.update({
+        where: { id, orgId, deletedAt: null },
+        data: { deletedAt: new Date(), isActive: false },
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'PurVendor',
+        entityId: id,
+        action: 'DELETE',
+        oldValues: auditSnapshot(existing),
+      });
+      return vendor;
     });
   }
 
-  async restore(orgId: string, id: string) {
-    return db.purVendor.update({
-      where: { id, orgId },
-      data: { deletedAt: null, isActive: true },
+  async restore(orgId: string, id: string, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const existing = await tx.purVendor.findFirst({ where: { id, orgId } });
+      if (!existing) throw new DomainError('Vendor not found', 'NOT_FOUND');
+      const vendor = await tx.purVendor.update({
+        where: { id, orgId },
+        data: { deletedAt: null, isActive: true },
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'PurVendor',
+        entityId: id,
+        action: 'RESTORE',
+        newValues: auditSnapshot(vendor),
+      });
+      return vendor;
     });
   }
 }

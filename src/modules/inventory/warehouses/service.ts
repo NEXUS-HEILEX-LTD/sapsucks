@@ -1,5 +1,8 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, type InvWarehouse } from '@prisma/client';
 import { db } from '@/shared/db/client';
+import { writeAudit } from '@/shared/db/erp';
+import { DomainError } from '@/shared/domain';
+import { assertWarehouseCanBeRetired } from '../retirement';
 
 interface Address extends Prisma.InputJsonObject {
   street?: string;
@@ -23,25 +26,49 @@ interface UpdateWarehouseInput {
   isActive?: boolean;
 }
 
-export class WarehouseService {
-  async create(orgId: string, input: CreateWarehouseInput) {
-    // Clear other defaults if this will be the new default
-    if (input.isDefault) {
-      await db.invWarehouse.updateMany({
-        where: { orgId, isDefault: true },
-        data: { isDefault: false },
-      });
-    }
+const transactionOptions = {
+  isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+} as const;
 
-    return db.invWarehouse.create({
-      data: {
+function auditSnapshot(warehouse: InvWarehouse): Prisma.InputJsonObject {
+  return {
+    code: warehouse.code,
+    name: warehouse.name,
+    isDefault: warehouse.isDefault,
+    isActive: warehouse.isActive,
+  };
+}
+
+export class WarehouseService {
+  async create(orgId: string, input: CreateWarehouseInput, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      // Clear other defaults if this will be the new default
+      if (input.isDefault) {
+        await tx.invWarehouse.updateMany({
+          where: { orgId, isDefault: true },
+          data: { isDefault: false },
+        });
+      }
+
+      const warehouse = await tx.invWarehouse.create({
+        data: {
+          orgId,
+          name: input.name,
+          code: input.code,
+          address: input.address,
+          isDefault: input.isDefault,
+        },
+      });
+      await writeAudit(tx, {
         orgId,
-        name: input.name,
-        code: input.code,
-        address: input.address,
-        isDefault: input.isDefault,
-      },
-    });
+        userId: actorId,
+        entityType: 'InvWarehouse',
+        entityId: warehouse.id,
+        action: 'CREATE',
+        newValues: auditSnapshot(warehouse),
+      });
+      return warehouse;
+    }, transactionOptions);
   }
 
   async getById(orgId: string, id: string) {
@@ -74,37 +101,82 @@ export class WarehouseService {
     });
   }
 
-  async update(orgId: string, id: string, input: UpdateWarehouseInput) {
-    // Clear other defaults if setting this as default
-    if (input.isDefault) {
-      await db.invWarehouse.updateMany({
-        where: { orgId, isDefault: true, id: { not: id } },
-        data: { isDefault: false },
+  async update(orgId: string, id: string, input: UpdateWarehouseInput, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const existing = await tx.invWarehouse.findFirst({ where: { id, orgId, deletedAt: null } });
+      if (!existing) throw new DomainError('Warehouse not found', 'NOT_FOUND');
+      if (input.isActive === false && existing.isActive) {
+        await assertWarehouseCanBeRetired(tx, orgId, id, 'deactivated');
+      }
+
+      // Clear other defaults if setting this as default
+      if (input.isDefault) {
+        await tx.invWarehouse.updateMany({
+          where: { orgId, isDefault: true, id: { not: id } },
+          data: { isDefault: false },
+        });
+      }
+
+      const warehouse = await tx.invWarehouse.update({
+        where: { id, orgId },
+        data: {
+          name: input.name,
+          address: input.address === null ? Prisma.JsonNull : input.address,
+          isDefault: input.isDefault,
+          isActive: input.isActive,
+        },
       });
-    }
-
-    return db.invWarehouse.update({
-      where: { id, orgId },
-      data: {
-        name: input.name,
-        address: input.address === null ? Prisma.JsonNull : input.address,
-        isDefault: input.isDefault,
-        isActive: input.isActive,
-      },
-    });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'InvWarehouse',
+        entityId: id,
+        action: 'UPDATE',
+        oldValues: auditSnapshot(existing),
+        newValues: auditSnapshot(warehouse),
+      });
+      return warehouse;
+    }, transactionOptions);
   }
 
-  async delete(orgId: string, id: string) {
-    return db.invWarehouse.update({
-      where: { id, orgId },
-      data: { deletedAt: new Date() },
-    });
+  async delete(orgId: string, id: string, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const existing = await tx.invWarehouse.findFirst({ where: { id, orgId, deletedAt: null } });
+      if (!existing) throw new DomainError('Warehouse not found', 'NOT_FOUND');
+      await assertWarehouseCanBeRetired(tx, orgId, id, 'deleted');
+      const warehouse = await tx.invWarehouse.update({
+        where: { id, orgId },
+        data: { deletedAt: new Date(), isDefault: false },
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'InvWarehouse',
+        entityId: id,
+        action: 'DELETE',
+        oldValues: auditSnapshot(existing),
+      });
+      return warehouse;
+    }, transactionOptions);
   }
 
-  async restore(orgId: string, id: string) {
-    return db.invWarehouse.update({
-      where: { id, orgId },
-      data: { deletedAt: null },
+  async restore(orgId: string, id: string, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const existing = await tx.invWarehouse.findFirst({ where: { id, orgId } });
+      if (!existing) throw new DomainError('Warehouse not found', 'NOT_FOUND');
+      const warehouse = await tx.invWarehouse.update({
+        where: { id, orgId },
+        data: { deletedAt: null },
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'InvWarehouse',
+        entityId: id,
+        action: 'RESTORE',
+        newValues: auditSnapshot(warehouse),
+      });
+      return warehouse;
     });
   }
 }

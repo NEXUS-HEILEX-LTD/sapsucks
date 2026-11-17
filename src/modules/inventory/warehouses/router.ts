@@ -23,7 +23,7 @@ export const warehousesRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      return warehouseService.create(ctx.user.orgId, input);
+      return warehouseService.create(ctx.user.orgId, input, ctx.user.id);
     }),
 
   getById: permissionProcedure('inventory.warehouses.read')
@@ -64,18 +64,18 @@ export const warehousesRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const { id, ...data } = input;
-      return warehouseService.update(ctx.user.orgId, id, data);
+      return warehouseService.update(ctx.user.orgId, id, data, ctx.user.id);
     }),
 
   delete: permissionProcedure('inventory.warehouses.delete')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      return warehouseService.delete(ctx.user.orgId, input.id);
+      return warehouseService.delete(ctx.user.orgId, input.id, ctx.user.id);
     }),
 
   restore: permissionProcedure('inventory.warehouses.update')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      return warehouseService.restore(ctx.user.orgId, input.id);
+      return warehouseService.restore(ctx.user.orgId, input.id, ctx.user.id);
     }),
 });

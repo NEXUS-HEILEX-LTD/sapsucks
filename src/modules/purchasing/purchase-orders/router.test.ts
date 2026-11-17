@@ -51,7 +51,7 @@ describe('purchaseOrdersRouter', () => {
       vendorId: 'vendor-1',
       warehouseId: 'warehouse-1',
       lines: [{ productId: 'product-1', quantity: 2, unitCost: 5 }],
-    });
+    }, user.id);
   });
 
   it('uses orderNumber rather than the stale poNumber contract', async () => {

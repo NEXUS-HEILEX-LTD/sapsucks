@@ -1,6 +1,8 @@
 import { Prisma, type InvProduct } from '@prisma/client';
 import { db } from '@/shared/db/client';
+import { writeAudit } from '@/shared/db/erp';
 import { DomainError } from '@/shared/domain';
+import { assertProductCanBeRetired } from '../retirement';
 
 interface CreateProductInput {
   sku: string;
@@ -40,18 +42,40 @@ const transactionOptions = {
   isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
 } as const;
 
+function auditSnapshot(product: InvProduct): Prisma.InputJsonObject {
+  return {
+    sku: product.sku,
+    name: product.name,
+    unit: product.unit,
+    cost: String(product.cost),
+    category: product.category,
+    isActive: product.isActive,
+  };
+}
+
 export class ProductService {
-  async create(orgId: string, input: CreateProductInput) {
-    return db.invProduct.create({
-      data: {
+  async create(orgId: string, input: CreateProductInput, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const product = await tx.invProduct.create({
+        data: {
+          orgId,
+          sku: input.sku,
+          name: input.name,
+          description: input.description,
+          unit: input.unit,
+          cost: input.cost,
+          category: input.category,
+        },
+      });
+      await writeAudit(tx, {
         orgId,
-        sku: input.sku,
-        name: input.name,
-        description: input.description,
-        unit: input.unit,
-        cost: input.cost,
-        category: input.category,
-      },
+        userId: actorId,
+        entityType: 'InvProduct',
+        entityId: product.id,
+        action: 'CREATE',
+        newValues: auditSnapshot(product),
+      });
+      return product;
     });
   }
 
@@ -114,12 +138,15 @@ export class ProductService {
     };
   }
 
-  async update(orgId: string, id: string, input: UpdateProductInput) {
+  async update(orgId: string, id: string, input: UpdateProductInput, actorId?: string) {
     return db.$transaction(async (tx) => {
       const product = await tx.invProduct.findUnique({
         where: { id, orgId, deletedAt: null },
       });
       if (!product) throw new DomainError('Product not found', 'NOT_FOUND');
+      if (input.isActive === false && product.isActive) {
+        await assertProductCanBeRetired(tx, orgId, id, 'deactivated');
+      }
 
       if (
         input.cost !== undefined &&
@@ -137,24 +164,63 @@ export class ProductService {
         }
       }
 
-      return tx.invProduct.update({
+      const updated = await tx.invProduct.update({
         where: { id, orgId },
         data: input,
       });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'InvProduct',
+        entityId: id,
+        action: 'UPDATE',
+        oldValues: auditSnapshot(product),
+        newValues: auditSnapshot(updated),
+      });
+      return updated;
     }, transactionOptions);
   }
 
-  async delete(orgId: string, id: string) {
-    return db.invProduct.update({
-      where: { id, orgId },
-      data: { deletedAt: new Date() },
-    });
+  async delete(orgId: string, id: string, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const product = await tx.invProduct.findUnique({
+        where: { id, orgId, deletedAt: null },
+      });
+      if (!product) throw new DomainError('Product not found', 'NOT_FOUND');
+      await assertProductCanBeRetired(tx, orgId, id, 'deleted');
+      const deleted = await tx.invProduct.update({
+        where: { id, orgId },
+        data: { deletedAt: new Date() },
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'InvProduct',
+        entityId: id,
+        action: 'DELETE',
+        oldValues: auditSnapshot(product),
+      });
+      return deleted;
+    }, transactionOptions);
   }
 
-  async restore(orgId: string, id: string) {
-    return db.invProduct.update({
-      where: { id, orgId },
-      data: { deletedAt: null },
+  async restore(orgId: string, id: string, actorId?: string) {
+    return db.$transaction(async (tx) => {
+      const product = await tx.invProduct.findFirst({ where: { id, orgId } });
+      if (!product) throw new DomainError('Product not found', 'NOT_FOUND');
+      const restored = await tx.invProduct.update({
+        where: { id, orgId },
+        data: { deletedAt: null },
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'InvProduct',
+        entityId: id,
+        action: 'RESTORE',
+        newValues: auditSnapshot(restored),
+      });
+      return restored;
     });
   }
 

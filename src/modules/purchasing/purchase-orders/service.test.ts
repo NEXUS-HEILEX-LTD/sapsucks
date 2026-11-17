@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => {
       findUnique: vi.fn(),
       update: vi.fn(),
     },
+    auditLog: { create: vi.fn() },
   };
   return {
     tx,
@@ -145,6 +146,68 @@ describe('PurchaseOrderService', () => {
       where: { orgId_orderNumber: { orgId, orderNumber: 'PO-100' } },
       include: expect.any(Object),
     });
+  });
+
+  it('audits creation with the acting user and order total', async () => {
+    await service.create(orgId, {
+      vendorId: 'vendor-1',
+      warehouseId: 'warehouse-1',
+      lines: [
+        { productId: 'product-1', quantity: 2, unitCost: 2.5 },
+        { productId: 'product-2', quantity: 1, unitCost: 5 },
+      ],
+    }, 'user-1');
+
+    expect(mocks.tx.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orgId,
+        userId: 'user-1',
+        entityType: 'PurOrder',
+        entityId: 'po-1',
+        action: 'CREATE',
+        newValues: expect.objectContaining({ total: 10 }),
+      }),
+    });
+  });
+
+  it.each([
+    ['DRAFT', 'PENDING', 'SUBMIT'],
+    ['PENDING', 'APPROVED', 'APPROVE'],
+    ['APPROVED', 'SENT', 'SEND'],
+    ['SENT', 'CANCELLED', 'CANCEL'],
+  ] as const)('audits %s -> %s as %s with the approver', async (from, to, action) => {
+    mocks.tx.purOrder.findUnique.mockResolvedValue({
+      id: 'po-1',
+      orgId,
+      orderNumber: 'PO-000001',
+      status: from,
+      total: new Prisma.Decimal(10),
+    });
+    mocks.tx.purOrder.update.mockResolvedValue({ id: 'po-1', status: to });
+
+    await service.updateStatus(orgId, 'po-1', to, 'approver-1');
+
+    expect(mocks.tx.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: 'approver-1',
+        entityType: 'PurOrder',
+        entityId: 'po-1',
+        action,
+        oldValues: { status: from },
+        newValues: expect.objectContaining({ status: to }),
+      }),
+    });
+  });
+
+  it('does not audit a rejected transition', async () => {
+    mocks.tx.purOrder.findUnique.mockResolvedValue({
+      id: 'po-1', orgId, orderNumber: 'PO-000001', status: 'DRAFT', total: new Prisma.Decimal(10),
+    });
+
+    await expect(service.updateStatus(orgId, 'po-1', 'APPROVED', 'user-1')).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    expect(mocks.tx.auditLog.create).not.toHaveBeenCalled();
   });
 
   it.each(['PARTIAL', 'RECEIVED'] as const)(

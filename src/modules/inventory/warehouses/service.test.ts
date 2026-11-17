@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { DomainError } from '@/shared/domain';
 import { WarehouseService } from './service';
 
-vi.mock('@/shared/db/client', () => ({
-  db: {
+vi.mock('@/shared/db/client', () => {
+  const db = {
+    $transaction: vi.fn(),
     invWarehouse: {
       create: vi.fn(),
       findUnique: vi.fn(),
@@ -11,10 +13,26 @@ vi.mock('@/shared/db/client', () => ({
       update: vi.fn(),
       updateMany: vi.fn(),
     },
-  },
-}));
+    auditLog: { create: vi.fn() },
+  };
+  db.$transaction.mockImplementation(async (callback: (tx: typeof db) => unknown) => callback(db));
+  return { db };
+});
+
+const retirement = vi.hoisted(() => ({ assertWarehouseCanBeRetired: vi.fn() }));
+vi.mock('../retirement', () => retirement);
 
 import { db } from '@/shared/db/client';
+
+const existingWarehouse = {
+  id: 'wh-1',
+  orgId: 'org-123',
+  code: 'MAIN',
+  name: 'Main',
+  isDefault: false,
+  isActive: true,
+  deletedAt: null,
+};
 
 describe('WarehouseService', () => {
   let service: WarehouseService;
@@ -23,6 +41,8 @@ describe('WarehouseService', () => {
   beforeEach(() => {
     service = new WarehouseService();
     vi.clearAllMocks();
+    vi.mocked(db.invWarehouse.findFirst).mockResolvedValue(existingWarehouse as never);
+    retirement.assertWarehouseCanBeRetired.mockResolvedValue(undefined);
   });
 
   describe('create', () => {
@@ -248,8 +268,81 @@ describe('WarehouseService', () => {
 
       expect(db.invWarehouse.update).toHaveBeenCalledWith({
         where: { id: 'wh-1', orgId },
-        data: { deletedAt: expect.any(Date) },
+        data: { deletedAt: expect.any(Date), isDefault: false },
       });
+      expect(retirement.assertWarehouseCanBeRetired).toHaveBeenCalledWith(db, orgId, 'wh-1', 'deleted');
+      expect(db.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          orgId,
+          entityType: 'InvWarehouse',
+          entityId: 'wh-1',
+          action: 'DELETE',
+        }),
+      });
+    });
+
+    it('does not delete a warehouse that still holds stock or open documents', async () => {
+      retirement.assertWarehouseCanBeRetired.mockRejectedValue(
+        new DomainError('This warehouse cannot be deleted while it has stock on hand.', 'CONFLICT')
+      );
+
+      await expect(service.delete(orgId, 'wh-1')).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(db.invWarehouse.update).not.toHaveBeenCalled();
+      expect(db.auditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('reports a missing or already deleted warehouse as not found', async () => {
+      vi.mocked(db.invWarehouse.findFirst).mockResolvedValue(null);
+
+      await expect(service.delete(orgId, 'wh-1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(db.invWarehouse.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('audit trail', () => {
+    it('records who created a warehouse', async () => {
+      vi.mocked(db.invWarehouse.create).mockResolvedValue(existingWarehouse as never);
+
+      await service.create(orgId, { code: 'MAIN', name: 'Main' }, 'user-1');
+
+      expect(db.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          userId: 'user-1',
+          entityType: 'InvWarehouse',
+          entityId: 'wh-1',
+          action: 'CREATE',
+          newValues: expect.objectContaining({ code: 'MAIN' }),
+        }),
+      });
+    });
+
+    it('records old and new values of an update', async () => {
+      vi.mocked(db.invWarehouse.update).mockResolvedValue({
+        ...existingWarehouse,
+        name: 'Renamed',
+      } as never);
+
+      await service.update(orgId, 'wh-1', { name: 'Renamed' }, 'user-1');
+
+      expect(db.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          action: 'UPDATE',
+          oldValues: expect.objectContaining({ name: 'Main' }),
+          newValues: expect.objectContaining({ name: 'Renamed' }),
+        }),
+      });
+    });
+
+    it('checks stock and open documents before deactivating', async () => {
+      retirement.assertWarehouseCanBeRetired.mockRejectedValue(
+        new DomainError('This warehouse cannot be deactivated while it has reserved stock.', 'CONFLICT')
+      );
+
+      await expect(
+        service.update(orgId, 'wh-1', { isActive: false }, 'user-1')
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(retirement.assertWarehouseCanBeRetired).toHaveBeenCalledWith(db, orgId, 'wh-1', 'deactivated');
+      expect(db.invWarehouse.update).not.toHaveBeenCalled();
     });
   });
 

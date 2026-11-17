@@ -2,15 +2,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
+  findFirst: vi.fn(),
   findUnique: vi.fn(),
   findMany: vi.fn(),
   count: vi.fn(),
   update: vi.fn(),
 }));
+const audit = vi.hoisted(() => ({ create: vi.fn() }));
 
-vi.mock('@/shared/db/client', () => ({
-  db: { purVendor: mocks },
-}));
+vi.mock('@/shared/db/client', () => {
+  const db = { purVendor: mocks, auditLog: audit, $transaction: vi.fn() };
+  db.$transaction.mockImplementation(async (callback: (tx: typeof db) => unknown) => callback(db));
+  return { db };
+});
 
 import { VendorService } from './service';
 
@@ -21,6 +25,7 @@ describe('VendorService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     service = new VendorService();
+    mocks.findFirst.mockResolvedValue({ id: 'vendor-1', code: 'V-1', name: 'Vendor', isActive: true });
   });
 
   it('creates through PurVendor and normalizes identity fields', async () => {
@@ -91,5 +96,34 @@ describe('VendorService', () => {
       where: { id: 'vendor-1', orgId, deletedAt: null },
       data: { deletedAt: expect.any(Date), isActive: false },
     });
+  });
+
+  it('audits vendor creation, updates and deletion with the acting user', async () => {
+    mocks.create.mockResolvedValue({ id: 'vendor-1', code: 'V-1', name: 'Vendor', isActive: true });
+    mocks.update.mockResolvedValue({ id: 'vendor-1', code: 'V-1', name: 'Renamed', isActive: true });
+
+    await service.create(orgId, { code: 'v-1', name: 'Vendor' }, 'user-1');
+    await service.update(orgId, 'vendor-1', { name: 'Renamed' }, 'user-1');
+    await service.delete(orgId, 'vendor-1', 'user-1');
+
+    expect(audit.create.mock.calls.map(([call]) => [call.data.entityType, call.data.action, call.data.userId]))
+      .toEqual([
+        ['PurVendor', 'CREATE', 'user-1'],
+        ['PurVendor', 'UPDATE', 'user-1'],
+        ['PurVendor', 'DELETE', 'user-1'],
+      ]);
+    expect(audit.create.mock.calls[1][0].data).toMatchObject({
+      oldValues: { name: 'Vendor' },
+      newValues: { name: 'Renamed' },
+    });
+  });
+
+  it('reports updating an unknown vendor as not found', async () => {
+    mocks.findFirst.mockResolvedValue(null);
+
+    await expect(service.update(orgId, 'missing', { name: 'X' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(mocks.update).not.toHaveBeenCalled();
   });
 });

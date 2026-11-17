@@ -3,7 +3,7 @@ import { db } from '@/shared/db/client';
 import { assertInventoryOwnership } from '@/modules/inventory/stock/operations';
 import { ReceiptService } from '../receipts/service';
 import { calculatePurchaseTotals, DomainError } from '@/shared/domain';
-import { assertBaseCurrency, nextDocumentNumber } from '@/shared/db/erp';
+import { assertBaseCurrency, nextDocumentNumber, writeAudit } from '@/shared/db/erp';
 
 type POStatus =
   | 'DRAFT'
@@ -55,6 +55,14 @@ const orderInclude = {
   lines: { include: { product: true } },
 } as const;
 
+/** Audit action names for manual purchase order transitions; approval is its own event. */
+const statusChangeActions: Partial<Record<POStatus, string>> = {
+  PENDING: 'SUBMIT',
+  APPROVED: 'APPROVE',
+  SENT: 'SEND',
+  CANCELLED: 'CANCEL',
+};
+
 const allowedTransitions: Record<POStatus, POStatus[]> = {
   DRAFT: ['PENDING', 'CANCELLED'],
   PENDING: ['APPROVED', 'CANCELLED'],
@@ -66,7 +74,7 @@ const allowedTransitions: Record<POStatus, POStatus[]> = {
 };
 
 export class PurchaseOrderService {
-  async create(orgId: string, input: CreatePOInput) {
+  async create(orgId: string, input: CreatePOInput, actorId?: string) {
     if (input.lines.length === 0) {
       throw new DomainError('At least one purchase order line is required');
     }
@@ -119,7 +127,7 @@ export class PurchaseOrderService {
         'PO'
       );
 
-      return tx.purOrder.create({
+      const order = await tx.purOrder.create({
         data: {
           orgId,
           vendorId: input.vendorId,
@@ -144,6 +152,20 @@ export class PurchaseOrderService {
         },
         include: orderInclude,
       });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'PurOrder',
+        entityId: order.id,
+        action: 'CREATE',
+        newValues: {
+          orderNumber,
+          vendorId: input.vendorId,
+          warehouseId: input.warehouseId,
+          total: total.toNumber(),
+        },
+      });
+      return order;
     }, transactionOptions);
   }
 
@@ -201,7 +223,7 @@ export class PurchaseOrderService {
     };
   }
 
-  async updateStatus(orgId: string, id: string, status: POStatus) {
+  async updateStatus(orgId: string, id: string, status: POStatus, actorId?: string) {
     return db.$transaction(async (tx) => {
       const order = await tx.purOrder.findUnique({ where: { id, orgId } });
       if (!order) throw new DomainError('Purchase order not found', 'NOT_FOUND');
@@ -219,11 +241,21 @@ export class PurchaseOrderService {
         );
       }
 
-      return tx.purOrder.update({
+      const updated = await tx.purOrder.update({
         where: { id, orgId },
         data: { status },
         include: orderInclude,
       });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'PurOrder',
+        entityId: id,
+        action: statusChangeActions[status] ?? 'STATUS_CHANGE',
+        oldValues: { status: order.status },
+        newValues: { status, orderNumber: order.orderNumber, total: order.total.toNumber() },
+      });
+      return updated;
     }, transactionOptions);
   }
 
@@ -245,7 +277,7 @@ export class PurchaseOrderService {
     });
   }
 
-  async cancel(orgId: string, id: string) {
-    return this.updateStatus(orgId, id, 'CANCELLED');
+  async cancel(orgId: string, id: string, actorId?: string) {
+    return this.updateStatus(orgId, id, 'CANCELLED', actorId);
   }
 }

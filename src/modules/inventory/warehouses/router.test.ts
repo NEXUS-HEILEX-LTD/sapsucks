@@ -74,7 +74,7 @@ describe('warehousesRouter', () => {
       expect(mockCreate).toHaveBeenCalledWith(orgId, {
         name: 'Main Warehouse',
         code: 'WH-MAIN',
-      });
+      }, 'user-123');
     });
 
     it('creates warehouse with address and default flag', async () => {
@@ -228,7 +228,7 @@ describe('warehousesRouter', () => {
       expect(result.name).toBe('Updated Name');
       expect(mockUpdate).toHaveBeenCalledWith(orgId, 'wh-1', {
         name: 'Updated Name',
-      });
+      }, 'user-123');
     });
 
     it('updates default flag', async () => {
@@ -304,7 +304,7 @@ describe('warehousesRouter', () => {
       const result = await caller.inventory.warehouses.delete({ id: 'wh-1' });
 
       expect(result.deletedAt).toBeDefined();
-      expect(mockDelete).toHaveBeenCalledWith(orgId, 'wh-1');
+      expect(mockDelete).toHaveBeenCalledWith(orgId, 'wh-1', 'user-123');
     });
   });
 
@@ -321,7 +321,7 @@ describe('warehousesRouter', () => {
       const result = await caller.inventory.warehouses.restore({ id: 'wh-1' });
 
       expect(result.deletedAt).toBeNull();
-      expect(mockRestore).toHaveBeenCalledWith(orgId, 'wh-1');
+      expect(mockRestore).toHaveBeenCalledWith(orgId, 'wh-1', 'user-123');
     });
   });
 });

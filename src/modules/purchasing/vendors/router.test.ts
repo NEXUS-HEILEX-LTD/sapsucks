@@ -70,7 +70,7 @@ describe('vendorsRouter', () => {
       expect(mockCreate).toHaveBeenCalledWith(orgId, {
         name: 'Acme Supplies',
         code: 'VEND-001',
-      });
+      }, 'user-123');
     });
 
     it('creates vendor with contact info', async () => {
@@ -208,7 +208,7 @@ describe('vendorsRouter', () => {
       expect(mockUpdate).toHaveBeenCalledWith(orgId, 'vendor-1', {
         name: 'Updated Name',
         email: 'new@email.com',
-      });
+      }, 'user-123');
     });
 
     it('deactivates vendor', async () => {
@@ -242,7 +242,7 @@ describe('vendorsRouter', () => {
       const result = await caller.purchasing.vendors.delete({ id: 'vendor-1' });
 
       expect(result.deletedAt).toBeDefined();
-      expect(mockDelete).toHaveBeenCalledWith(orgId, 'vendor-1');
+      expect(mockDelete).toHaveBeenCalledWith(orgId, 'vendor-1', 'user-123');
     });
   });
 
@@ -259,7 +259,7 @@ describe('vendorsRouter', () => {
       const result = await caller.purchasing.vendors.restore({ id: 'vendor-1' });
 
       expect(result.deletedAt).toBeNull();
-      expect(mockRestore).toHaveBeenCalledWith(orgId, 'vendor-1');
+      expect(mockRestore).toHaveBeenCalledWith(orgId, 'vendor-1', 'user-123');
     });
   });
 });

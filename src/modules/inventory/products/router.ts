@@ -17,7 +17,7 @@ export const productsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      return productService.create(ctx.user.orgId, input);
+      return productService.create(ctx.user.orgId, input, ctx.user.id);
     }),
 
   getById: permissionProcedure('inventory.products.read')
@@ -66,20 +66,20 @@ export const productsRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const { id, ...data } = input;
-      return productService.update(ctx.user.orgId, id, data);
+      return productService.update(ctx.user.orgId, id, data, ctx.user.id);
     }),
 
   delete: permissionProcedure('inventory.products.delete')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      await productService.delete(ctx.user.orgId, input.id);
+      await productService.delete(ctx.user.orgId, input.id, ctx.user.id);
       return { success: true };
     }),
 
   restore: permissionProcedure('inventory.products.update')
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
-      await productService.restore(ctx.user.orgId, input.id);
+      await productService.restore(ctx.user.orgId, input.id, ctx.user.id);
       return { success: true };
     }),
 

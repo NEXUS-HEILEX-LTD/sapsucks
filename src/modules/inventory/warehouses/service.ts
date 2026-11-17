@@ -111,7 +111,7 @@ export class WarehouseService {
     const [data, total] = await Promise.all([
       db.invWarehouse.findMany({
         where,
-        orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
+        orderBy: [{ isDefault: 'desc' }, { name: 'asc' }, { id: 'asc' }],
         ...pageArgs(options),
       }),
       db.invWarehouse.count({ where }),

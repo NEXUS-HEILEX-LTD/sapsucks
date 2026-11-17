@@ -1447,6 +1447,63 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(await ordersOn('2026-10-21')).toBe(0);
   });
 
+  it('pages through records that sort alike without repeating or skipping any', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-paging-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Paging Owner',
+      orgName: `Paging Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const product = await caller.inventory.products.create({ sku: `PG-${runId}`, name: 'Paged Widget' });
+    const vendor = await caller.purchasing.vendors.create({ code: `PGV-${runId.slice(0, 8)}`, name: 'Paging Vendor' });
+    const count = 23;
+    const warehouses = [];
+    for (let index = 0; index < count; index += 1) {
+      warehouses.push(await caller.inventory.warehouses.create({ code: `PG${index}-${runId.slice(0, 6)}`, name: 'Same name' }));
+    }
+    for (let index = 0; index < count; index += 1) {
+      await caller.sales.pricing.priceLists.create({ name: 'Same list' });
+      await caller.purchasing.vendors.create({ code: `PGV${index}-${runId.slice(0, 6)}`, name: 'Same vendor' });
+      await caller.sales.customers.create({ name: 'Same customer' });
+      await caller.inventory.products.create({ sku: `PGP${index}-${runId}`, name: 'Same product' });
+    }
+    const order = await caller.purchasing.purchaseOrders.create({
+      vendorId: vendor.id,
+      warehouseId: warehouses[0].id,
+      lines: [{ productId: product.id, quantity: count, unitCost: 1 }],
+    });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: order.id, status: 'PENDING' });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: order.id, status: 'APPROVED' });
+    // Receipts made today share their received date.
+    for (let index = 0; index < count; index += 1) {
+      await caller.purchasing.receipts.create({ orderId: order.id, lines: [{ orderLineId: order.lines[0].id, quantity: 1 }] });
+    }
+
+    const everyPage = async (list: (page: number) => Promise<{ data: Array<{ id: string }>; totalPages: number }>) => {
+      const ids: string[] = [];
+      for (let page = 1, totalPages = 1; page <= totalPages; page += 1) {
+        const result = await list(page);
+        totalPages = result.totalPages;
+        ids.push(...result.data.map((row) => row.id));
+      }
+      return ids;
+    };
+    for (const ids of [
+      await everyPage((page) => caller.inventory.warehouses.list({ page, pageSize: 5 })),
+      await everyPage((page) => caller.sales.pricing.priceLists.list({ page, pageSize: 5 })),
+      await everyPage((page) => caller.purchasing.receipts.list({ page, pageSize: 5 })),
+      await everyPage((page) => caller.purchasing.vendors.list({ page, pageSize: 5, search: 'Same vendor' })),
+      await everyPage((page) => caller.sales.customers.list({ page, pageSize: 5, search: 'Same customer' })),
+      await everyPage((page) => caller.inventory.products.list({ page, pageSize: 5, search: 'Same product' })),
+    ]) {
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids).toHaveLength(count);
+    }
+  });
+
   it('keeps a product active until its delivered goods are invoiced', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

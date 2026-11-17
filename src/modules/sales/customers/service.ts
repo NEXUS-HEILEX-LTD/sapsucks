@@ -109,7 +109,7 @@ export class CustomerService {
         where,
         skip: (page - 1) * pageSize,
         take: pageSize,
-        orderBy: { name: 'asc' },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
         include: { priceList: priceListSummary, _count: { select: { orders: true, invoices: true } } },
       }),
       db.salesCustomer.count({ where }),

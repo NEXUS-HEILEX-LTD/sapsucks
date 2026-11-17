@@ -89,7 +89,7 @@ export class PricingService {
     const [data, total] = await Promise.all([
       db.salesPriceList.findMany({
         where,
-        orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
+        orderBy: [{ isDefault: 'desc' }, { name: 'asc' }, { id: 'asc' }],
         include: { _count: { select: { prices: true } } },
         ...pageArgs(window),
       }),

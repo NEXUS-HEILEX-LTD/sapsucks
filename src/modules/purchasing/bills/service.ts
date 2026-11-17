@@ -347,7 +347,7 @@ export class BillService {
         },
         orderBy: sort === 'dueDate'
           ? [{ dueDate: 'asc' }, { billNumber: 'asc' }]
-          : { issueDate: 'desc' },
+          : [{ issueDate: 'desc' }, { id: 'desc' }],
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),

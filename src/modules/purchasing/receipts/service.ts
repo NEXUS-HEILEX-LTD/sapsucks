@@ -607,7 +607,8 @@ export class ReceiptService {
           reverser: { select: { id: true, name: true, email: true } },
           _count: { select: { lines: true } },
         },
-        orderBy: { receivedAt: 'desc' },
+        // Receipts of one day share their received date: break ties so pages never overlap.
+        orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),

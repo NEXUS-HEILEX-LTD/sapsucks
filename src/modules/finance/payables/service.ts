@@ -24,7 +24,7 @@ export class PayablesService {
       db.finApEntry.findMany({
         where,
         include: { vendor: true, bill: true },
-        orderBy: { dueDate: 'asc' },
+        orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
         skip: (options.page - 1) * options.pageSize,
         take: options.pageSize,
       }),

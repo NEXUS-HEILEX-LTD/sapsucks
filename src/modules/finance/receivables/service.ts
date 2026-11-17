@@ -165,7 +165,7 @@ export class ReceivablesService {
       db.finArEntry.findMany({
         where,
         include: { customer: true, invoice: true },
-        orderBy: { dueDate: 'asc' },
+        orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
         skip: (options.page - 1) * options.pageSize,
         take: options.pageSize,
       }),

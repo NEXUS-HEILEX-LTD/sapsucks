@@ -135,7 +135,7 @@ export class ProductService {
         where,
         skip,
         take: pageSize,
-        orderBy: { name: 'asc' },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
       }),
       db.invProduct.count({ where }),
     ]);

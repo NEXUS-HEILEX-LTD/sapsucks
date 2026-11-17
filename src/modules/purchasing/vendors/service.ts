@@ -116,7 +116,7 @@ export class VendorService {
     const [data, total] = await Promise.all([
       db.purVendor.findMany({
         where,
-        orderBy: { name: 'asc' },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),

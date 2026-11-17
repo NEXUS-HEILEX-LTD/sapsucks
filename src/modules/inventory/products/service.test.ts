@@ -280,7 +280,7 @@ describe('ProductService', () => {
 
       expect(db.invProduct.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          orderBy: { name: 'asc' },
+          orderBy: [{ name: 'asc' }, { id: 'asc' }],
         })
       );
     });

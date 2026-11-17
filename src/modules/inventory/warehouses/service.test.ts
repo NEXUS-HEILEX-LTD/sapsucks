@@ -251,7 +251,7 @@ describe('WarehouseService', () => {
       expect(result).toEqual({ data: mockWarehouses, total: 2, page: 1, pageSize: 20, totalPages: 1 });
       expect(db.invWarehouse.findMany).toHaveBeenCalledWith({
         where: { orgId, deletedAt: null },
-        orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
+        orderBy: [{ isDefault: 'desc' }, { name: 'asc' }, { id: 'asc' }],
         skip: 0,
         take: 20,
       });
@@ -283,7 +283,7 @@ describe('WarehouseService', () => {
             { code: { contains: 'east', mode: 'insensitive' } },
           ],
         },
-        orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
+        orderBy: [{ isDefault: 'desc' }, { name: 'asc' }, { id: 'asc' }],
         skip: 40,
         take: 20,
       });

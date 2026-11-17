@@ -1,7 +1,8 @@
 import type { Prisma, QuoteStatus } from '@prisma/client';
 import { db } from '@/shared/db/client';
-import { calculateDocumentTotals, DomainError, retaxDocument } from '@/shared/domain';
+import { assertDocumentLines, calculateDocumentTotals, DomainError, retaxDocument } from '@/shared/domain';
 import type { DecimalValue } from '@/shared/money';
+import { withListPrices } from '@/modules/sales/pricing/resolution';
 import {
   assertCustomer,
   assertBaseCurrency,
@@ -13,7 +14,8 @@ import {
 export interface QuoteLineInput {
   productId: string;
   quantity: DecimalValue;
-  unitPrice: DecimalValue;
+  /** Omitted: taken from the customer's price list, else the organisation default list. */
+  unitPrice?: DecimalValue;
   discount?: DecimalValue;
 }
 
@@ -59,11 +61,13 @@ const transitions: Record<QuoteStatus, QuoteStatus[]> = {
 
 export class QuoteService {
   async create(orgId: string, input: CreateQuoteInput, actorId?: string) {
-    const totals = calculateDocumentTotals(input.lines, input.taxRate ?? 0);
+    assertDocumentLines(input.lines, input.taxRate ?? 0);
     return db.$transaction(async (tx) => {
       const currency = await assertBaseCurrency(tx, orgId, input.currency);
       await assertCustomer(tx, orgId, input.customerId);
       await assertProducts(tx, orgId, input.lines.map((line) => line.productId));
+      const lines = await withListPrices(tx, orgId, input.customerId, input.lines);
+      const totals = calculateDocumentTotals(lines, input.taxRate ?? 0);
       const quoteNumber = await nextDocumentNumber(tx, orgId, 'SALES_QUOTE', 'QT');
       const quote = await tx.salesQuote.create({
         data: {
@@ -78,7 +82,7 @@ export class QuoteService {
           taxAmount: totals.taxAmount,
           total: totals.total,
           lines: {
-            create: input.lines.map((line, index) => ({
+            create: lines.map((line, index) => ({
               productId: line.productId,
               quantity: totals.lines[index].quantity,
               unitPrice: totals.lines[index].unitPrice,
@@ -180,10 +184,11 @@ export class QuoteService {
       if (!quote) throw new DomainError('Quote not found', 'NOT_FOUND');
       if (quote.status !== 'DRAFT') throw new DomainError('Only draft quotes can be edited', 'CONFLICT');
       await assertProducts(tx, orgId, lines.map((line) => line.productId));
-      const totals = calculateDocumentTotals(lines, quote.taxRate);
+      const pricedLines = await withListPrices(tx, orgId, quote.customerId, lines);
+      const totals = calculateDocumentTotals(pricedLines, quote.taxRate);
       await tx.salesQuoteLine.deleteMany({ where: { quoteId: id } });
       await tx.salesQuoteLine.createMany({
-        data: lines.map((line, index) => ({
+        data: pricedLines.map((line, index) => ({
           quoteId: id,
           productId: line.productId,
           quantity: totals.lines[index].quantity,
@@ -221,10 +226,11 @@ export class QuoteService {
       }
       if (input.lines) {
         await assertProducts(tx, orgId, input.lines.map((line) => line.productId));
-        const totals = calculateDocumentTotals(input.lines, input.taxRate ?? quote.taxRate);
+        const lines = await withListPrices(tx, orgId, input.customerId ?? quote.customerId, input.lines);
+        const totals = calculateDocumentTotals(lines, input.taxRate ?? quote.taxRate);
         await tx.salesQuoteLine.deleteMany({ where: { quoteId: id } });
         await tx.salesQuoteLine.createMany({
-          data: input.lines.map((line, index) => ({
+          data: lines.map((line, index) => ({
             quoteId: id,
             productId: line.productId,
             quantity: totals.lines[index].quantity,

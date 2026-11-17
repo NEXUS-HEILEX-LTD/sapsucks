@@ -430,6 +430,95 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(deletions.map((event) => event.entityType).sort()).toEqual(['FinJournal', 'PurOrder']);
   });
 
+  it('prices quote and order lines from the customer list, then the default list', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-pricing-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Pricing Owner',
+      orgName: `Pricing Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const warehouse = await caller.inventory.warehouses.create({ code: `PR-${runId.slice(0, 8)}`, name: 'Pricing WH' });
+    const widget = await caller.inventory.products.create({ sku: `PW-${runId}`, name: 'Priced Widget' });
+    const gadget = await caller.inventory.products.create({ sku: `PG-${runId}`, name: 'Priced Gadget' });
+    const unpriced = await caller.inventory.products.create({ sku: `PU-${runId}`, name: 'Unpriced' });
+    const retail = await caller.sales.pricing.priceLists.create({ name: 'Retail', isDefault: true });
+    const wholesale = await caller.sales.pricing.priceLists.create({ name: 'Wholesale' });
+    for (const [priceListId, productId, unitPrice, minQuantity] of [
+      [retail.id, widget.id, 10, 1],
+      [retail.id, widget.id, 9, 10],
+      [retail.id, gadget.id, 5, 1],
+      [wholesale.id, widget.id, 8, 1],
+    ] as const) {
+      await caller.sales.pricing.prices.set({ priceListId, productId, unitPrice, minQuantity });
+    }
+    const trade = await caller.sales.customers.create({ name: 'Trade Customer', priceListId: wholesale.id });
+    const walkIn = await caller.sales.customers.create({ name: 'Walk-in Customer' });
+    expect(trade.priceListId).toBe(wholesale.id);
+
+    expect(await caller.sales.pricing.prices.resolve({ customerId: trade.id, productId: widget.id, quantity: 1 }))
+      .toMatchObject({ source: 'CUSTOMER', priceListName: 'Wholesale' });
+    expect(await caller.sales.pricing.prices.resolve({ customerId: trade.id, productId: gadget.id, quantity: 1 }))
+      .toMatchObject({ source: 'DEFAULT', priceListName: 'Retail' });
+    const quantityBreak = await caller.sales.pricing.prices.resolve({
+      customerId: walkIn.id,
+      productId: widget.id,
+      quantity: 12,
+    });
+    expect(quantityBreak?.unitPrice.toFixed(2)).toBe('9.00');
+
+    const quote = await caller.sales.quotes.create({
+      customerId: trade.id,
+      lines: [
+        { productId: widget.id, quantity: 2 },
+        { productId: gadget.id, quantity: 1 },
+        { productId: widget.id, quantity: 1, unitPrice: 7.25 },
+      ],
+    });
+    expect(quote.lines.map((line) => line.unitPrice.toFixed(2)).sort()).toEqual(['5.00', '7.25', '8.00']);
+    expect(quote.subtotal.toFixed(2)).toBe('28.25');
+
+    const order = await caller.sales.orders.create({
+      customerId: walkIn.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: widget.id, quantity: 1 }],
+    });
+    expect(order.lines[0].unitPrice.toFixed(2)).toBe('10.00');
+    await expect(caller.sales.orders.create({
+      customerId: walkIn.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: unpriced.id, quantity: 1 }],
+    })).rejects.toThrow('enter a unit price');
+
+    // An expired customer list no longer applies; the default list does.
+    await caller.sales.pricing.priceLists.update({
+      id: wholesale.id,
+      validTo: new Date(Date.now() - 3 * 86_400_000),
+    });
+    expect(await caller.sales.pricing.prices.resolve({ customerId: trade.id, productId: widget.id, quantity: 1 }))
+      .toMatchObject({ source: 'DEFAULT', priceListName: 'Retail' });
+
+    // The organisation's configured default list takes precedence over the default flag.
+    const promo = await caller.sales.pricing.priceLists.create({ name: 'Promo' });
+    await caller.sales.pricing.prices.set({ priceListId: promo.id, productId: widget.id, unitPrice: 7, minQuantity: 1 });
+    await caller.admin.organization.update({ settings: { defaultPriceListId: promo.id } });
+    expect(await caller.sales.pricing.prices.resolve({ customerId: walkIn.id, productId: widget.id, quantity: 1 }))
+      .toMatchObject({ source: 'DEFAULT', priceListName: 'Promo' });
+
+    const other = await createCaller(requestContext()).auth.register({
+      email: `owner-pricing-b-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Other Owner',
+      orgName: `Other Pricing Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(other.user.orgId);
+    await expect(
+      createCaller(requestContext(other.user)).sales.customers.create({ name: 'Intruder', priceListId: retail.id })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

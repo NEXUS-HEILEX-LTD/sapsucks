@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
-import { writeAudit } from '@/shared/db/erp';
+import { writeAudit, type TransactionClient } from '@/shared/db/erp';
 
 export interface Address {
   street?: string;
@@ -19,10 +19,19 @@ export interface CreateCustomerInput {
   shippingAddress?: Address;
   taxId?: string;
   notes?: string;
+  priceListId?: string | null;
 }
 
 export interface UpdateCustomerInput extends Partial<CreateCustomerInput> {
   isActive?: boolean;
+}
+
+const priceListSummary = { select: { id: true, name: true } } as const;
+
+async function assertPriceList(tx: TransactionClient, orgId: string, priceListId?: string | null) {
+  if (!priceListId) return;
+  const list = await tx.salesPriceList.findFirst({ where: { id: priceListId, orgId }, select: { id: true } });
+  if (!list) throw new DomainError('Price list not found', 'NOT_FOUND');
 }
 
 interface ListOptions {
@@ -36,9 +45,11 @@ interface ListOptions {
 export class CustomerService {
   async create(orgId: string, input: CreateCustomerInput, actorId?: string) {
     return db.$transaction(async (tx) => {
+      await assertPriceList(tx, orgId, input.priceListId);
       const customer = await tx.salesCustomer.create({
         data: {
           orgId,
+          priceListId: input.priceListId ?? undefined,
           name: input.name.trim(),
           email: input.email?.trim().toLowerCase(),
           phone: input.phone?.trim(),
@@ -54,7 +65,7 @@ export class CustomerService {
         entityType: 'SalesCustomer',
         entityId: customer.id,
         action: 'CREATE',
-        newValues: { name: customer.name, email: customer.email },
+        newValues: { name: customer.name, email: customer.email, priceListId: customer.priceListId },
       });
       return customer;
     });
@@ -64,6 +75,7 @@ export class CustomerService {
     const customer = await db.salesCustomer.findFirst({
       where: { id, orgId, deletedAt: null },
       include: {
+        priceList: priceListSummary,
         quotes: { orderBy: { createdAt: 'desc' }, take: 10 },
         orders: { orderBy: { createdAt: 'desc' }, take: 10 },
         invoices: { orderBy: { createdAt: 'desc' }, take: 10 },
@@ -98,7 +110,7 @@ export class CustomerService {
         skip: (page - 1) * pageSize,
         take: pageSize,
         orderBy: { name: 'asc' },
-        include: { _count: { select: { orders: true, invoices: true } } },
+        include: { priceList: priceListSummary, _count: { select: { orders: true, invoices: true } } },
       }),
       db.salesCustomer.count({ where }),
     ]);
@@ -109,6 +121,7 @@ export class CustomerService {
     return db.$transaction(async (tx) => {
       const existing = await tx.salesCustomer.findFirst({ where: { id, orgId, deletedAt: null } });
       if (!existing) throw new DomainError('Customer not found', 'NOT_FOUND');
+      await assertPriceList(tx, orgId, input.priceListId);
       const customer = await tx.salesCustomer.update({
         where: { id },
         data: {
@@ -126,8 +139,18 @@ export class CustomerService {
         entityType: 'SalesCustomer',
         entityId: id,
         action: 'UPDATE',
-        oldValues: { name: existing.name, email: existing.email, isActive: existing.isActive },
-        newValues: { name: customer.name, email: customer.email, isActive: customer.isActive },
+        oldValues: {
+          name: existing.name,
+          email: existing.email,
+          isActive: existing.isActive,
+          priceListId: existing.priceListId,
+        },
+        newValues: {
+          name: customer.name,
+          email: customer.email,
+          isActive: customer.isActive,
+          priceListId: customer.priceListId,
+        },
       });
       return customer;
     });

@@ -1,6 +1,7 @@
 import { Prisma, type OrderStatus } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import {
+  assertDocumentLines,
   calculateDocumentTotals,
   documentLineSnapshots,
   DomainError,
@@ -18,11 +19,13 @@ import {
 } from '@/shared/db/erp';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
 import { applyOnHandDelta } from '@/modules/inventory/stock/operations';
+import { withListPrices } from '@/modules/sales/pricing/resolution';
 
 export interface OrderLineInput {
   productId: string;
   quantity: DecimalValue;
-  unitPrice: DecimalValue;
+  /** Omitted: taken from the customer's price list, else the organisation default list. */
+  unitPrice?: DecimalValue;
   discount?: DecimalValue;
 }
 
@@ -78,12 +81,14 @@ const transactionOptions = {
 
 export class OrderService {
   async create(orgId: string, input: CreateOrderInput, actorId?: string) {
-    const totals = calculateDocumentTotals(input.lines, input.taxRate ?? 0);
+    assertDocumentLines(input.lines, input.taxRate ?? 0);
     return db.$transaction(async (tx) => {
       const currency = await assertBaseCurrency(tx, orgId, input.currency);
       await assertCustomer(tx, orgId, input.customerId);
       await assertProducts(tx, orgId, input.lines.map((line) => line.productId));
       await assertWarehouse(tx, orgId, input.warehouseId);
+      const lines = await withListPrices(tx, orgId, input.customerId, input.lines);
+      const totals = calculateDocumentTotals(lines, input.taxRate ?? 0);
 
       if (input.quoteId) {
         const quote = await tx.salesQuote.findFirst({
@@ -99,7 +104,7 @@ export class OrderService {
         }
         const expectedLines = documentLineSnapshots(quote.lines);
         const suppliedLines = documentLineSnapshots(
-          input.lines.map((line, index) => ({ productId: line.productId, ...totals.lines[index] }))
+          lines.map((line, index) => ({ productId: line.productId, ...totals.lines[index] }))
         );
         const linesMatch = expectedLines.length === suppliedLines.length &&
           expectedLines.every((line, index) => line === suppliedLines[index]);
@@ -137,7 +142,7 @@ export class OrderService {
           taxAmount: totals.taxAmount,
           total: totals.total,
           lines: {
-            create: input.lines.map((line, index) => ({
+            create: lines.map((line, index) => ({
               productId: line.productId,
               quantity: totals.lines[index].quantity,
               unitPrice: totals.lines[index].unitPrice,
@@ -538,10 +543,11 @@ export class OrderService {
       if (!order) throw new DomainError('Order not found', 'NOT_FOUND');
       if (order.status !== 'DRAFT') throw new DomainError('Only draft orders can be edited', 'CONFLICT');
       await assertProducts(tx, orgId, lines.map((line) => line.productId));
-      const totals = calculateDocumentTotals(lines, order.taxRate);
+      const pricedLines = await withListPrices(tx, orgId, order.customerId, lines);
+      const totals = calculateDocumentTotals(pricedLines, order.taxRate);
       await tx.salesOrderLine.deleteMany({ where: { orderId: id } });
       await tx.salesOrderLine.createMany({
-        data: lines.map((line, index) => ({
+        data: pricedLines.map((line, index) => ({
           orderId: id,
           productId: line.productId,
           quantity: totals.lines[index].quantity,
@@ -589,10 +595,11 @@ export class OrderService {
       }
       if (input.lines) {
         await assertProducts(tx, orgId, input.lines.map((line) => line.productId));
-        const totals = calculateDocumentTotals(input.lines, input.taxRate ?? order.taxRate);
+        const lines = await withListPrices(tx, orgId, input.customerId ?? order.customerId, input.lines);
+        const totals = calculateDocumentTotals(lines, input.taxRate ?? order.taxRate);
         await tx.salesOrderLine.deleteMany({ where: { orderId: id } });
         await tx.salesOrderLine.createMany({
-          data: input.lines.map((line, index) => ({
+          data: lines.map((line, index) => ({
             orderId: id,
             productId: line.productId,
             quantity: totals.lines[index].quantity,

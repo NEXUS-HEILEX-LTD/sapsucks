@@ -158,12 +158,16 @@ model SalesCustomer {
   shippingAddress Json?     @map("shipping_address")
   taxId           String?   @map("tax_id")
   notes           String?
+  // Price list that supplies this customer's default line prices; falls back to the
+  // organisation's default price list when unset or when it has no price for a product.
+  priceListId     String?   @map("price_list_id")
   isActive        Boolean   @default(true) @map("is_active")
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
   deletedAt       DateTime? @map("deleted_at")
 
-  org       Organization   @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  org       Organization    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  priceList SalesPriceList? @relation(fields: [priceListId], references: [id], onDelete: SetNull)
   quotes    SalesQuote[]
   orders    SalesOrder[]
   invoices  SalesInvoice[]
@@ -171,6 +175,7 @@ model SalesCustomer {
 
   @@index([orgId, name])
   @@index([orgId, email])
+  @@index([priceListId])
   @@map("sales_customers")
 }
 
@@ -350,8 +355,9 @@ model SalesPriceList {
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
 
-  org    Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  prices SalesPrice[]
+  org       Organization    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  prices    SalesPrice[]
+  customers SalesCustomer[]
 
   @@index([orgId, isActive])
   @@map("sales_price_lists")

@@ -24,6 +24,7 @@ export const customersRouter = createTRPCRouter({
         shippingAddress: addressSchema.optional(),
         taxId: z.string().optional(),
         notes: z.string().optional(),
+        priceListId: z.string().min(1).nullable().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -67,6 +68,7 @@ export const customersRouter = createTRPCRouter({
         shippingAddress: addressSchema.optional(),
         taxId: z.string().optional(),
         notes: z.string().optional(),
+        priceListId: z.string().min(1).nullable().optional(),
         isActive: z.boolean().optional(),
       })
     )

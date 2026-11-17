@@ -59,6 +59,7 @@ export const resourceConfigs = {
       { name: 'email', label: 'Email', kind: 'email', placeholder: 'billing@example.com' },
       { name: 'phone', label: 'Phone', kind: 'tel', placeholder: '+1 555 0100' },
       { name: 'taxId', label: 'Tax ID' },
+      { name: 'priceListId', label: 'Price list', kind: 'lookup', lookupPath: 'sales.pricing.priceLists.list', lookupSecondary: 'currency', nullable: true, help: 'Default prices for this customer. Products it does not price use the organization default list.' },
       { name: 'isActive', label: 'Active account', kind: 'boolean', defaultValue: true },
       ...addressFields('billingAddress'),
       ...addressFields('shippingAddress'),
@@ -67,7 +68,7 @@ export const resourceConfigs = {
     columns: [
       { key: 'name', label: 'Customer', secondaryKey: 'email' },
       { key: 'phone', label: 'Phone' },
-      { key: 'taxId', label: 'Tax ID' },
+      { key: 'priceList.name', label: 'Price list' },
       { key: 'isActive', label: 'Status', format: 'boolean' },
       { key: 'createdAt', label: 'Created', format: 'date' },
     ],
@@ -91,7 +92,7 @@ export const resourceConfigs = {
       { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0 },
       { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true },
     ],
-    lineConfig: { label: 'Quote lines', fields: productLineFields() },
+    lineConfig: { label: 'Quote lines', fields: productLineFields(), priceDefaults: { customerField: 'customerId', priceField: 'unitPrice' } },
     columns: [
       { key: 'quoteNumber', label: 'Quote' },
       { key: 'customer.name', label: 'Customer' },
@@ -125,7 +126,7 @@ export const resourceConfigs = {
       { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0 },
       { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true },
     ],
-    lineConfig: { label: 'Order lines', fields: productLineFields() },
+    lineConfig: { label: 'Order lines', fields: productLineFields(), priceDefaults: { customerField: 'customerId', priceField: 'unitPrice' } },
     columns: [
       { key: 'orderNumber', label: 'Order' },
       { key: 'customer.name', label: 'Customer' },

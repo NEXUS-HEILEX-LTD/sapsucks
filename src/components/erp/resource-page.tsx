@@ -92,7 +92,7 @@ function setDeep(target: Record<string, any>, path: string, value: unknown) {
 
 function parsedValue(field: FieldConfig, raw: string | number | boolean): unknown {
   if (field.kind === 'boolean') return Boolean(raw);
-  if (raw === '') return undefined;
+  if (raw === '' || raw === undefined) return field.nullable ? null : undefined;
   if (field.kind === 'number') return Number(raw);
   if (field.kind === 'date') return new Date(`${String(raw)}T00:00:00`);
   return raw;
@@ -341,6 +341,66 @@ function OpenPurchaseOrderLinesButton({
   );
 }
 
+// Line pricing state kept beside the line values (never sent): '' = follow the price list,
+// 'list' = list price applied, 'manual' = typed by the user, 'saved' = loaded from a saved draft.
+const PRICE_MODE = '__price';
+
+function ListPriceDefault({
+  line,
+  context,
+  defaults,
+  onPrice,
+}: {
+  line: LineValues;
+  context: FormValues;
+  defaults: NonNullable<LineConfig['priceDefaults']>;
+  onPrice: (patch: LineValues) => void;
+}) {
+  const customerId = String(context[defaults.customerField] ?? '');
+  const productId = String(line.productId ?? '');
+  const quantity = Number(line.quantity);
+  const mode = String(line[PRICE_MODE] ?? '');
+  const following = mode === '' || mode === 'list';
+  const active = following && Boolean(productId) && Number.isFinite(quantity) && quantity > 0;
+  const query = trpc.sales.pricing.prices.resolve.useQuery(
+    { customerId: customerId || undefined, productId, quantity: active ? quantity : 1 },
+    { enabled: active, retry: false, staleTime: 30_000 },
+  );
+  const price = active ? query.data : undefined;
+  const listPrice = price ? Number(price.unitPrice) : undefined;
+  const current = Number(line[defaults.priceField]);
+  const { priceField } = defaults;
+
+  useEffect(() => {
+    if (listPrice === undefined || (mode === 'list' && current === listPrice)) return;
+    onPrice({ [priceField]: listPrice, [PRICE_MODE]: 'list' });
+  }, [listPrice, current, mode, priceField, onPrice]);
+
+  let hint: string;
+  if (mode === 'manual') hint = 'Manual price.';
+  else if (mode === 'saved') hint = 'Saved price.';
+  else if (!productId) hint = 'Pick a product to use its list price.';
+  else if (query.isLoading) hint = 'Looking up the list price…';
+  else if (price) {
+    hint = `List price from the ${price.source === 'CUSTOMER' ? 'customer' : 'default'} price list “${price.priceListName}”.`;
+  } else hint = 'No list price for this product and quantity; enter a price.';
+
+  return (
+    <p className="mt-2 text-xs text-slate-500" aria-live="polite">
+      {hint}
+      {!following && productId ? (
+        <button
+          type="button"
+          className="ml-2 font-semibold text-indigo-700 hover:underline"
+          onClick={() => onPrice({ [PRICE_MODE]: '' })}
+        >
+          Use list price
+        </button>
+      ) : null}
+    </p>
+  );
+}
+
 function LineEditor({
   config,
   lines,
@@ -356,6 +416,13 @@ function LineEditor({
   const addLine = () => onChange([...lines, defaultValues(fields)]);
   const patchLine = (lineIndex: number, patch: LineValues) => {
     onChange(lines.map((line, index) => index === lineIndex ? { ...line, ...patch } : line));
+  };
+  // A typed price overrides the list; a different product follows its list price again.
+  const fieldPatch = (field: FieldConfig, value: FieldValue): LineValues => {
+    if (!config.priceDefaults) return { [field.name]: value };
+    if (field.name === config.priceDefaults.priceField) return { [field.name]: value, [PRICE_MODE]: 'manual' };
+    if (field.name === 'productId') return { [field.name]: value, [PRICE_MODE]: '' };
+    return { [field.name]: value };
   };
 
   return (
@@ -386,11 +453,19 @@ function LineEditor({
                   value={line[field.name] ?? ''}
                   prefix={`line-${lineIndex}`}
                   context={context}
-                  onChange={(value) => patchLine(lineIndex, { [field.name]: value })}
+                  onChange={(value) => patchLine(lineIndex, fieldPatch(field, value))}
                   onPatch={(patch) => patchLine(lineIndex, patch)}
                 />
               ))}
             </div>
+            {config.priceDefaults ? (
+              <ListPriceDefault
+                line={line}
+                context={context}
+                defaults={config.priceDefaults}
+                onPrice={(patch) => patchLine(lineIndex, patch)}
+              />
+            ) : null}
             {lines.length > 1 ? (
               <button
                 type="button"
@@ -434,10 +509,11 @@ function EditorPanel({
       return result;
     }, {}));
     if (config.lineConfig && Array.isArray(editing.lines)) {
+      const savedPrices: LineValues = config.lineConfig.priceDefaults ? { [PRICE_MODE]: 'saved' } : {};
       setLines(editing.lines.map((line: Record<string, any>) => config.lineConfig!.fields.reduce<LineValues>((result, field) => {
         result[field.name] = valueForEdit(line, field);
         return result;
-      }, {})));
+      }, { ...savedPrices })));
     }
   }, [config, editing]);
 

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
+import { anyPermissionProcedure, createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { pagedListInput } from '@/shared/listing';
 import { PricingService } from './service';
 
@@ -26,7 +26,8 @@ const priceListsRouter = createTRPCRouter({
       return pricingService.getPriceListById(ctx.user.orgId, input.id);
     }),
 
-  list: permissionProcedure('sales.pricing.read')
+  // Customer maintainers pick a customer's price list, so they may list price lists too.
+  list: anyPermissionProcedure(['sales.pricing.read', 'sales.customers.create', 'sales.customers.update'])
     .input(
       z.object({
         isActive: z.boolean().optional(),
@@ -98,6 +99,25 @@ const pricesRouter = createTRPCRouter({
         input.productId,
         input.quantity
       );
+    }),
+
+  // Everyone who prices quote or order lines may look up the default list price.
+  resolve: anyPermissionProcedure([
+    'sales.pricing.read',
+    'sales.quotes.create',
+    'sales.quotes.update',
+    'sales.orders.create',
+    'sales.orders.update',
+  ])
+    .input(
+      z.object({
+        customerId: z.string().optional(),
+        productId: z.string().min(1),
+        quantity: z.number().positive().default(1),
+      })
+    )
+    .query(async ({ ctx, input }) => {
+      return pricingService.resolvePrice(ctx.user.orgId, input);
     }),
 
   forProduct: permissionProcedure('sales.pricing.read')

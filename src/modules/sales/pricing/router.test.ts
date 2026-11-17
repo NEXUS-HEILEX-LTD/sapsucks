@@ -12,6 +12,7 @@ const {
   mockGetPricesForProduct,
   mockRemovePrice,
   mockBulkSetPrices,
+  mockResolvePrice,
 } = vi.hoisted(() => ({
   mockCreatePriceList: vi.fn(),
   mockGetPriceListById: vi.fn(),
@@ -24,6 +25,7 @@ const {
   mockGetPricesForProduct: vi.fn(),
   mockRemovePrice: vi.fn(),
   mockBulkSetPrices: vi.fn(),
+  mockResolvePrice: vi.fn(),
 }));
 
 vi.mock('./service', () => ({
@@ -39,6 +41,7 @@ vi.mock('./service', () => ({
     getPricesForProduct = mockGetPricesForProduct;
     removePrice = mockRemovePrice;
     bulkSetPrices = mockBulkSetPrices;
+    resolvePrice = mockResolvePrice;
   },
 }));
 
@@ -316,6 +319,35 @@ describe('pricing router', () => {
           'user-123'
         );
       });
+    });
+  });
+
+  describe('list price resolution access', () => {
+    const asRole = (role: string, permissions: string[]) => createCaller({
+      user: { id: 'user-1', email: 'user@example.com', orgId: 'org-456', role, permissions },
+    });
+
+    it('lets sales reps price lines and pick customer price lists without pricing access', async () => {
+      mockResolvePrice.mockResolvedValue(null);
+      mockListPriceLists.mockResolvedValue({ data: [], total: 0, page: 1, pageSize: 20, totalPages: 0 });
+      const salesRep = asRole('SALES_REP', ['sales.customers.*', 'sales.orders.*', 'sales.quotes.*']);
+
+      await salesRep.sales.pricing.prices.resolve({ customerId: 'c-1', productId: 'p-1', quantity: 2 });
+      await salesRep.sales.pricing.priceLists.list({});
+
+      expect(mockResolvePrice).toHaveBeenCalledWith('org-456', { customerId: 'c-1', productId: 'p-1', quantity: 2 });
+      await expect(salesRep.sales.pricing.prices.forProduct({ productId: 'p-1' })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    });
+
+    it('keeps list prices from roles that cannot sell', async () => {
+      const warehouse = asRole('WAREHOUSE', ['inventory.*']);
+
+      await expect(warehouse.sales.pricing.prices.resolve({ productId: 'p-1' })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      await expect(warehouse.sales.pricing.priceLists.list({})).rejects.toMatchObject({ code: 'FORBIDDEN' });
     });
   });
 });

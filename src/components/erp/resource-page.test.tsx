@@ -106,6 +106,10 @@ function respond(path: string, input: Record<string, unknown> | undefined, optio
       return result(quotes.find((quote) => quote.id === input?.id));
     case 'sales.customers.list':
       return result(page([{ id: 'customer-1', name: 'Northwind' }]));
+    case 'sales.pricing.prices.resolve':
+      return result(input?.productId === 'product-1'
+        ? { unitPrice: input?.quantity === 10 ? '7.5' : '8', source: 'CUSTOMER', priceListName: 'Wholesale' }
+        : null);
     case 'inventory.products.list':
       return result(page([{ id: 'product-1', name: 'Widget', sku: 'W-1' }]));
     case 'purchasing.purchaseOrders.list':
@@ -231,5 +235,58 @@ describe('draft editing', () => {
     expect(trpcCalls.mutate).toHaveBeenCalledWith('purchasing.purchaseOrders.delete', { id: 'po-1' });
     expect(await screen.findByRole('alert')).toBeTruthy();
     confirm.mockRestore();
+  });
+});
+
+describe('list prices on quote lines', () => {
+  beforeEach(() => {
+    trpcCalls.query.mockReset().mockImplementation(respond);
+    trpcCalls.mutate.mockReset().mockResolvedValue({});
+  });
+
+  function unitPrice(container: HTMLElement) {
+    return (container.querySelector('#line-0-unitPrice') as HTMLInputElement).value;
+  }
+
+  it('defaults the unit price from the price list and keeps a typed price', () => {
+    const { container } = render(<ResourcePage config={resourceConfigs.quotes} />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'New quote' })[0]);
+
+    pick(container, '#resource-customerId', 'customer-1');
+    pick(container, '#line-0-productId', 'product-1');
+
+    expect(trpcCalls.query).toHaveBeenCalledWith(
+      'sales.pricing.prices.resolve',
+      { customerId: 'customer-1', productId: 'product-1', quantity: 1 },
+      expect.objectContaining({ enabled: true })
+    );
+    expect(unitPrice(container)).toBe('8');
+    expect(screen.getByText('List price from the customer price list “Wholesale”.')).toBeTruthy();
+
+    // A quantity break is followed while the line uses the list price.
+    pick(container, '#line-0-quantity', '10');
+    expect(unitPrice(container)).toBe('7.5');
+
+    pick(container, '#line-0-unitPrice', '6.99');
+    pick(container, '#line-0-quantity', '2');
+    expect(unitPrice(container)).toBe('6.99');
+    expect(screen.getByText('Manual price.')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Use list price' }));
+    expect(unitPrice(container)).toBe('8');
+  });
+
+  it('keeps saved prices when editing a draft', () => {
+    const { container } = render(<ResourcePage config={resourceConfigs.quotes} />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'View' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit quote' }));
+
+    expect(unitPrice(container)).toBe('10');
+    expect(screen.getByText('Saved price.')).toBeTruthy();
+    expect(trpcCalls.query).not.toHaveBeenCalledWith(
+      'sales.pricing.prices.resolve',
+      expect.anything(),
+      expect.objectContaining({ enabled: true })
+    );
   });
 });

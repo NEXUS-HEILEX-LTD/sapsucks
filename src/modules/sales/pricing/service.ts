@@ -3,6 +3,7 @@ import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
 import { assertBaseCurrency, assertProducts, writeAudit } from '@/shared/db/erp';
 import { idsFilter, pageArgs, pageResult, type PagedListOptions } from '@/shared/listing';
+import { pricingContext, resolveListPrice } from './resolution';
 
 interface CreatePriceListInput {
   name: string;
@@ -168,6 +169,12 @@ export class PricingService {
       orderBy: { minQuantity: 'desc' },
       include: { priceList: true, product: true },
     });
+  }
+
+  /** The default unit price for a quote or order line (customer list, then default list). */
+  async resolvePrice(orgId: string, input: { customerId?: string; productId: string; quantity: number }) {
+    const context = await pricingContext(db, orgId, input.customerId);
+    return resolveListPrice(db, orgId, context, input.productId, input.quantity);
   }
 
   async getPricesForProduct(orgId: string, productId: string) {

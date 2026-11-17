@@ -82,6 +82,21 @@ export const protectedProcedure = authenticatedProcedure.use(({ ctx, next }) => 
   return next({ ctx });
 });
 
+/** Allows a caller holding any one of the listed permissions. */
+export function anyPermissionProcedure(requiredPermissions: string[]) {
+  return protectedProcedure.use(({ ctx, next }) => {
+    const effectivePermissions = getEffectivePermissions(ctx.user.role, ctx.user.permissions);
+    if (!requiredPermissions.some((permission) => hasPermission(effectivePermissions, permission))) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Insufficient permissions',
+      });
+    }
+
+    return next({ ctx });
+  });
+}
+
 export function permissionProcedure(requiredPermission: string) {
   return protectedProcedure.use(({ ctx, next }) => {
     const effectivePermissions = getEffectivePermissions(ctx.user.role, ctx.user.permissions);

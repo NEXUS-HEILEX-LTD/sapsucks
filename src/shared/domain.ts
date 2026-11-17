@@ -79,6 +79,20 @@ export function calculateDocumentTotals(
   };
 }
 
+/**
+ * Validates quantities, discounts, prices and the tax rate before any database work. Lines whose
+ * price will come from a price list are checked with a zero placeholder price.
+ */
+export function assertDocumentLines(
+  lines: Array<Omit<DocumentLineInput, 'unitPrice'> & { unitPrice?: DecimalValue | null }>,
+  taxRate: DecimalValue = 0
+): void {
+  calculateDocumentTotals(
+    lines.map((line) => ({ ...line, unitPrice: line.unitPrice ?? 0 })),
+    taxRate
+  );
+}
+
 /** Purchase documents follow the same policy: cent-rounded lines, tax once on the subtotal. */
 export function calculatePurchaseTotals(
   lines: Array<{ quantity: DecimalValue; unitCost: DecimalValue }>,

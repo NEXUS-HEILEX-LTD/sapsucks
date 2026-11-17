@@ -7,7 +7,7 @@ const quoteService = new QuoteService();
 const quoteLineSchema = z.object({
   productId: z.string(),
   quantity: z.number().min(0.01),
-  unitPrice: z.number().min(0),
+  unitPrice: z.number().min(0).optional(),
   discount: z.number().min(0).max(100).optional(),
 });
 

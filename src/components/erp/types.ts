@@ -44,6 +44,8 @@ export interface FieldConfig {
   fullWidth?: boolean;
   createOnly?: boolean;
   updateOnly?: boolean;
+  /** An empty value is sent as null (clears the field) instead of being omitted. */
+  nullable?: boolean;
 }
 
 export interface ColumnConfig {
@@ -59,6 +61,8 @@ export interface LineConfig {
   fields: FieldConfig[];
   /** Offers to add every open line of the purchase order chosen in a header field. */
   purchaseOrderSource?: { orderField: string; purpose: 'receive' | 'bill' };
+  /** Fills each line's price from the price lists of the customer chosen in a header field. */
+  priceDefaults?: { customerField: string; priceField: string };
 }
 
 export interface RowActionConfig {

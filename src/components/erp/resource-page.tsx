@@ -384,6 +384,15 @@ function ListPriceDefault({
     onPrice({ [priceField]: listPrice, [PRICE_MODE]: 'list' });
   }, [listPrice, current, mode, priceField, onPrice]);
 
+  // A list price taken for another product (or quantity) no longer applies when the lookup finds
+  // none: clear it so the line is not saved at a price nobody chose.
+  // (A line follows the list until a price is typed; changing its product keeps the old price.)
+  const noListPrice = active && !query.isLoading && !query.isFetching && query.data === null;
+  const hasPrice = line[priceField] !== undefined && line[priceField] !== null && line[priceField] !== '';
+  useEffect(() => {
+    if (following && noListPrice && hasPrice) onPrice({ [priceField]: '', [PRICE_MODE]: '' });
+  }, [following, noListPrice, hasPrice, priceField, onPrice]);
+
   let hint: string;
   if (mode === 'manual') hint = 'Manual price.';
   else if (mode === 'saved') hint = 'Saved price.';

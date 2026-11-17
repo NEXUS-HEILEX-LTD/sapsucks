@@ -83,7 +83,7 @@ function respond(path: string, input: Record<string, unknown> | undefined, optio
         ? { unitPrice: input?.quantity === 10 ? '7.5' : '8', source: 'CUSTOMER', priceListName: 'Wholesale' }
         : null);
     case 'inventory.products.list':
-      return result(page([{ id: 'product-1', name: 'Widget', sku: 'W-1' }]));
+      return result(page([{ id: 'product-1', name: 'Widget', sku: 'W-1' }, { id: 'product-2', name: 'Gadget', sku: 'G-2' }]));
     case 'purchasing.purchaseOrders.list':
       return result(page([purchaseOrder, { ...purchaseOrder, id: 'po-2', orderNumber: 'PO-000002', status: 'APPROVED' }]));
     default:
@@ -246,6 +246,20 @@ describe('list prices on quote lines', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Use list price' }));
     expect(unitPrice(container)).toBe('8');
+  });
+
+  it('clears a list price when the line switches to a product without one', () => {
+    const { container } = render(<ResourcePage config={resourceConfigs.quotes} />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'New quote' })[0]);
+    pick(container, '#resource-customerId', 'customer-1');
+    pick(container, '#line-0-productId', 'product-1');
+    expect(unitPrice(container)).toBe('8');
+
+    // product-2 has no list price: the line must not keep product-1's price.
+    pick(container, '#line-0-productId', 'product-2');
+
+    expect(unitPrice(container)).toBe('');
+    expect(screen.getByText('No list price for this product and quantity; enter a price.')).toBeTruthy();
   });
 
   it('keeps saved prices when editing a draft', () => {

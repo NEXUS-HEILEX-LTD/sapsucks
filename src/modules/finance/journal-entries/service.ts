@@ -1,7 +1,7 @@
 import { Prisma, type JournalStatus } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
-import { assertAccounts, writeAudit } from '@/shared/db/erp';
+import { assertAccounts, type TransactionClient, writeAudit } from '@/shared/db/erp';
 import {
   journalTotals,
   normalizePostingLines,
@@ -55,6 +55,32 @@ const DOMAIN_MANAGED_REFERENCE_TYPES = new Set([
   'STOCK_ADJUSTMENT',
 ]);
 
+/**
+ * Control accounts whose balance must equal a sub-ledger: receivables (1100) equal open invoices
+ * less unapplied receipts, inventory (1200) the stock valuation, payables (2000) open bills less
+ * unapplied vendor payments. Only their business workflows may post to them.
+ */
+export const CONTROL_ACCOUNTS: Record<string, string> = {
+  '1100': 'invoices and customer payments',
+  '1200': 'receipts, shipments and stock adjustments',
+  '2000': 'vendor bills and vendor payments',
+};
+
+async function assertNoControlAccounts(tx: TransactionClient, orgId: string, accountIds: string[]) {
+  const controlled = await tx.finAccount.findMany({
+    where: { orgId, id: { in: [...new Set(accountIds)] }, code: { in: Object.keys(CONTROL_ACCOUNTS) } },
+    select: { code: true, name: true },
+    orderBy: { code: 'asc' },
+  });
+  if (controlled.length > 0) {
+    const account = controlled[0];
+    throw new DomainError(
+      `${account.code} ${account.name} is a control account; post to it through ${CONTROL_ACCOUNTS[account.code]}, not a manual journal`,
+      'CONFLICT'
+    );
+  }
+}
+
 function normalizedReferenceType(referenceType?: string | null): string | undefined {
   const normalized = referenceType?.trim().toUpperCase();
   if (normalized && DOMAIN_MANAGED_REFERENCE_TYPES.has(normalized)) {
@@ -77,8 +103,9 @@ export class JournalEntryService {
   async create(orgId: string, createdBy: string, input: CreateEntryInput) {
     const referenceType = normalizedReferenceType(input.referenceType);
     try {
-      return await db.$transaction((tx) =>
-        postJournal(tx, {
+      return await db.$transaction(async (tx) => {
+        await assertNoControlAccounts(tx, orgId, input.lines.map((line) => line.accountId));
+        return postJournal(tx, {
           orgId,
           createdBy,
           date: input.date,
@@ -87,8 +114,8 @@ export class JournalEntryService {
           referenceId: input.referenceId,
           status: 'DRAFT',
           lines: input.lines,
-        })
-      );
+        });
+      });
     } catch (error) {
       if (isDuplicateReference(error)) throw duplicateReferenceError();
       throw error;
@@ -123,6 +150,7 @@ export class JournalEntryService {
         };
         if (lines && totals) {
           await assertAccounts(tx, orgId, lines.map((line) => line.accountId));
+          await assertNoControlAccounts(tx, orgId, lines.map((line) => line.accountId));
           await tx.finJournalLine.deleteMany({ where: { journalId: id } });
           await tx.finJournalLine.createMany({
             data: lines.map((line, index) => ({
@@ -233,6 +261,8 @@ export class JournalEntryService {
       const entry = await tx.finJournal.findFirst({ where: { id, orgId }, include: { lines: true } });
       if (!entry) throw new DomainError('Journal not found', 'NOT_FOUND');
       if (entry.status !== 'DRAFT') throw new DomainError('Only draft journals can be posted', 'CONFLICT');
+      // Drafts saved before the control-account rule are checked again when they are posted.
+      await assertNoControlAccounts(tx, orgId, entry.lines.map((line) => line.accountId));
       const updated = await tx.finJournal.update({
         where: { id },
         data: { status: 'POSTED', postedAt: new Date() },

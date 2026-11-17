@@ -9,11 +9,13 @@ import type { ColumnConfig } from './types';
 import { formatMoney, humanize, normalizeRows, resolvePath } from './utils';
 
 interface ReportDefinition {
-  key: 'trialBalance' | 'generalLedger' | 'balanceSheet' | 'incomeStatement' | 'cashFlow' | 'salesSummary' | 'inventoryValuation' | 'taxSummary' | 'arAging' | 'apAging';
+  key: 'trialBalance' | 'generalLedger' | 'balanceSheet' | 'incomeStatement' | 'cashFlow' | 'salesSummary' | 'inventoryValuation' | 'taxSummary' | 'arAging' | 'apAging' | 'reconciliation';
   label: string;
   description: string;
   needsAccount?: boolean;
   asOf?: boolean;
+  /** Current-position report without a date input. */
+  current?: boolean;
 }
 
 const reports: ReportDefinition[] = [
@@ -21,16 +23,17 @@ const reports: ReportDefinition[] = [
   { key: 'generalLedger', label: 'General ledger', description: 'Detailed activity for a selected account.', needsAccount: true },
   { key: 'balanceSheet', label: 'Balance sheet', description: 'Assets, liabilities, and equity at a point in time.', asOf: true },
   { key: 'incomeStatement', label: 'Profit & loss', description: 'Revenue and expenses across the selected period.' },
-  { key: 'cashFlow', label: 'Cash flow', description: 'Cash movement grouped by operating category.' },
+  { key: 'cashFlow', label: 'Cash flow', description: 'Cash movement grouped by operating, investing and financing activities.' },
   { key: 'salesSummary', label: 'Sales summary', description: 'Sales volume, customer activity, and document totals.' },
-  { key: 'inventoryValuation', label: 'Inventory valuation', description: 'On-hand inventory value by product and warehouse.' },
-  { key: 'taxSummary', label: 'Tax summary', description: 'Tax collected and incurred during the period.' },
+  { key: 'inventoryValuation', label: 'Inventory valuation', description: 'On-hand inventory value by product and warehouse.', current: true },
+  { key: 'taxSummary', label: 'Tax summary', description: 'Tax collected and incurred during the period, by rate.' },
   { key: 'arAging', label: 'AR aging', description: 'Customer balances grouped into aging buckets.', asOf: true },
   { key: 'apAging', label: 'AP aging', description: 'Vendor balances grouped into aging buckets.', asOf: true },
+  { key: 'reconciliation', label: 'Ledger reconciliation', description: 'Receivables, inventory and payables control accounts against their sub-ledgers, now.', current: true },
 ];
 
 // Report fields that carry money (served as exact decimal strings).
-const MONEY_KEY = /amount|balance|debit|credit|revenue|expense|total|value|tax|paid|earnings|income|inflow|outflow|cash|cost|current|days|over90|difference/i;
+const MONEY_KEY = /amount|balance|debit|credit|revenue|expense|total|value|tax|paid|earnings|income|inflow|outflow|cash|cost|current|days|over90|difference|receivable|payable|unapplied/i;
 
 function isoDate(date: Date) {
   return date.toISOString().slice(0, 10);
@@ -43,7 +46,7 @@ function csvValue(value: unknown) {
 
 type ReportRow = Record<string, unknown>;
 
-function reportRows(key: ReportDefinition['key'], data: unknown): ReportRow[] {
+export function reportRows(key: ReportDefinition['key'], data: unknown): ReportRow[] {
   if (!data || typeof data !== 'object') return [];
   const value = data as Record<string, any>;
   const accountRows = (section: string, rows: unknown): ReportRow[] =>
@@ -82,18 +85,24 @@ function reportRows(key: ReportDefinition['key'], data: unknown): ReportRow[] {
         ...accountRows('Expenses', value.expenses),
       ];
     case 'cashFlow':
-      return normalizeRows(value.accounts).flatMap((ledger) =>
-        normalizeRows(ledger.rows).map((row) => ({
-          accountCode: ledger.account?.code,
-          account: ledger.account?.name,
-          date: row.journal?.date,
-          journal: row.journal?.journalNumber,
-          description: row.description ?? row.journal?.description,
-          inflow: row.debit,
-          outflow: row.credit,
-          runningBalance: row.runningBalance,
+      return normalizeRows(value.sections).flatMap((section) =>
+        normalizeRows(section.lines).map((line) => ({
+          activity: section.label,
+          code: line.code,
+          account: line.name,
+          amount: line.amount,
         })),
       );
+    case 'reconciliation':
+      return normalizeRows(value.rows).map((row) => ({
+        code: row.code,
+        account: row.name,
+        subledger: row.subledger,
+        ledgerBalance: row.ledgerBalance,
+        subledgerBalance: row.subledgerBalance,
+        difference: row.difference,
+        result: row.status === 'BALANCED' ? 'Balanced' : 'Out of balance',
+      }));
     case 'salesSummary':
       return normalizeRows(value.invoices).map((row) => ({
         invoice: row.invoiceNumber,
@@ -135,7 +144,13 @@ function reportRows(key: ReportDefinition['key'], data: unknown): ReportRow[] {
         total: row.buckets?.total,
       }));
     case 'taxSummary':
-      return [];
+      return normalizeRows(value.rates).map((row) => ({
+        direction: row.direction === 'OUTPUT' ? 'Sales (output tax)' : 'Purchases (input tax)',
+        rate: row.taxRate === null || row.taxRate === undefined ? 'Other (manual journals)' : `${Number(row.taxRate)}%`,
+        taxableAmount: row.taxableAmount,
+        taxAmount: row.taxAmount,
+        postings: row.postings,
+      }));
   }
 }
 
@@ -163,7 +178,7 @@ export function ReportsPage() {
   const [accountId, setAccountId] = useState('');
   const selectedReport = reports.find((report) => report.key === selected)!;
   const procedure = resolvePath(trpc, `finance.reports.${selected}`) as any;
-  const input = selected === 'inventoryValuation' ? undefined : selectedReport.asOf
+  const input = selectedReport.current ? undefined : selectedReport.asOf
     ? { asOf: toDate ? new Date(`${toDate}T23:59:59`) : undefined }
     : selectedReport.needsAccount
       ? { accountId, fromDate: fromDate ? new Date(`${fromDate}T00:00:00`) : undefined, toDate: toDate ? new Date(`${toDate}T23:59:59`) : undefined }
@@ -239,10 +254,12 @@ export function ReportsPage() {
                 {selectedReport.needsAccount ? (
                   <div className="min-w-56"><label htmlFor="report-account" className="erp-label">Account</label><LookupSelect id="report-account" procedure="finance.accounts.list" label="Account" labelKey="code" secondaryKey="name" filters={{}} value={accountId} onChange={(value) => setAccountId(value)} /></div>
                 ) : null}
-                {!selectedReport.asOf ? (
+                {!selectedReport.asOf && !selectedReport.current ? (
                   <label><span className="erp-label">From</span><input type="date" className="erp-input" value={fromDate} onChange={(event) => setFromDate(event.target.value)} /></label>
                 ) : null}
-                <label><span className="erp-label">{selectedReport.asOf ? 'As of' : 'To'}</span><input type="date" className="erp-input" value={toDate} onChange={(event) => setToDate(event.target.value)} /></label>
+                {!selectedReport.current ? (
+                  <label><span className="erp-label">{selectedReport.asOf ? 'As of' : 'To'}</span><input type="date" className="erp-input" value={toDate} onChange={(event) => setToDate(event.target.value)} /></label>
+                ) : null}
               </div>
             </div>
           </div>

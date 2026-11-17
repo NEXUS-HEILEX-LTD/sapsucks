@@ -1,4 +1,4 @@
-import type { AccountType } from '@prisma/client';
+import { Prisma, type AccountType } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { roundMoney, sumDecimals, toDecimal, type Decimal } from '@/shared/money';
 import { ReceivablesService } from '@/modules/finance/receivables/service';
@@ -12,6 +12,39 @@ interface DateRange {
 function normalBalance(type: AccountType, debit: Decimal, credit: Decimal): Decimal {
   return ['ASSET', 'EXPENSE'].includes(type) ? debit.minus(credit) : credit.minus(debit);
 }
+
+const LEDGER_STATUSES: Array<'POSTED' | 'REVERSED'> = ['POSTED', 'REVERSED'];
+
+function dateFilter(range: DateRange): Prisma.FinJournalWhereInput {
+  return range.fromDate || range.toDate
+    ? { date: { ...(range.fromDate ? { gte: range.fromDate } : {}), ...(range.toDate ? { lte: range.toDate } : {}) } }
+    : {};
+}
+
+export type CashFlowActivity = 'OPERATING' | 'INVESTING' | 'FINANCING';
+
+const CASH_FLOW_LABELS: Record<CashFlowActivity, string> = {
+  OPERATING: 'Operating activities',
+  INVESTING: 'Investing activities',
+  FINANCING: 'Financing activities',
+};
+
+/**
+ * Classifies the counterpart of a cash movement by the chart-of-accounts convention the seeded
+ * chart follows: equity and long-term liabilities (2500-2999) are financing, non-current assets
+ * (1500-1999) are investing, and everything else (revenue, expenses, receivables, inventory,
+ * payables, tax) is operating.
+ */
+export function cashFlowActivity(account: { code: string; type: AccountType }): CashFlowActivity {
+  const code = Number.parseInt(account.code, 10);
+  if (account.type === 'EQUITY') return 'FINANCING';
+  if (account.type === 'LIABILITY' && code >= 2500 && code < 3000) return 'FINANCING';
+  if (account.type === 'ASSET' && code >= 1500 && code < 2000) return 'INVESTING';
+  return 'OPERATING';
+}
+
+/** Control accounts reconciled against their sub-ledgers. */
+const RECONCILED_ACCOUNTS = ['1100', '1200', '2000'] as const;
 
 export class ReportsService {
   async trialBalance(orgId: string, range: DateRange) {
@@ -104,13 +137,170 @@ export class ReportsService {
     return { range, revenue, expenses, totalRevenue, totalExpenses, netIncome: totalRevenue.minus(totalExpenses) };
   }
 
+  /**
+   * Cash flow by activity (direct method from the ledger). For every posted journal in the period
+   * that touches a cash account (asset accounts coded 10xx), each non-cash line contributes
+   * credit - debit to the activity of its account; in a balanced journal those contributions sum
+   * to the cash movement. Transfers between cash accounts contribute nothing.
+   */
   async cashFlow(orgId: string, range: DateRange) {
-    const cashAccounts = await db.finAccount.findMany({ where: { orgId, type: 'ASSET', code: { startsWith: '10' } } });
-    const rows = await Promise.all(cashAccounts.map((account) => this.generalLedger(orgId, account.id, range)));
-    const netCashFlow = sumDecimals(
-      rows.flatMap((row) => row?.rows ?? []).map((row) => row.debit.minus(row.credit))
-    );
-    return { range, accounts: rows.filter(Boolean), netCashFlow };
+    const cashAccounts = await db.finAccount.findMany({
+      where: { orgId, type: 'ASSET', code: { startsWith: '10' } },
+      select: { id: true },
+    });
+    const cashIds = cashAccounts.map((account) => account.id);
+    const periodJournals: Prisma.FinJournalWhereInput = { orgId, status: { in: LEDGER_STATUSES }, ...dateFilter(range) };
+    const [counterparts, cashMovement, opening] = await Promise.all([
+      db.finJournalLine.groupBy({
+        by: ['accountId'],
+        where: {
+          accountId: { notIn: cashIds },
+          journal: { ...periodJournals, lines: { some: { accountId: { in: cashIds } } } },
+        },
+        _sum: { debit: true, credit: true },
+      }),
+      db.finJournalLine.aggregate({
+        where: { accountId: { in: cashIds }, journal: periodJournals },
+        _sum: { debit: true, credit: true },
+      }),
+      range.fromDate
+        ? db.finJournalLine.aggregate({
+            where: {
+              accountId: { in: cashIds },
+              journal: { orgId, status: { in: LEDGER_STATUSES }, date: { lt: range.fromDate } },
+            },
+            _sum: { debit: true, credit: true },
+          })
+        : Promise.resolve({ _sum: { debit: null, credit: null } }),
+    ]);
+    const accounts = counterparts.length
+      ? await db.finAccount.findMany({
+          where: { orgId, id: { in: counterparts.map((group) => group.accountId) } },
+          select: { id: true, code: true, name: true, type: true },
+        })
+      : [];
+    const accountById = new Map(accounts.map((account) => [account.id, account]));
+    const sections = (Object.keys(CASH_FLOW_LABELS) as CashFlowActivity[]).map((activity) => {
+      const lines = counterparts
+        .map((group) => {
+          const account = accountById.get(group.accountId);
+          return account
+            ? {
+                accountId: account.id,
+                code: account.code,
+                name: account.name,
+                activity: cashFlowActivity(account),
+                amount: toDecimal(group._sum.credit).minus(toDecimal(group._sum.debit)),
+              }
+            : null;
+        })
+        .filter((line): line is NonNullable<typeof line> => line !== null && line.activity === activity && !line.amount.isZero())
+        .sort((a, b) => a.code.localeCompare(b.code));
+      return { activity, label: CASH_FLOW_LABELS[activity], total: sumDecimals(lines.map((line) => line.amount)), lines };
+    });
+    const total = (activity: CashFlowActivity) => sections.find((section) => section.activity === activity)!.total;
+    const openingCash = toDecimal(opening._sum.debit).minus(toDecimal(opening._sum.credit));
+    const cashChange = toDecimal(cashMovement._sum.debit).minus(toDecimal(cashMovement._sum.credit));
+    return {
+      range,
+      sections,
+      operatingCashFlow: total('OPERATING'),
+      investingCashFlow: total('INVESTING'),
+      financingCashFlow: total('FINANCING'),
+      netCashFlow: sumDecimals(sections.map((section) => section.total)),
+      openingCash,
+      closingCash: openingCash.plus(cashChange),
+    };
+  }
+
+  /**
+   * Control accounts against their sub-ledgers, as of now: receivables (1100) against open invoice
+   * balances less unapplied customer payments, payables (2000) against open bill balances less
+   * unapplied vendor payments, and inventory (1200) against on-hand quantity at moving-average cost.
+   */
+  async reconciliation(orgId: string) {
+    const asOf = new Date();
+    const accounts = await db.finAccount.findMany({
+      where: { orgId, code: { in: [...RECONCILED_ACCOUNTS] } },
+      select: { id: true, code: true, name: true, type: true },
+    });
+    const [ledger, openReceivables, openPayables, receipts, receiptApplications, vendorPayments, vendorApplications, stock] =
+      await Promise.all([
+        db.finJournalLine.groupBy({
+          by: ['accountId'],
+          where: {
+            accountId: { in: accounts.map((account) => account.id) },
+            journal: { orgId, status: { in: LEDGER_STATUSES } },
+          },
+          _sum: { debit: true, credit: true },
+        }),
+        db.finArEntry.aggregate({ where: { orgId }, _sum: { balance: true } }),
+        db.finApEntry.aggregate({ where: { orgId }, _sum: { balance: true } }),
+        db.finPayment.aggregate({ where: { orgId, type: 'CUSTOMER_PAYMENT', reversedAt: null }, _sum: { amount: true } }),
+        db.finPaymentApplication.aggregate({
+          where: { payment: { orgId, type: 'CUSTOMER_PAYMENT', reversedAt: null } },
+          _sum: { amount: true },
+        }),
+        db.finPayment.aggregate({ where: { orgId, type: 'VENDOR_PAYMENT', reversedAt: null }, _sum: { amount: true } }),
+        db.finPaymentApplication.aggregate({
+          where: { payment: { orgId, type: 'VENDOR_PAYMENT', reversedAt: null } },
+          _sum: { amount: true },
+        }),
+        db.$queryRaw<Array<{ value: Prisma.Decimal | null }>>(Prisma.sql`
+          SELECT SUM(stock."quantity" * product."cost") AS "value"
+          FROM "inv_stock" AS stock
+          JOIN "inv_products" AS product ON product."id" = stock."product_id"
+          WHERE stock."org_id" = ${orgId}
+        `),
+      ]);
+    const ledgerBalance = (code: string) => {
+      const account = accounts.find((candidate) => candidate.code === code);
+      const sums = account ? ledger.find((group) => group.accountId === account.id)?._sum : undefined;
+      return account
+        ? normalBalance(account.type, toDecimal(sums?.debit), toDecimal(sums?.credit))
+        : toDecimal(0);
+    };
+    const unappliedReceipts = toDecimal(receipts._sum.amount).minus(toDecimal(receiptApplications._sum.amount));
+    const unappliedVendorPayments = toDecimal(vendorPayments._sum.amount).minus(toDecimal(vendorApplications._sum.amount));
+    const stockValue = roundMoney(stock[0]?.value ?? 0);
+    const subledgers: Record<(typeof RECONCILED_ACCOUNTS)[number], { label: string; balance: Decimal }> = {
+      '1100': {
+        label: 'Open invoice balances less unapplied customer payments',
+        balance: toDecimal(openReceivables._sum.balance).minus(unappliedReceipts),
+      },
+      '1200': {
+        label: 'On-hand quantity at moving-average cost',
+        balance: stockValue,
+      },
+      '2000': {
+        label: 'Open bill balances less unapplied vendor payments',
+        balance: toDecimal(openPayables._sum.balance).minus(unappliedVendorPayments),
+      },
+    };
+    const rows = RECONCILED_ACCOUNTS.map((code) => {
+      const ledgerAmount = ledgerBalance(code);
+      const subledger = subledgers[code];
+      const difference = ledgerAmount.minus(subledger.balance);
+      return {
+        code,
+        name: accounts.find((account) => account.code === code)?.name ?? code,
+        subledger: subledger.label,
+        ledgerBalance: ledgerAmount,
+        subledgerBalance: subledger.balance,
+        difference,
+        status: difference.isZero() ? 'BALANCED' : 'OUT_OF_BALANCE',
+      };
+    });
+    return {
+      asOf,
+      rows,
+      mismatches: rows.filter((row) => !row.difference.isZero()).length,
+      openReceivables: toDecimal(openReceivables._sum.balance),
+      unappliedReceipts,
+      openPayables: toDecimal(openPayables._sum.balance),
+      unappliedVendorPayments,
+      stockValue,
+    };
   }
 
   async salesSummary(orgId: string, range: DateRange) {
@@ -168,27 +358,104 @@ export class ReportsService {
     return { rows, totalValue: sumDecimals(rows.map((row) => row.value)) };
   }
 
+  /**
+   * Output tax (2100) and input tax (1300) for the period from the ledger, with detail by rate.
+   * Each invoice or bill posted in the period counts at its tax rate; a cancellation in the period
+   * (a reversal journal) counts negatively. Tax posted by other journals (manual adjustments) is
+   * shown as its own line, so the detail always adds up to the ledger totals.
+   */
   async taxSummary(orgId: string, range: DateRange) {
-    const lines = await db.finJournalLine.findMany({
-      where: {
-        account: { orgId, code: { in: ['2100', '1300'] } },
-        journal: {
-          orgId,
-          status: { in: ['POSTED', 'REVERSED'] },
-          ...(range.fromDate || range.toDate
-            ? { date: { ...(range.fromDate ? { gte: range.fromDate } : {}), ...(range.toDate ? { lte: range.toDate } : {}) } }
-            : {}),
+    const periodJournals: Prisma.FinJournalWhereInput = { orgId, status: { in: LEDGER_STATUSES }, ...dateFilter(range) };
+    const documentTypes = ['SALES_INVOICE', 'PURCHASE_BILL'];
+    const [ledger, journals] = await Promise.all([
+      db.finJournalLine.groupBy({
+        by: ['accountId'],
+        where: { account: { orgId, code: { in: ['2100', '1300'] } }, journal: periodJournals },
+        _sum: { debit: true, credit: true },
+      }),
+      db.finJournal.findMany({
+        where: {
+          ...periodJournals,
+          OR: [
+            { referenceType: { in: documentTypes } },
+            { reversalOf: { referenceType: { in: documentTypes } } },
+          ],
         },
-      },
-      select: { debit: true, credit: true, account: { select: { code: true } } },
+        select: {
+          referenceType: true,
+          referenceId: true,
+          reversalOf: { select: { referenceType: true, referenceId: true } },
+        },
+      }),
+    ]);
+    const taxAccounts = await db.finAccount.findMany({
+      where: { orgId, code: { in: ['2100', '1300'] } },
+      select: { id: true, code: true },
     });
-    const outputTax = sumDecimals(lines
-      .filter((line) => line.account.code === '2100')
-      .map((line) => line.credit.minus(line.debit)));
-    const inputTax = sumDecimals(lines
-      .filter((line) => line.account.code === '1300')
-      .map((line) => line.debit.minus(line.credit)));
-    return { range, outputTax, inputTax, netTaxPayable: outputTax.minus(inputTax) };
+    const ledgerSum = (code: string) => {
+      const account = taxAccounts.find((candidate) => candidate.code === code);
+      return ledger.find((group) => group.accountId === account?.id)?._sum;
+    };
+    const outputTax = toDecimal(ledgerSum('2100')?.credit).minus(toDecimal(ledgerSum('2100')?.debit));
+    const inputTax = toDecimal(ledgerSum('1300')?.debit).minus(toDecimal(ledgerSum('1300')?.credit));
+
+    const postings = journals.map((journal) => {
+      const source = journal.reversalOf ?? journal;
+      return {
+        type: source.referenceType as 'SALES_INVOICE' | 'PURCHASE_BILL',
+        documentId: source.referenceId!,
+        sign: journal.reversalOf ? -1 : 1,
+      };
+    });
+    const idsOf = (type: string) => [...new Set(postings.filter((posting) => posting.type === type).map((posting) => posting.documentId))];
+    const [invoices, bills] = await Promise.all([
+      db.salesInvoice.findMany({
+        where: { orgId, id: { in: idsOf('SALES_INVOICE') } },
+        select: { id: true, taxRate: true, subtotal: true, taxAmount: true },
+      }),
+      db.purBill.findMany({
+        where: { orgId, id: { in: idsOf('PURCHASE_BILL') } },
+        select: { id: true, taxRate: true, subtotal: true, taxAmount: true },
+      }),
+    ]);
+    const documents = new Map([...invoices, ...bills].map((document) => [document.id, document]));
+    const groups = new Map<string, {
+      direction: 'OUTPUT' | 'INPUT';
+      taxRate: Decimal | null;
+      taxableAmount: Decimal;
+      taxAmount: Decimal;
+      postings: number;
+    }>();
+    for (const posting of postings) {
+      const document = documents.get(posting.documentId);
+      if (!document) continue;
+      const direction = posting.type === 'SALES_INVOICE' ? 'OUTPUT' : 'INPUT';
+      const key = `${direction}:${document.taxRate.toString()}`;
+      const group = groups.get(key) ?? {
+        direction,
+        taxRate: document.taxRate,
+        taxableAmount: toDecimal(0),
+        taxAmount: toDecimal(0),
+        postings: 0,
+      };
+      group.taxableAmount = group.taxableAmount.plus(document.subtotal.times(posting.sign));
+      group.taxAmount = group.taxAmount.plus(document.taxAmount.times(posting.sign));
+      group.postings += 1;
+      groups.set(key, group);
+    }
+    const rates = [...groups.values()].sort((a, b) =>
+      a.direction === b.direction
+        ? toDecimal(a.taxRate).comparedTo(toDecimal(b.taxRate))
+        : a.direction === 'OUTPUT' ? -1 : 1
+    );
+    for (const [direction, ledgerTotal] of [['OUTPUT', outputTax], ['INPUT', inputTax]] as const) {
+      const documented = sumDecimals(rates.filter((rate) => rate.direction === direction).map((rate) => rate.taxAmount));
+      const other = ledgerTotal.minus(documented);
+      if (!other.isZero()) {
+        rates.push({ direction, taxRate: null, taxableAmount: toDecimal(0), taxAmount: other, postings: 0 });
+      }
+    }
+    return { range, outputTax, inputTax, netTaxPayable: outputTax.minus(inputTax), rates };
   }
 
   arAging(orgId: string, asOf?: Date) {

@@ -3,15 +3,27 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@/shared/db/client', () => ({
   db: {
     finAccount: { findMany: vi.fn(), findFirst: vi.fn() },
-    finJournalLine: { findMany: vi.fn() },
+    finJournalLine: { findMany: vi.fn(), groupBy: vi.fn(), aggregate: vi.fn() },
+    finJournal: { findMany: vi.fn() },
     salesInvoice: { findMany: vi.fn() },
+    purBill: { findMany: vi.fn() },
     invStock: { findMany: vi.fn() },
+    finArEntry: { aggregate: vi.fn() },
+    finApEntry: { aggregate: vi.fn() },
+    finPayment: { aggregate: vi.fn() },
+    finPaymentApplication: { aggregate: vi.fn() },
+    $queryRaw: vi.fn(),
   },
 }));
 
+import { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { prismaDecimals } from '@/test/decimals';
-import { ReportsService } from './service';
+import { cashFlowActivity, ReportsService } from './service';
+
+const sums = (debit: number, credit: number) => ({
+  _sum: { debit: new Prisma.Decimal(debit), credit: new Prisma.Decimal(credit) },
+});
 
 describe('ReportsService', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -222,24 +234,144 @@ describe('ReportsService', () => {
     expect(result.totalValue).toEqual(79.99);
   });
 
-  it('nets ledger-backed output and input tax including dated reversals', async () => {
-    vi.mocked(db.finJournalLine.findMany).mockResolvedValue(prismaDecimals([
-      { debit: 0, credit: 40, account: { code: '2100' } },
-      { debit: 5, credit: 0, account: { code: '2100' } },
-      { debit: 15.25, credit: 0, account: { code: '1300' } },
-      { debit: 0, credit: 2, account: { code: '1300' } },
+  it('nets ledger-backed output and input tax and details it by rate', async () => {
+    vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([
+      { accountId: 'output-tax', ...sums(5, 40) },
+      { accountId: 'input-tax', ...sums(15.25, 2) },
+    ] as never);
+    vi.mocked(db.finAccount.findMany).mockResolvedValue([
+      { id: 'output-tax', code: '2100' },
+      { id: 'input-tax', code: '1300' },
+    ] as never);
+    vi.mocked(db.finJournal.findMany).mockResolvedValue([
+      { referenceType: 'SALES_INVOICE', referenceId: 'invoice-1', reversalOf: null },
+      { referenceType: 'SALES_INVOICE', referenceId: 'invoice-2', reversalOf: null },
+      { referenceType: 'JOURNAL_REVERSAL', referenceId: 'journal-x', reversalOf: { referenceType: 'SALES_INVOICE', referenceId: 'invoice-3' } },
+      { referenceType: 'PURCHASE_BILL', referenceId: 'bill-1', reversalOf: null },
+    ] as never);
+    vi.mocked(db.salesInvoice.findMany).mockResolvedValue(prismaDecimals([
+      { id: 'invoice-1', taxRate: 10, subtotal: 200, taxAmount: 20 },
+      { id: 'invoice-2', taxRate: 10, subtotal: 200, taxAmount: 20 },
+      { id: 'invoice-3', taxRate: 5, subtotal: 100, taxAmount: 5 },
+    ]) as never);
+    vi.mocked(db.purBill.findMany).mockResolvedValue(prismaDecimals([
+      { id: 'bill-1', taxRate: 8, subtotal: 140, taxAmount: 11.2 },
     ]) as never);
     const service = new ReportsService();
 
     const result = await service.taxSummary('org-a', {});
 
-    expect(db.finJournalLine.findMany).toHaveBeenCalledWith({
-      where: {
-        account: { orgId: 'org-a', code: { in: ['2100', '1300'] } },
-        journal: { orgId: 'org-a', status: { in: ['POSTED', 'REVERSED'] } },
-      },
-      select: { debit: true, credit: true, account: { select: { code: true } } },
-    });
     expect(result).toMatchObject({ outputTax: 35, inputTax: 13.25, netTaxPayable: 21.75 });
+    expect(result.rates.map((rate) => [rate.direction, rate.taxRate === null ? null : rate.taxRate.toNumber(),
+      rate.taxableAmount.toNumber(), rate.taxAmount.toNumber(), rate.postings])).toEqual([
+      ['OUTPUT', 5, -100, -5, 1],
+      ['OUTPUT', 10, 400, 40, 2],
+      ['INPUT', 8, 140, 11.2, 1],
+      // 13.25 of input tax is in the ledger; 2.05 of it came from a manual adjustment.
+      ['INPUT', null, 0, 2.05, 0],
+    ]);
+  });
+
+  it('groups cash movements by operating, investing and financing activity', async () => {
+    vi.mocked(db.finAccount.findMany)
+      .mockResolvedValueOnce([{ id: 'cash' }] as never)
+      .mockResolvedValueOnce([
+        { id: 'receivables', code: '1100', name: 'Accounts Receivable', type: 'ASSET' },
+        { id: 'equipment', code: '1500', name: 'Equipment', type: 'ASSET' },
+        { id: 'loan', code: '2500', name: 'Bank Loan', type: 'LIABILITY' },
+        { id: 'equity', code: '3000', name: 'Owner Equity', type: 'EQUITY' },
+        { id: 'payables', code: '2000', name: 'Accounts Payable', type: 'LIABILITY' },
+      ] as never);
+    vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([
+      { accountId: 'receivables', ...sums(0, 900) },
+      { accountId: 'payables', ...sums(300, 0) },
+      { accountId: 'equipment', ...sums(1200, 0) },
+      { accountId: 'loan', ...sums(0, 1000) },
+      { accountId: 'equity', ...sums(0, 500) },
+    ] as never);
+    vi.mocked(db.finJournalLine.aggregate)
+      .mockResolvedValueOnce(sums(2400, 1500) as never)
+      .mockResolvedValueOnce(sums(5000, 1000) as never);
+    const service = new ReportsService();
+
+    const result = await service.cashFlow('org-a', { fromDate: new Date('2026-11-01T00:00:00Z') });
+
+    expect(db.finJournalLine.groupBy).toHaveBeenCalledWith(expect.objectContaining({
+      by: ['accountId'],
+      where: {
+        accountId: { notIn: ['cash'] },
+        journal: expect.objectContaining({ lines: { some: { accountId: { in: ['cash'] } } } }),
+      },
+    }));
+    expect(result.sections.map((section) => [section.activity, section.total.toNumber(), section.lines.map((line) => line.code)]))
+      .toEqual([
+        ['OPERATING', 600, ['1100', '2000']],
+        ['INVESTING', -1200, ['1500']],
+        ['FINANCING', 1500, ['2500', '3000']],
+      ]);
+    expect(result).toMatchObject({ netCashFlow: 900, openingCash: 4000, closingCash: 4900 });
+  });
+
+  it('classifies cash-flow counterparts by account type and code range', () => {
+    expect(cashFlowActivity({ code: '4000', type: 'REVENUE' })).toBe('OPERATING');
+    expect(cashFlowActivity({ code: '1200', type: 'ASSET' })).toBe('OPERATING');
+    expect(cashFlowActivity({ code: '1750', type: 'ASSET' })).toBe('INVESTING');
+    expect(cashFlowActivity({ code: '2100', type: 'LIABILITY' })).toBe('OPERATING');
+    expect(cashFlowActivity({ code: '2600', type: 'LIABILITY' })).toBe('FINANCING');
+    expect(cashFlowActivity({ code: 'EQ-1', type: 'EQUITY' })).toBe('FINANCING');
+  });
+
+  it('reconciles control accounts with their sub-ledgers', async () => {
+    vi.mocked(db.finAccount.findMany).mockResolvedValue([
+      { id: 'receivables', code: '1100', name: 'Accounts Receivable', type: 'ASSET' },
+      { id: 'inventory', code: '1200', name: 'Inventory', type: 'ASSET' },
+      { id: 'payables', code: '2000', name: 'Accounts Payable', type: 'LIABILITY' },
+    ] as never);
+    vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([
+      { accountId: 'receivables', ...sums(500, 450) },
+      { accountId: 'inventory', ...sums(300, 100) },
+      { accountId: 'payables', ...sums(100, 160) },
+    ] as never);
+    vi.mocked(db.finArEntry.aggregate).mockResolvedValue({ _sum: { balance: new Prisma.Decimal(70) } } as never);
+    vi.mocked(db.finApEntry.aggregate).mockResolvedValue({ _sum: { balance: new Prisma.Decimal(75) } } as never);
+    vi.mocked(db.finPayment.aggregate)
+      .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(120) } } as never)
+      .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(40) } } as never);
+    vi.mocked(db.finPaymentApplication.aggregate)
+      .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(100) } } as never)
+      .mockResolvedValueOnce({ _sum: { amount: new Prisma.Decimal(25) } } as never);
+    vi.mocked(db.$queryRaw).mockResolvedValue([{ value: new Prisma.Decimal('199.9998') }] as never);
+    const service = new ReportsService();
+
+    const result = await service.reconciliation('org-a');
+
+    expect(result.rows.map((row) => [row.code, row.ledgerBalance.toNumber(), row.subledgerBalance.toNumber(),
+      row.difference.toNumber(), row.status])).toEqual([
+      ['1100', 50, 50, 0, 'BALANCED'],
+      ['1200', 200, 200, 0, 'BALANCED'],
+      ['2000', 60, 60, 0, 'BALANCED'],
+    ]);
+    expect(result.mismatches).toBe(0);
+    expect(db.finPaymentApplication.aggregate).toHaveBeenCalledWith({
+      where: { payment: { orgId: 'org-a', type: 'CUSTOMER_PAYMENT', reversedAt: null } },
+      _sum: { amount: true },
+    });
+  });
+
+  it('reports a control account that disagrees with its sub-ledger', async () => {
+    vi.mocked(db.finAccount.findMany).mockResolvedValue([
+      { id: 'receivables', code: '1100', name: 'Accounts Receivable', type: 'ASSET' },
+    ] as never);
+    vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([{ accountId: 'receivables', ...sums(110, 0) }] as never);
+    vi.mocked(db.finArEntry.aggregate).mockResolvedValue({ _sum: { balance: new Prisma.Decimal(100) } } as never);
+    vi.mocked(db.finApEntry.aggregate).mockResolvedValue({ _sum: { balance: null } } as never);
+    vi.mocked(db.finPayment.aggregate).mockResolvedValue({ _sum: { amount: null } } as never);
+    vi.mocked(db.finPaymentApplication.aggregate).mockResolvedValue({ _sum: { amount: null } } as never);
+    vi.mocked(db.$queryRaw).mockResolvedValue([{ value: null }] as never);
+
+    const result = await new ReportsService().reconciliation('org-a');
+
+    expect(result.rows[0]).toMatchObject({ code: '1100', difference: 10, status: 'OUT_OF_BALANCE' });
+    expect(result.mismatches).toBe(1);
   });
 });

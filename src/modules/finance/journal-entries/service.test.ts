@@ -6,6 +6,7 @@ const { tx, writeAudit, assertAccounts } = vi.hoisted(() => ({
   tx: {
     finJournal: { findFirst: vi.fn(), update: vi.fn(), delete: vi.fn() },
     finJournalLine: { deleteMany: vi.fn(), createMany: vi.fn() },
+    finAccount: { findMany: vi.fn(async (): Promise<Array<{ code: string; name: string }>> => []) },
   },
   writeAudit: vi.fn(),
   assertAccounts: vi.fn(),
@@ -277,4 +278,52 @@ describe('JournalEntryService', () => {
       expect(posting.reverseJournal).not.toHaveBeenCalled();
     }
   );
+
+  describe('control accounts', () => {
+    const receivables = [{ code: '1100', name: 'Accounts Receivable' }];
+
+    it('refuses a manual journal that posts to a control account', async () => {
+      tx.finAccount.findMany.mockResolvedValueOnce(receivables);
+
+      await expect(service.create(orgId, actorId, {
+        date: new Date('2026-08-27T00:00:00.000Z'),
+        description: 'Write off',
+        lines: [
+          { accountId: 'expense', debit: 10 },
+          { accountId: 'receivables', credit: 10 },
+        ],
+      })).rejects.toThrow(
+        '1100 Accounts Receivable is a control account; post to it through invoices and customer payments, not a manual journal'
+      );
+      expect(tx.finAccount.findMany).toHaveBeenCalledWith({
+        where: { orgId, id: { in: ['expense', 'receivables'] }, code: { in: ['1100', '1200', '2000'] } },
+        select: { code: true, name: true },
+        orderBy: { code: 'asc' },
+      });
+      expect(posting.postJournal).not.toHaveBeenCalled();
+    });
+
+    it('checks replacement lines of a draft', async () => {
+      tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1', status: 'DRAFT', referenceType: null, referenceId: null });
+      tx.finAccount.findMany.mockResolvedValueOnce([{ code: '2000', name: 'Accounts Payable' }]);
+
+      await expect(service.update(orgId, 'journal-1', actorId, {
+        lines: [{ accountId: 'payables', debit: 5 }, { accountId: 'cash', credit: 5 }],
+      })).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(tx.finJournalLine.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('re-checks a draft saved earlier when it is posted', async () => {
+      tx.finJournal.findFirst.mockResolvedValue({
+        id: 'journal-1',
+        orgId,
+        status: 'DRAFT',
+        lines: [{ accountId: 'inventory' }, { accountId: 'equity' }],
+      });
+      tx.finAccount.findMany.mockResolvedValueOnce([{ code: '1200', name: 'Inventory' }]);
+
+      await expect(service.post(orgId, 'journal-1', actorId)).rejects.toThrow('1200 Inventory is a control account');
+      expect(tx.finJournal.update).not.toHaveBeenCalled();
+    });
+  });
 });

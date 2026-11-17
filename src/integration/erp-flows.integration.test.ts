@@ -748,6 +748,148 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect((await caller.finance.payments.getById({ id: receipt.id })).unappliedAmount.toFixed(2)).toBe('0.00');
   });
 
+  it('reconciles control accounts, groups cash flow by activity and details tax by rate', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-finance-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Finance Owner',
+      orgName: `Finance Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const today = new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z');
+    const dueDate = new Date(today.getTime() + 30 * 86_400_000);
+    const warehouse = await caller.inventory.warehouses.create({ code: `F-${runId.slice(0, 8)}`, name: 'Finance WH' });
+    const product = await caller.inventory.products.create({ sku: `F-${runId}`, name: 'Ledger Widget', cost: 10 });
+    const customer = await caller.sales.customers.create({ name: 'Ledger Customer' });
+    const vendor = await caller.purchasing.vendors.create({ code: `FV-${runId.slice(0, 8)}`, name: 'Ledger Vendor' });
+    await caller.inventory.stock.adjust({ warehouseId: warehouse.id, productId: product.id, quantity: 10, type: 'IN' });
+
+    const invoiceFor = async (quantity: number, unitPrice: number, taxRate: number) => {
+      const order = await caller.sales.orders.create({
+        customerId: customer.id,
+        warehouseId: warehouse.id,
+        taxRate,
+        lines: [{ productId: product.id, quantity, unitPrice }],
+      });
+      await caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' });
+      await caller.sales.orders.updateStatus({ id: order.id, status: 'SHIPPED' });
+      const invoice = await caller.sales.invoices.createFromOrder({ orderId: order.id, dueDate });
+      await caller.sales.invoices.updateStatus({ id: invoice.id, status: 'SENT' });
+      return invoice;
+    };
+    const invoiceA = await invoiceFor(2, 50, 10);
+    const invoiceB = await invoiceFor(1, 40, 5);
+    await caller.finance.payments.createCustomer({
+      customerId: customer.id,
+      amount: 100,
+      method: 'ACH',
+      date: new Date(),
+      applications: [{ invoiceId: invoiceA.id, amount: 60 }],
+    });
+    const purchaseOrder = await caller.purchasing.purchaseOrders.create({
+      vendorId: vendor.id,
+      warehouseId: warehouse.id,
+      taxRate: 8,
+      lines: [{ productId: product.id, quantity: 2, unitCost: 10 }],
+    });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'PENDING' });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'APPROVED' });
+    await caller.purchasing.receipts.create({
+      orderId: purchaseOrder.id,
+      lines: [{ orderLineId: purchaseOrder.lines[0].id, quantity: 2 }],
+    });
+    const bill = await caller.purchasing.bills.create({
+      vendorId: vendor.id,
+      orderId: purchaseOrder.id,
+      billNumber: `F-${runId}`,
+      dueDate,
+      taxRate: 8,
+      lines: [{ orderLineId: purchaseOrder.lines[0].id, quantity: 2, unitCost: 10 }],
+    });
+    await caller.finance.payments.createVendor({
+      vendorId: vendor.id,
+      amount: 30,
+      method: 'WIRE',
+      date: new Date(),
+      applications: [{ billId: bill.id, amount: 21.6 }],
+    });
+
+    // Manual journals: owner funding and a loan (financing), equipment (investing), a tax correction.
+    const equipment = await caller.finance.accounts.create({ code: '1500', name: 'Equipment', type: 'ASSET' });
+    const loan = await caller.finance.accounts.create({ code: '2500', name: 'Bank Loan', type: 'LIABILITY' });
+    const accounts = await db.finAccount.findMany({ where: { orgId } });
+    const account = (code: string) => accounts.find((row) => row.code === code)!.id;
+    const manual = async (description: string, debitAccount: string, creditAccount: string, amount: number) => {
+      const journal = await caller.finance.journalEntries.create({
+        date: today,
+        description,
+        lines: [
+          { accountId: debitAccount, debit: amount, credit: 0 },
+          { accountId: creditAccount, debit: 0, credit: amount },
+        ],
+      });
+      await caller.finance.journalEntries.post({ id: journal.id });
+    };
+    await manual('Owner funding', account('1000'), account('3000'), 1000);
+    await manual('Bank loan', account('1000'), loan.id, 500);
+    await manual('Buy equipment', equipment.id, account('1000'), 300);
+    await manual('Tax correction', account('2100'), account('5100'), 0.4);
+    await expect(caller.finance.journalEntries.create({
+      date: today,
+      description: 'Direct receivable write-down',
+      lines: [
+        { accountId: account('5100'), debit: 5, credit: 0 },
+        { accountId: account('1100'), debit: 0, credit: 5 },
+      ],
+    })).rejects.toThrow('1100 Accounts Receivable is a control account');
+
+    // A cancellation in the same period reverses invoice B's revenue and tax.
+    await caller.sales.invoices.updateStatus({ id: invoiceB.id, status: 'CANCELLED' });
+
+    const reconciliation = await caller.finance.reports.reconciliation();
+    expect(reconciliation.rows.map((row) => [
+      row.code, row.ledgerBalance.toFixed(2), row.subledgerBalance.toFixed(2), row.status,
+    ])).toEqual([
+      // 110 + 42 invoiced - 100 received - 42 cancelled; 50 open on A less 40 on account.
+      ['1100', '10.00', '10.00', 'BALANCED'],
+      // 10 units at 10, 3 shipped, 2 received at 10.
+      ['1200', '90.00', '90.00', 'BALANCED'],
+      // 21.60 billed - 30 paid; 8.40 prepaid on account.
+      ['2000', '-8.40', '-8.40', 'BALANCED'],
+    ]);
+    expect(reconciliation.mismatches).toBe(0);
+
+    const cashFlow = await caller.finance.reports.cashFlow({ fromDate: today });
+    expect(cashFlow.sections.map((section) => [section.activity, section.total.toFixed(2)])).toEqual([
+      ['OPERATING', '70.00'],
+      ['INVESTING', '-300.00'],
+      ['FINANCING', '1500.00'],
+    ]);
+    expect(cashFlow.netCashFlow.toFixed(2)).toBe('1270.00');
+    expect(cashFlow.closingCash.minus(cashFlow.openingCash).toFixed(2)).toBe('1270.00');
+
+    // TODO(item 12): invoice issue dates still use the server's local midnight, which can be the
+    // previous UTC day; start the window a day early until business dates use the org time zone.
+    const tax = await caller.finance.reports.taxSummary({ fromDate: new Date(today.getTime() - 86_400_000) });
+    expect(tax.outputTax.toFixed(2)).toBe('9.60');
+    expect(tax.inputTax.toFixed(2)).toBe('1.60');
+    expect(tax.rates.map((rate) => [
+      rate.direction,
+      rate.taxRate === null ? null : rate.taxRate.toString(),
+      rate.taxableAmount.toFixed(2),
+      rate.taxAmount.toFixed(2),
+      rate.postings,
+    ])).toEqual([
+      ['OUTPUT', '5', '0.00', '0.00', 2],
+      ['OUTPUT', '10', '100.00', '10.00', 1],
+      ['INPUT', '8', '20.00', '1.60', 1],
+      ['OUTPUT', null, '0.00', '-0.40', 0],
+    ]);
+  });
+
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

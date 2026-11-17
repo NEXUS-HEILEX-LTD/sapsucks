@@ -76,6 +76,10 @@ tests, and the critical ERP transaction smoke test before restoring traffic.
 3. Start one application instance against the restored database with temporary
    secrets and no outbound integrations.
 4. Run readiness, tenant-count reconciliation, financial-control totals, and
-   representative read-only workflows.
+   representative read-only workflows. For financial-control totals, open
+   Finance → Reports → Ledger reconciliation for representative tenants: the
+   receivables (1100), inventory (1200) and payables (2000) control accounts
+   must match their sub-ledgers (`finance.reports.reconciliation` reports the
+   count of mismatches).
 5. Destroy the drill environment securely and record achieved RPO/RTO, errors,
    and follow-up owners.

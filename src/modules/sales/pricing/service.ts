@@ -6,6 +6,7 @@ import { idsFilter, pageArgs, pageResult, type PagedListOptions } from '@/shared
 import { pricingContext, resolveListPrice } from './resolution';
 import {
   applyDefaultCheckbox,
+  assertDefaultStaysActive,
   assertNotConfiguredDefault,
   defaultPriceListIdFor,
   organizationSettings,
@@ -120,6 +121,7 @@ export class PricingService {
       const from = input.validFrom === undefined ? existing.validFrom : input.validFrom;
       const to = input.validTo === undefined ? existing.validTo : input.validTo;
       if (from && to && from > to) throw new DomainError('Valid-from date must precede valid-to date');
+      await assertDefaultStaysActive(tx, orgId, 'defaultPriceListId', existing, input, 'price list');
       const { isDefault, ...fields } = input;
       await tx.salesPriceList.update({
         where: { id },

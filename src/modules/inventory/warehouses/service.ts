@@ -5,6 +5,7 @@ import { DomainError } from '@/shared/domain';
 import { idsFilter, pageArgs, pageResult, type PagedListOptions } from '@/shared/listing';
 import {
   applyDefaultCheckbox,
+  assertDefaultStaysActive,
   assertNotConfiguredDefault,
   defaultWarehouseIdFor,
   organizationSettings,
@@ -125,6 +126,7 @@ export class WarehouseService {
       if (input.isActive === false && existing.isActive) {
         await assertWarehouseCanBeRetired(tx, orgId, id, 'deactivated');
       }
+      await assertDefaultStaysActive(tx, orgId, 'defaultWarehouseId', existing, input, 'warehouse');
 
       await tx.invWarehouse.update({
         where: { id, orgId },

@@ -1526,6 +1526,42 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     await expect(caller.sales.pricing.priceLists.delete({ id: list.id })).rejects.toMatchObject({ code: 'CONFLICT' });
   });
 
+  it('keeps the default warehouse and price list active', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-defaults-active-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Active Defaults Owner',
+      orgName: `Active Defaults Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const defaults = async () => {
+      const preferences = await caller.auth.preferences();
+      return [preferences.defaultWarehouseId, preferences.defaultPriceListId];
+    };
+    const main = await caller.inventory.warehouses.create({ code: `AM-${runId.slice(0, 8)}`, name: 'Main', isDefault: true });
+    const spare = await caller.inventory.warehouses.create({ code: `AS-${runId.slice(0, 8)}`, name: 'Spare' });
+    const list = await caller.sales.pricing.priceLists.create({ name: 'Standard', isDefault: true });
+    const old = await caller.sales.pricing.priceLists.create({ name: 'Old' });
+    await caller.inventory.warehouses.update({ id: spare.id, isActive: false });
+    await caller.sales.pricing.priceLists.update({ id: old.id, isActive: false });
+
+    // An inactive record cannot be made the default (which would leave no default in effect).
+    await expect(caller.inventory.warehouses.update({ id: spare.id, isDefault: true })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'Activate the warehouse before making it the default',
+    });
+    await expect(caller.sales.pricing.priceLists.update({ id: old.id, isDefault: true })).rejects.toMatchObject({ code: 'CONFLICT' });
+    // Nor can the default be deactivated while it is the default.
+    await expect(caller.inventory.warehouses.update({ id: main.id, isActive: false })).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(caller.sales.pricing.priceLists.update({ id: list.id, isActive: false })).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await defaults()).toEqual([main.id, list.id]);
+    // Activating and making default in one change works.
+    await caller.inventory.warehouses.update({ id: spare.id, isActive: true, isDefault: true });
+    expect(await defaults()).toEqual([spare.id, list.id]);
+  });
+
   it('aligns default flags with settings once, adopting flag-only defaults', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

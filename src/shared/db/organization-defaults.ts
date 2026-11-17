@@ -148,3 +148,30 @@ export async function assertNotConfiguredDefault(
     throw new DomainError(message, 'CONFLICT');
   }
 }
+
+/**
+ * The default must be an active record: refuses making an inactive record the default, and
+ * deactivating the default (unless the same change clears it). `isActive` and `isDefault` are the
+ * requested values, `existing` the record before the change.
+ */
+export async function assertDefaultStaysActive(
+  tx: Client,
+  orgId: string,
+  key: DefaultKey,
+  existing: { id: string; isActive: boolean; isDefault: boolean },
+  requested: { isActive?: boolean; isDefault?: boolean },
+  noun: string
+): Promise<void> {
+  const active = requested.isActive ?? existing.isActive;
+  if (requested.isDefault === true && !existing.isDefault && !active) {
+    throw new DomainError(`Activate the ${noun} before making it the default`, 'CONFLICT');
+  }
+  if (requested.isActive === false && existing.isActive && requested.isDefault !== false) {
+    if (configuredDefault(await organizationSettings(tx, orgId), key) === existing.id) {
+      throw new DomainError(
+        `This is the default ${noun}; choose another default ${noun} before deactivating it`,
+        'CONFLICT'
+      );
+    }
+  }
+}

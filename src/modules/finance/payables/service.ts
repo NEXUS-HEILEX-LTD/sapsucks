@@ -1,8 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { businessDateFor } from '@/shared/db/erp';
-import { endOfDay } from '@/shared/business-date';
-import { ageOpenItems, daysPastDue, openItemsAsOf } from '@/modules/finance/receivables/service';
+import { ageOpenItems, agingCutoff, daysPastDue, openItemsAsOf } from '@/modules/finance/receivables/service';
 
 interface ListOptions {
   page: number;
@@ -40,10 +39,10 @@ export class PayablesService {
     };
   }
 
-  /** Aging at a cutoff; by default the end of the organization's current day. */
+  /** Aging as of a calendar day; by default the organization's current day. */
   async aging(orgId: string, cutoff?: Date) {
-    const asOf = cutoff ?? endOfDay(await businessDateFor(db, orgId));
-    const items = await openItemsAsOf('payables', orgId, asOf);
+    const { asOf, timeZone } = await agingCutoff(orgId, cutoff);
+    const items = await openItemsAsOf('payables', orgId, asOf, timeZone);
     const vendors = await db.purVendor.findMany({
       where: { orgId, id: { in: [...new Set(items.map((item) => item.partnerId))] } },
     });

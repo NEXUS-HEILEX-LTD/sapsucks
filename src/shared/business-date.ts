@@ -60,6 +60,39 @@ export function calendarDay(value: Date): Date {
   return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
 }
 
+/** Offset of a time zone from UTC at an instant, in milliseconds (positive east of UTC). */
+function timeZoneOffsetMs(instant: Date, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: isValidTimeZone(timeZone) ? timeZone : DEFAULT_TIME_ZONE,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(instant);
+  const part = (type: string) => Number(parts.find((candidate) => candidate.type === type)?.value);
+  const wallClock = Date.UTC(part('year'), part('month') - 1, part('day'), part('hour'), part('minute'), part('second'));
+  return wallClock - Math.floor(instant.getTime() / 1000) * 1000;
+}
+
+/** The instant a calendar day (UTC midnight) begins in a time zone. */
+export function startOfDayInTimeZone(day: Date, timeZone: string): Date {
+  const midnight = calendarDay(day).getTime();
+  const guess = midnight - timeZoneOffsetMs(new Date(midnight), timeZone);
+  // Correct once for an offset change (daylight saving) between the guess and local midnight.
+  return new Date(midnight - timeZoneOffsetMs(new Date(guess), timeZone));
+}
+
+/**
+ * The last millisecond of a calendar day in a time zone: the cutoff for instants (reversals,
+ * cancellations, creation times) "as of" that day in the organization.
+ */
+export function endOfDayInTimeZone(day: Date, timeZone: string): Date {
+  return new Date(startOfDayInTimeZone(addDays(calendarDay(day), 1), timeZone).getTime() - 1);
+}
+
 /** The last millisecond of a calendar day: "as of" that day includes all of it. */
 export function endOfDay(day: Date): Date {
   return new Date(calendarDay(day).getTime() + DAY_MS - 1);

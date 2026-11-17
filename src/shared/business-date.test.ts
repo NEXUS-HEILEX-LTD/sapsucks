@@ -3,6 +3,8 @@ import {
   businessDate,
   calendarDay,
   endOfDay,
+  endOfDayInTimeZone,
+  startOfDayInTimeZone,
   fiscalYearStart,
   isValidTimeZone,
   organizationFiscalYearStartMonth,
@@ -49,5 +51,21 @@ describe('business dates', () => {
   it('ends a calendar day at its last millisecond, whatever the time part', () => {
     expect(endOfDay(new Date('2026-11-18T00:00:00.000Z')).toISOString()).toBe('2026-11-18T23:59:59.999Z');
     expect(endOfDay(new Date('2026-11-18T15:30:00.000Z')).toISOString()).toBe('2026-11-18T23:59:59.999Z');
+  });
+
+  it('finds where a calendar day begins and ends in a time zone, across daylight saving', () => {
+    const day = new Date('2026-11-17T00:00:00.000Z');
+    expect(startOfDayInTimeZone(day, 'America/Los_Angeles').toISOString()).toBe('2026-11-17T08:00:00.000Z');
+    expect(endOfDayInTimeZone(day, 'America/Los_Angeles').toISOString()).toBe('2026-11-18T07:59:59.999Z');
+    expect(endOfDayInTimeZone(day, 'Pacific/Kiritimati').toISOString()).toBe('2026-11-17T09:59:59.999Z');
+    expect(endOfDayInTimeZone(day, 'UTC').toISOString()).toBe('2026-11-17T23:59:59.999Z');
+    // 1 November 2026 is the day US daylight saving ends: 25 hours long in Los Angeles.
+    const fallBack = new Date('2026-11-01T00:00:00.000Z');
+    expect(startOfDayInTimeZone(fallBack, 'America/Los_Angeles').toISOString()).toBe('2026-11-01T07:00:00.000Z');
+    expect(endOfDayInTimeZone(fallBack, 'America/Los_Angeles').toISOString()).toBe('2026-11-02T07:59:59.999Z');
+    // 8 March 2026 is the day it starts: 23 hours long.
+    const springForward = new Date('2026-03-08T00:00:00.000Z');
+    expect(startOfDayInTimeZone(springForward, 'America/Los_Angeles').toISOString()).toBe('2026-03-08T08:00:00.000Z');
+    expect(endOfDayInTimeZone(springForward, 'America/Los_Angeles').toISOString()).toBe('2026-03-09T06:59:59.999Z');
   });
 });

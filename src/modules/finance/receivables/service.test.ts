@@ -93,7 +93,7 @@ describe('receivables aging', () => {
   it('computes open balances at the cutoff in the database', async () => {
     vi.mocked(db.$queryRaw).mockResolvedValue([] as never);
 
-    await openItemsAsOf('receivables', 'org-a', asOf);
+    await openItemsAsOf('receivables', 'org-a', asOf, 'America/Los_Angeles');
 
     const query = vi.mocked(db.$queryRaw).mock.calls[0][0] as unknown as { sql: string; values: unknown[] };
     // Payments count when dated by the cutoff and not reversed by then; cancellations after the
@@ -101,11 +101,14 @@ describe('receivables aging', () => {
     expect(query.sql).toContain('payment."date" <= CAST(');
     expect(query.sql).toContain('payment."reversed_at" IS NULL OR payment."reversed_at" >');
     expect(query.sql).toContain('NOT (document."status" = \'CANCELLED\' AND document."updated_at" <=');
-    expect(query.sql).toContain('document."issue_date" <=');
+    expect(query.sql).toContain('document."issue_date" < CAST(');
     expect(query.sql).toContain('"fin_ar_entries"');
     expect(query.sql).toMatch(/HAVING[\s\S]*> 0/);
     expect(query.values).toContain('org-a');
-    expect(query.values).toContain(asOf.toISOString());
+    // Calendar dates compare with the day; instants with the end of that day in Los Angeles.
+    expect(query.values).toContain('2026-08-31');
+    expect(query.values).toContain('2026-09-01');
+    expect(query.values).toContain('2026-09-01T06:59:59.999Z');
   });
 
   it('skips items whose partner is not in the tenant', () => {
@@ -131,7 +134,9 @@ describe('receivables aging', () => {
       // 18:54 UTC is already 18 November in Kiritimati (UTC+14).
       expect(result.asOf.toISOString()).toBe('2026-11-18T23:59:59.999Z');
       const query = vi.mocked(db.$queryRaw).mock.calls[0][0] as unknown as { values: unknown[] };
-      expect(query.values).toContain('2026-11-18T23:59:59.999Z');
+      expect(query.values).toContain('2026-11-18');
+      // The end of 18 November in Kiritimati is 09:59:59.999 UTC.
+      expect(query.values).toContain('2026-11-18T09:59:59.999Z');
     } finally {
       vi.useRealTimers();
     }

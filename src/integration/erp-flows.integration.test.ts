@@ -1320,6 +1320,61 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect((await caller.finance.payables.aging({})).buckets.total.isZero()).toBe(true);
   });
 
+  it('ages reversals and cancellations by the end of the organization\'s local day', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-local-aging-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Local Aging Owner',
+      orgName: `Local Aging Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+    await caller.admin.organization.update({ settings: { timezone: 'America/Los_Angeles' } });
+    const warehouse = await caller.inventory.warehouses.create({ code: `LA-${runId.slice(0, 8)}`, name: 'LA WH' });
+    const product = await caller.inventory.products.create({ sku: `LA-${runId}`, name: 'Pacific' });
+    const customer = await caller.sales.customers.create({ name: 'Pacific Customer' });
+    await caller.inventory.stock.adjust({ warehouseId: warehouse.id, productId: product.id, quantity: 2, type: 'IN' });
+    const issue = async (unitPrice: number) => {
+      const order = await caller.sales.orders.create({
+        customerId: customer.id,
+        warehouseId: warehouse.id,
+        lines: [{ productId: product.id, quantity: 1, unitPrice }],
+      });
+      await caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' });
+      await caller.sales.orders.updateStatus({ id: order.id, status: 'SHIPPED' });
+      const invoice = await caller.sales.invoices.createFromOrder({ orderId: order.id, dueDate: new Date('2099-01-01T00:00:00.000Z') });
+      await caller.sales.invoices.updateStatus({ id: invoice.id, status: 'SENT' });
+      const dueDate = new Date('2026-10-31T00:00:00.000Z');
+      await db.salesInvoice.update({ where: { id: invoice.id }, data: { issueDate: new Date('2026-10-01T00:00:00.000Z'), dueDate } });
+      await db.finArEntry.update({ where: { invoiceId: invoice.id }, data: { dueDate } });
+      return invoice;
+    };
+    const paid = await issue(100);
+    const cancelled = await issue(40);
+    const payment = await caller.finance.payments.createCustomer({
+      customerId: customer.id,
+      amount: 100,
+      method: 'ACH',
+      date: new Date('2026-10-10T00:00:00.000Z'),
+      applications: [{ invoiceId: paid.id, amount: 100 }],
+    });
+    await caller.finance.payments.reverse({ id: payment.id, reason: 'Returned' });
+    await caller.sales.invoices.updateStatus({ id: cancelled.id, status: 'CANCELLED' });
+    // Both happened at 18:00 on 15 October in Los Angeles (PDT), which is 01:00 UTC on 16 October.
+    const lateOnTheDay = '2026-10-16T01:00:00.000Z';
+    await db.$executeRaw`UPDATE "fin_payments" SET "reversed_at" = CAST(${lateOnTheDay} AS timestamptz) AT TIME ZONE 'UTC' WHERE "id" = ${payment.id}`;
+    await db.$executeRaw`UPDATE "sales_invoices" SET "updated_at" = CAST(${lateOnTheDay} AS timestamptz) AT TIME ZONE 'UTC' WHERE "id" = ${cancelled.id}`;
+
+    // As of 15 October (as the reports page sends it) the payment was reversed and the second
+    // invoice cancelled, so only the first invoice is open.
+    const onTheDay = await caller.finance.receivables.aging({ asOf: new Date('2026-10-15T23:59:59.999Z') });
+    expect(onTheDay.buckets.total.toFixed(2)).toBe('100.00');
+    // The day before, the payment still settled the first invoice and the second was open.
+    const dayBefore = await caller.finance.receivables.aging({ asOf: new Date('2026-10-14T23:59:59.999Z') });
+    expect(dayBefore.buckets.total.toFixed(2)).toBe('40.00');
+  });
+
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

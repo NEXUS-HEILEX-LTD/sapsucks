@@ -1,7 +1,15 @@
 import { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { businessDateFor } from '@/shared/db/erp';
-import { endOfDay } from '@/shared/business-date';
+import {
+  addDays,
+  businessDate,
+  calendarDay,
+  endOfDay,
+  endOfDayInTimeZone,
+  organizationTimeZone,
+} from '@/shared/business-date';
+import { organizationSettings } from '@/shared/db/organization-defaults';
 import { toDecimal, type Decimal, type DecimalValue } from '@/shared/money';
 
 interface ListOptions {
@@ -75,22 +83,29 @@ const LEDGERS = {
 } as const;
 
 /**
- * Open receivable or payable items at a cutoff, computed in the database: documents issued by the
- * cutoff and not cancelled by then, less the payment applications whose payment is dated on or
- * before the cutoff and was not reversed by then. Only items with a balance are returned, so
- * settled history is never loaded.
+ * Open receivable or payable items as of a calendar day, computed in the database: documents
+ * issued by that day and not cancelled by its end, less the payment applications whose payment is
+ * dated by that day and was not reversed by its end. Calendar dates (issue and payment dates)
+ * compare with the day; instants (reversals, cancellations) with the end of the day in the
+ * organization's time zone. Only items with a balance are returned, so settled history is never
+ * loaded.
  */
 export async function openItemsAsOf(
   ledger: keyof typeof LEDGERS,
   orgId: string,
-  asOf: Date
+  asOf: Date,
+  timeZone: string
 ): Promise<OpenItem[]> {
   const tables = LEDGERS[ledger];
-  // Timestamp columns hold UTC; compare against the cutoff in UTC whatever the session time zone.
-  const cutoff = Prisma.sql`(CAST(${asOf.toISOString()} AS timestamptz) AT TIME ZONE 'UTC')`;
+  const day = calendarDay(asOf);
+  const dayParam = day.toISOString().slice(0, 10);
+  const nextDayParam = addDays(day, 1).toISOString().slice(0, 10);
+  // Timestamp columns hold UTC wall-clock time; convert the instant to UTC whatever the session
+  // time zone.
+  const endOfLocalDay = Prisma.sql`(CAST(${endOfDayInTimeZone(day, timeZone).toISOString()} AS timestamptz) AT TIME ZONE 'UTC')`;
   const applied = Prisma.sql`COALESCE(SUM(application."amount") FILTER (
-    WHERE payment."date" <= CAST(${cutoff} AS date)
-      AND (payment."reversed_at" IS NULL OR payment."reversed_at" > ${cutoff})
+    WHERE payment."date" <= CAST(${dayParam} AS date)
+      AND (payment."reversed_at" IS NULL OR payment."reversed_at" > ${endOfLocalDay})
   ), 0)`;
   return db.$queryRaw<OpenItem[]>(Prisma.sql`
     SELECT entry.${tables.partnerKey} AS "partnerId", entry."due_date" AS "dueDate",
@@ -100,12 +115,22 @@ export async function openItemsAsOf(
     LEFT JOIN "fin_payment_applications" AS application ON application.${tables.documentKey} = entry.${tables.documentKey}
     LEFT JOIN "fin_payments" AS payment ON payment."id" = application."payment_id"
     WHERE entry."org_id" = ${orgId}
-      AND document."issue_date" <= ${cutoff}
-      AND NOT (document."status" = 'CANCELLED' AND document."updated_at" <= ${cutoff})
+      AND document."issue_date" < CAST(${nextDayParam} AS timestamp)
+      AND NOT (document."status" = 'CANCELLED' AND document."updated_at" <= ${endOfLocalDay})
     GROUP BY entry."id", entry.${tables.partnerKey}, entry."due_date", entry."amount"
     HAVING entry."amount" - ${applied} > 0
     ORDER BY entry."due_date"
   `);
+}
+
+/**
+ * The calendar day an aging report is as of (the cutoff's day, or the organization's current day)
+ * as its last millisecond, and the organization's time zone.
+ */
+export async function agingCutoff(orgId: string, cutoff?: Date, now = new Date()) {
+  const timeZone = organizationTimeZone(await organizationSettings(db, orgId));
+  const day = cutoff ? calendarDay(cutoff) : businessDate(now, timeZone);
+  return { asOf: endOfDay(day), timeZone };
 }
 
 /** Ages open items into consolidated and per-partner buckets. */
@@ -153,10 +178,10 @@ export class ReceivablesService {
     };
   }
 
-  /** Aging at a cutoff; by default the end of the organization's current day. */
+  /** Aging as of a calendar day; by default the organization's current day. */
   async aging(orgId: string, cutoff?: Date) {
-    const asOf = cutoff ?? endOfDay(await businessDateFor(db, orgId));
-    const items = await openItemsAsOf('receivables', orgId, asOf);
+    const { asOf, timeZone } = await agingCutoff(orgId, cutoff);
+    const items = await openItemsAsOf('receivables', orgId, asOf, timeZone);
     const customers = await db.salesCustomer.findMany({
       where: { orgId, id: { in: [...new Set(items.map((item) => item.partnerId))] } },
     });

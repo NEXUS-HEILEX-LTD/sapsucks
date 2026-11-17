@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { db } from '@/shared/db/client';
 import { businessDate } from '@/shared/business-date';
 import { appRouter } from '@/server/trpc/root';
@@ -39,6 +39,46 @@ function requestContext(user: Context['user'] = null): Context {
 
 function numeric(value: unknown): number {
   return Number(String(value));
+}
+
+type TransactionRunner = (arg: unknown, options?: unknown) => Promise<unknown>;
+
+/**
+ * Runs `interleave` (another user's request, in its own transaction) right after the first
+ * `findFirst` on `model` inside the next interactive transaction, before that transaction writes:
+ * a deterministic version of a concurrent change landing between a read and the writes based on
+ * it. Restore the returned spy when done.
+ */
+function interleaveAfterFirstRead(model: 'finJournal' | 'salesOrder', interleave: () => Promise<unknown>) {
+  const original = db.$transaction.bind(db) as unknown as TransactionRunner;
+  const spy = vi.spyOn(db, '$transaction');
+  spy.mockImplementationOnce(((callback: (tx: unknown) => Promise<unknown>, options?: unknown) =>
+    original(async (tx: unknown) => {
+      let pending = true;
+      const client = tx as Record<string | symbol, unknown>;
+      const wrapped = new Proxy(client, {
+        get(target, property) {
+          const value = Reflect.get(target, property);
+          if (property !== model) return typeof value === 'function' ? value.bind(target) : value;
+          const delegate = value as Record<string | symbol, unknown>;
+          return new Proxy(delegate, {
+            get(modelTarget, method) {
+              const member = Reflect.get(modelTarget, method);
+              if (typeof member !== 'function') return member;
+              if (method !== 'findFirst' || !pending) return member.bind(modelTarget);
+              return async (args: unknown) => {
+                const result = await member.call(modelTarget, args);
+                pending = false;
+                await interleave();
+                return result;
+              };
+            },
+          });
+        },
+      });
+      return callback(wrapped);
+    }, options)) as never);
+  return spy;
 }
 
 function expectBalancedJournals(
@@ -1318,6 +1358,61 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(now.buckets.total.toFixed(2)).toBe('77.00');
     expect((await caller.finance.reports.arAging({ asOf: cutoff })).buckets.total.toFixed(2)).toBe('110.00');
     expect((await caller.finance.payables.aging({})).buckets.total.isZero()).toBe(true);
+  });
+
+  it('never edits or deletes a draft journal that was posted after it was read', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-journal-race-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Journal Race Owner',
+      orgName: `Journal Race Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const accounts = await db.finAccount.findMany({ where: { orgId } });
+    const account = (code: string) => accounts.find((candidate) => candidate.code === code)!.id;
+    const createDraft = () => caller.finance.journalEntries.create({
+      date: new Date('2026-11-02T00:00:00.000Z'),
+      description: 'Owner contribution',
+      lines: [
+        { accountId: account('1000'), debit: 100, credit: 0 },
+        { accountId: account('3000'), debit: 0, credit: 100 },
+      ],
+    });
+
+    // Another user posts the draft between this delete's read and its write.
+    const deleted = await createDraft();
+    const deleteSpy = interleaveAfterFirstRead('finJournal', () => caller.finance.journalEntries.post({ id: deleted.id }));
+    try {
+      await expect(caller.finance.journalEntries.delete({ id: deleted.id })).rejects.toMatchObject({ code: 'CONFLICT' });
+    } finally {
+      deleteSpy.mockRestore();
+    }
+    const kept = await db.finJournal.findUnique({ where: { id: deleted.id }, include: { lines: true } });
+    expect(kept?.status).toBe('POSTED');
+    expect(kept?.lines).toHaveLength(2);
+
+    // The same for an edit: the posted journal keeps its lines and totals.
+    const edited = await createDraft();
+    const editSpy = interleaveAfterFirstRead('finJournal', () => caller.finance.journalEntries.post({ id: edited.id }));
+    try {
+      await expect(caller.finance.journalEntries.update({
+        id: edited.id,
+        description: 'Rewritten',
+        lines: [
+          { accountId: account('1000'), debit: 999, credit: 0 },
+          { accountId: account('3000'), debit: 0, credit: 999 },
+        ],
+      })).rejects.toMatchObject({ code: 'CONFLICT' });
+    } finally {
+      editSpy.mockRestore();
+    }
+    const posted = await db.finJournal.findUnique({ where: { id: edited.id }, include: { lines: true } });
+    expect(posted).toMatchObject({ status: 'POSTED', description: 'Owner contribution' });
+    expect(posted?.totalDebits.toFixed(2)).toBe('100.00');
+    expect(posted?.lines.map((line) => line.debit.plus(line.credit).toFixed(2))).toEqual(['100.00', '100.00']);
   });
 
   it('ages reversals and cancellations by the end of the organization\'s local day', async () => {

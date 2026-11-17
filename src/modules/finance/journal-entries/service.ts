@@ -142,15 +142,24 @@ export class JournalEntryService {
         if (Boolean(referenceType) !== Boolean(referenceId)) {
           throw new DomainError('Reference type and reference ID must be provided together');
         }
-        const data: Prisma.FinJournalUpdateInput = {
-          date: input.date,
-          description: input.description,
-          referenceType,
-          referenceId,
-        };
-        if (lines && totals) {
+        if (lines) {
           await assertAccounts(tx, orgId, lines.map((line) => line.accountId));
           await assertNoControlAccounts(tx, orgId, lines.map((line) => line.accountId));
+        }
+        // Write the header only while the journal is still a draft: it may have been posted since
+        // it was read. The write also locks the row, so it cannot be posted while lines change.
+        const claimed = await tx.finJournal.updateMany({
+          where: { id, orgId, status: 'DRAFT' },
+          data: {
+            date: input.date,
+            description: input.description,
+            referenceType,
+            referenceId,
+            ...(totals ? { totalDebits: totals.totalDebits, totalCredits: totals.totalCredits } : {}),
+          },
+        });
+        if (claimed.count !== 1) throw new DomainError('Only draft journals can be edited', 'CONFLICT');
+        if (lines) {
           await tx.finJournalLine.deleteMany({ where: { journalId: id } });
           await tx.finJournalLine.createMany({
             data: lines.map((line, index) => ({
@@ -162,10 +171,8 @@ export class JournalEntryService {
               description: line.description,
             })),
           });
-          data.totalDebits = totals.totalDebits;
-          data.totalCredits = totals.totalCredits;
         }
-        const updated = await tx.finJournal.update({ where: { id }, data, include });
+        const updated = await tx.finJournal.findUniqueOrThrow({ where: { id }, include });
         await writeAudit(tx, {
           orgId,
           userId: actorId,
@@ -190,7 +197,11 @@ export class JournalEntryService {
       if (entry.status !== 'DRAFT') {
         throw new DomainError('Only draft journals can be deleted; reverse a posted journal instead', 'CONFLICT');
       }
-      await tx.finJournal.delete({ where: { id } });
+      // Delete only while it is still a draft: it may have been posted since it was read.
+      const deleted = await tx.finJournal.deleteMany({ where: { id, orgId, status: 'DRAFT' } });
+      if (deleted.count !== 1) {
+        throw new DomainError('Only draft journals can be deleted; reverse a posted journal instead', 'CONFLICT');
+      }
       await writeAudit(tx, {
         orgId,
         userId: actorId,

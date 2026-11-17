@@ -4,7 +4,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const posting = vi.hoisted(() => ({ postJournal: vi.fn(), reverseJournal: vi.fn() }));
 const { tx, writeAudit, assertAccounts } = vi.hoisted(() => ({
   tx: {
-    finJournal: { findFirst: vi.fn(), update: vi.fn(), delete: vi.fn() },
+    finJournal: {
+      findFirst: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+      deleteMany: vi.fn(async () => ({ count: 1 })),
+    },
     finJournalLine: { deleteMany: vi.fn(), createMany: vi.fn() },
     finAccount: {
       findMany: vi.fn(async (): Promise<Array<{ code: string; name: string }>> => []),
@@ -179,7 +185,7 @@ describe('JournalEntryService', () => {
 
     it('replaces the lines of a draft and its header totals together', async () => {
       tx.finJournal.findFirst.mockResolvedValue(draft);
-      tx.finJournal.update.mockResolvedValue({ ...draft, totalDebits: new Prisma.Decimal(175.5) });
+      tx.finJournal.findUniqueOrThrow.mockResolvedValue({ ...draft, totalDebits: new Prisma.Decimal(175.5) });
 
       await service.update(orgId, 'journal-1', actorId, {
         description: 'Corrected',
@@ -199,10 +205,13 @@ describe('JournalEntryService', () => {
           expect.objectContaining({ lineNumber: 3, accountId: 'equity', debit: 0, credit: 175.5 }),
         ],
       });
-      expect(tx.finJournal.update).toHaveBeenCalledWith(expect.objectContaining({
-        where: { id: 'journal-1' },
+      // The header is written only while the journal is still a draft, before its lines change.
+      expect(tx.finJournal.updateMany).toHaveBeenCalledWith({
+        where: { id: 'journal-1', orgId, status: 'DRAFT' },
         data: expect.objectContaining({ description: 'Corrected', totalDebits: 175.5, totalCredits: 175.5 }),
-      }));
+      });
+      expect(tx.finJournal.updateMany.mock.invocationCallOrder[0])
+        .toBeLessThan(tx.finJournalLine.deleteMany.mock.invocationCallOrder[0]);
       expect(writeAudit).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'UPDATE', entityId: 'journal-1' }));
     });
 
@@ -220,8 +229,8 @@ describe('JournalEntryService', () => {
         code: 'CONFLICT',
       });
       await expect(service.delete(orgId, 'journal-1', actorId)).rejects.toMatchObject({ code: 'CONFLICT' });
-      expect(tx.finJournal.update).not.toHaveBeenCalled();
-      expect(tx.finJournal.delete).not.toHaveBeenCalled();
+      expect(tx.finJournal.updateMany).not.toHaveBeenCalled();
+      expect(tx.finJournal.deleteMany).not.toHaveBeenCalled();
     });
 
     it('keeps the reference type and ID paired and unreserved', async () => {
@@ -240,7 +249,7 @@ describe('JournalEntryService', () => {
 
       await service.delete(orgId, 'journal-1', actorId);
 
-      expect(tx.finJournal.delete).toHaveBeenCalledWith({ where: { id: 'journal-1' } });
+      expect(tx.finJournal.deleteMany).toHaveBeenCalledWith({ where: { id: 'journal-1', orgId, status: 'DRAFT' } });
       expect(writeAudit).toHaveBeenCalledWith(tx, expect.objectContaining({
         action: 'DELETE',
         oldValues: expect.objectContaining({ journalNumber: 'JE-000001' }),
@@ -347,5 +356,18 @@ describe('JournalEntryService', () => {
       select: { code: true, name: true },
     });
     expect(tx.finJournal.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses to edit or delete a journal posted after it was read', async () => {
+    tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1', orgId, status: 'DRAFT', totalDebits: new Prisma.Decimal(1), date: new Date() });
+    tx.finJournal.updateMany.mockResolvedValueOnce({ count: 0 });
+    tx.finJournal.deleteMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.update(orgId, 'journal-1', actorId, {
+      lines: [{ accountId: 'cash', debit: 1 }, { accountId: 'equity', credit: 1 }],
+    })).rejects.toMatchObject({ code: 'CONFLICT', message: 'Only draft journals can be edited' });
+    expect(tx.finJournalLine.deleteMany).not.toHaveBeenCalled();
+    await expect(service.delete(orgId, 'journal-1', actorId)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(writeAudit).not.toHaveBeenCalled();
   });
 });

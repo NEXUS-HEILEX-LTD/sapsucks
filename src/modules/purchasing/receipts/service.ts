@@ -7,7 +7,7 @@ import {
   decimal,
 } from '@/modules/inventory/stock/operations';
 import { DomainError } from '@/shared/domain';
-import { roundMoney, sumDecimals } from '@/shared/money';
+import { incrementalValue, roundMoney, roundUnit, sumDecimals, toDecimal } from '@/shared/money';
 import {
   getAccountsByCode,
   postJournal,
@@ -59,11 +59,13 @@ export class ReceiptService {
     if (new Set(lineIds).size !== lineIds.length) {
       throw new DomainError('Each order line may appear only once per receipt');
     }
+    // Quantities are stored with four decimals; value and count exactly what is stored.
     const amounts = new Map(
-      input.lines.map((line) => [
-        line.orderLineId,
-        assertPositiveQuantity(line.quantity),
-      ])
+      input.lines.map((line) => {
+        const amount = roundUnit(assertPositiveQuantity(line.quantity));
+        if (amount.isZero()) throw new DomainError('Quantity must be at least 0.0001');
+        return [line.orderLineId, amount];
+      })
     );
 
     return db.$transaction(async (tx) => {
@@ -240,10 +242,16 @@ export class ReceiptService {
         });
       }
 
-      // Each receipt line is valued in cents, exactly as a bill for the same line will be,
-      // so goods received not invoiced (2200) clears when the received lines are billed.
+      // Each purchase-order line is valued in increments of its running received quantity, and
+      // bills clear goods received not invoiced (2200) in increments of the billed quantity, so
+      // 2200 nets to zero for a line once what was received is billed, however it was split.
+      const receivedSoFar = new Map<string, Prisma.Decimal>();
       const journalValue = sumDecimals(
-        selectedLines.map(({ line, amount }) => roundMoney(amount.times(line.unitCost)))
+        selectedLines.map(({ line, amount }) => {
+          const before = receivedSoFar.get(line.id) ?? line.quantityReceived;
+          receivedSoFar.set(line.id, before.plus(amount));
+          return incrementalValue(before, amount, line.unitCost);
+        })
       );
       if (journalValue.greaterThan(0)) {
         const accounts = await getAccountsByCode(tx, orgId, ['1200', '2200']);
@@ -468,7 +476,10 @@ export class ReceiptService {
       const receiptValue = sumDecimals(
         receipt.lines.map((line) => roundMoney(line.quantityReceived.times(line.unitCost)))
       );
-      if (receiptValue.greaterThan(0) && !journal) {
+      // Lines are posted in increments of the running received value, which can differ from the
+      // line rounded on its own by up to a cent; a receipt worth no more than that may have
+      // posted nothing.
+      if (receiptValue.greaterThan(toDecimal('0.01').times(receipt.lines.length)) && !journal) {
         throw new DomainError('Receipt journal was not found', 'CONFLICT');
       }
 

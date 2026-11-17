@@ -209,7 +209,7 @@ describe('BillService', () => {
     expect(integrationMocks.getAccountsByCode).toHaveBeenCalledWith(
       mocks.tx,
       'org-1',
-      ['2200', '1300', '2000']
+      ['2200', '1300', '2000', '5100']
     );
     expect(integrationMocks.postJournal).toHaveBeenCalledWith(mocks.tx, {
       orgId: 'org-1',

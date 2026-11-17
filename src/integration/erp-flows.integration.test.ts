@@ -1971,6 +1971,72 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
       .toEqual([['1100', '0.00', 'BALANCED'], ['2000', '0.00', 'BALANCED']]);
   });
 
+  it('clears goods received not invoiced exactly however receipts and bills split a line', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-grni-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'GRNI Owner',
+      orgName: `GRNI Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const warehouse = await caller.inventory.warehouses.create({ code: `GR-${runId.slice(0, 8)}`, name: 'GRNI WH' });
+    const product = await caller.inventory.products.create({ sku: `GR-${runId}`, name: 'Eighth Widget' });
+    const vendor = await caller.purchasing.vendors.create({ code: `GRV-${runId.slice(0, 8)}`, name: 'GRNI Vendor' });
+    const balance = async (code: string) => {
+      const sums = await db.finJournalLine.aggregate({
+        where: { account: { orgId, code }, journal: { orgId, status: { in: ['POSTED', 'REVERSED'] } } },
+        _sum: { debit: true, credit: true },
+      });
+      return (sums._sum.debit ?? new Prisma.Decimal(0)).minus(sums._sum.credit ?? new Prisma.Decimal(0)).toFixed(2);
+    };
+    const approvedOrder = async (quantity: number, unitCost: number) => {
+      const order = await caller.purchasing.purchaseOrders.create({
+        vendorId: vendor.id,
+        warehouseId: warehouse.id,
+        lines: [{ productId: product.id, quantity, unitCost }],
+      });
+      await caller.purchasing.purchaseOrders.updateStatus({ id: order.id, status: 'PENDING' });
+      await caller.purchasing.purchaseOrders.updateStatus({ id: order.id, status: 'APPROVED' });
+      return order;
+    };
+    const receive = (order: { id: string; lines: Array<{ id: string }> }, quantity: number) =>
+      caller.purchasing.receipts.create({ orderId: order.id, lines: [{ orderLineId: order.lines[0].id, quantity }] });
+    let billNumber = 0;
+    const bill = (order: { id: string; lines: Array<{ id: string }> }, quantity: number, unitCost: number) =>
+      caller.purchasing.bills.create({
+        vendorId: vendor.id,
+        orderId: order.id,
+        billNumber: `GR-${runId}-${(billNumber += 1)}`,
+        dueDate: new Date('2099-01-01T00:00:00.000Z'),
+        lines: [{ orderLineId: order.lines[0].id, quantity, unitCost }],
+      });
+
+    // Three receipts of one unit at 0.125, then one bill for all three.
+    const received = await approvedOrder(3, 0.125);
+    for (let unit = 0; unit < 3; unit += 1) await receive(received, 1);
+    await bill(received, 3, 0.125);
+    expect(await balance('2200')).toBe('0.00');
+
+    // One receipt of three, then three bills of one: the vendor's amounts (0.13 each) stand,
+    // and the cent between them and the received value goes to inventory adjustments.
+    const billed = await approvedOrder(3, 0.125);
+    await receive(billed, 3);
+    for (let unit = 0; unit < 3; unit += 1) await bill(billed, 1, 0.125);
+    expect(await balance('2200')).toBe('0.00');
+    expect(await balance('2000')).toBe('-0.77');
+
+    // A quantity finer than four decimals is valued as it is stored (10.0001).
+    const fine = await approvedOrder(10.0001, 99.99);
+    await receive(fine, 10.00005);
+    await bill(fine, 10.0001, 99.99);
+    expect(await balance('2200')).toBe('0.00');
+    const reconciliation = await caller.finance.reports.reconciliation();
+    expect(reconciliation.rows.find((row) => row.code === '1200')?.status).toBe('BALANCED');
+  });
+
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

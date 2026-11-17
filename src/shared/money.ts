@@ -106,3 +106,15 @@ export function minDecimal(left: DecimalValue, right: DecimalValue): Decimal {
 }
 
 export const ZERO: Decimal = new DecimalClass(0);
+
+/**
+ * The cents value of `quantity` more units at `unitCost` after `before` units were already valued:
+ * value(before + quantity) - value(before). Valued in these increments, any split of the same total
+ * quantity adds up to the value of the total, so the receipts and the bills of one purchase-order
+ * line clear goods received not invoiced exactly.
+ */
+export function incrementalValue(before: DecimalValue, quantity: DecimalValue, unitCost: DecimalValue): Decimal {
+  const start = toDecimal(before);
+  return roundMoney(start.plus(toDecimal(quantity)).times(toDecimal(unitCost)))
+    .minus(roundMoney(start.times(toDecimal(unitCost))));
+}

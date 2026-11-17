@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { decimal } from '@/modules/inventory/stock/operations';
 import { calculatePurchaseTotals, DomainError } from '@/shared/domain';
-import { roundUnit } from '@/shared/money';
+import { incrementalValue, roundUnit, sumDecimals } from '@/shared/money';
 import { assertBaseCurrency, businessDateFor, writeAudit } from '@/shared/db/erp';
 import { calendarDay } from '@/shared/business-date';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
@@ -228,11 +228,23 @@ export class BillService {
       });
 
       // Header amounts are already in cents, so the journal and the payable carry the same total.
-      const journalSubtotal = subtotal;
+      // Goods received not invoiced (2200) is cleared in increments of each purchase-order line's
+      // running billed quantity, matching how receipts credited it, so it nets to zero once what
+      // was received is billed. The cent difference from the vendor's per-line amounts goes to
+      // inventory adjustments (5100).
+      const billedSoFar = new Map<string, Prisma.Decimal>();
+      const grniCleared = sumDecimals(
+        matchedLines.map(({ orderLine, quantity }) => {
+          const before = billedSoFar.get(orderLine.id) ?? orderLine.quantityBilled;
+          billedSoFar.set(orderLine.id, before.plus(quantity));
+          return incrementalValue(before, quantity, orderLine.unitCost);
+        })
+      );
+      const roundingDifference = subtotal.minus(grniCleared);
       const journalTax = taxAmount;
       const journalTotal = total;
       if (journalTotal.greaterThan(0)) {
-        const accounts = await getAccountsByCode(tx, orgId, ['2200', '1300', '2000']);
+        const accounts = await getAccountsByCode(tx, orgId, ['2200', '1300', '2000', '5100']);
         await postJournal(tx, {
           orgId,
           createdBy: actorId,
@@ -243,9 +255,18 @@ export class BillService {
           lines: [
             {
               accountId: accounts.get('2200')!.id,
-              debit: journalSubtotal,
+              debit: grniCleared,
               description: 'Clear goods received not invoiced',
             },
+            ...(roundingDifference.isZero()
+              ? []
+              : [{
+                  accountId: accounts.get('5100')!.id,
+                  ...(roundingDifference.greaterThan(0)
+                    ? { debit: roundingDifference }
+                    : { credit: roundingDifference.negated() }),
+                  description: 'Purchase rounding difference',
+                }]),
             {
               accountId: accounts.get('1300')!.id,
               debit: journalTax,

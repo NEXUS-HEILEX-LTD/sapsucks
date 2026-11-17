@@ -5,8 +5,9 @@ import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
 import { hasPermission } from '@/core/permissions';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
+import { LookupSelect, type LookupRow } from './lookup-select';
 import { DataTable, EmptyState, ErrorState, LoadingTable, PageHeader, PrimaryButton, SecondaryButton } from './page-primitives';
-import { normalizeRows, resolvePath } from './utils';
+import { formatMoney, normalizeRows, resolvePath } from './utils';
 
 type PaymentKind = 'customer' | 'vendor';
 
@@ -25,20 +26,11 @@ export function PaymentsPage() {
   const customerPayment = customerProcedure.useMutation({ retry: false });
   const vendorPayment = vendorProcedure.useMutation({ retry: false });
   const reversePayment = reverseProcedure.useMutation({ retry: false });
-  const customers = trpc.sales.customers.list.useQuery({ page: 1, pageSize: 100, isActive: true }, { enabled: dialog === 'customer', retry: false });
-  const vendors = trpc.purchasing.vendors.list.useQuery({ page: 1, pageSize: 100, isActive: true }, { enabled: dialog === 'vendor', retry: false });
-  const invoices = trpc.sales.invoices.list.useQuery({ page: 1, pageSize: 100 }, { enabled: dialog === 'customer', retry: false });
-  const billsProcedure = resolvePath(trpc, 'purchasing.bills.list') as any;
-  const bills = billsProcedure.useQuery({ page: 1, pageSize: 100 }, { enabled: dialog === 'vendor', retry: false });
-  const accounts = trpc.finance.accounts.list.useQuery({ isActive: true, type: 'ASSET' }, { enabled: Boolean(dialog), retry: false });
   const rows = normalizeRows(payments.data).map((row) => ({ ...row, currency }));
-  const partnerRows = normalizeRows(dialog === 'customer' ? customers.data : vendors.data);
-  const documentRows = normalizeRows(dialog === 'customer' ? invoices.data : bills.data)
-    .filter((row) => dialog === 'customer'
-      ? ['SENT', 'PARTIAL', 'OVERDUE'].includes(String(row.status))
-      : ['RECEIVED', 'PARTIAL', 'OVERDUE'].includes(String(row.status)));
-  const accountRows = normalizeRows(accounts.data)
-    .filter((row) => /^10/.test(String(row.code ?? '')));
+  const documentLabel = (row: LookupRow) => {
+    const balance = Number(row.total ?? 0) - Number(row.paidAmount ?? 0);
+    return `${String(dialog === 'customer' ? row.invoiceNumber : row.billNumber)} · ${formatMoney(balance, String(row.currency ?? currency))} open`;
+  };
   const pending = customerPayment.isPending || vendorPayment.isPending;
   const canCreate = hasPermission(user?.permissions ?? [], 'finance.payments.create');
   const canReverse = hasPermission(user?.permissions ?? [], 'finance.payments.reverse');
@@ -132,12 +124,12 @@ export function PaymentsPage() {
             </div>
             <div className="grid gap-5 p-6 sm:grid-cols-2">
               {message ? <div className="sm:col-span-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">{message}</div> : null}
-              <label className="sm:col-span-2"><span className="erp-label">{dialog === 'customer' ? 'Customer' : 'Vendor'} *</span><select className="erp-input" required value={form.partnerId} onChange={(event) => setForm({ ...form, partnerId: event.target.value })}><option value="">Select {dialog}</option>{partnerRows.map((row) => <option key={String(row.id)} value={String(row.id)}>{String(row.name)}{row.code ? ` · ${String(row.code)}` : ''}</option>)}</select></label>
-              <label className="sm:col-span-2"><span className="erp-label">Apply to {dialog === 'customer' ? 'invoice' : 'bill'} *</span><select className="erp-input" required value={form.documentId} onChange={(event) => setForm({ ...form, documentId: event.target.value })}><option value="">Select document</option>{documentRows.filter((row) => !form.partnerId || String(dialog === 'customer' ? row.customerId : row.vendorId) === form.partnerId).map((row) => <option key={String(row.id)} value={String(row.id)}>{String(dialog === 'customer' ? row.invoiceNumber : row.billNumber)} · {String(row.currency ?? 'USD')} {String(row.total ?? row.balance ?? '')}</option>)}</select></label>
+              <div className="sm:col-span-2"><label htmlFor="payment-partner" className="erp-label">{dialog === 'customer' ? 'Customer' : 'Vendor'} *</label><LookupSelect key={dialog} id="payment-partner" procedure={dialog === 'customer' ? 'sales.customers.list' : 'purchasing.vendors.list'} label={dialog === 'customer' ? 'Customer' : 'Vendor'} secondaryKey={dialog === 'customer' ? 'email' : 'code'} filters={{ isActive: true }} required value={form.partnerId} onChange={(value) => setForm({ ...form, partnerId: value, documentId: '' })} /></div>
+              <div className="sm:col-span-2"><label htmlFor="payment-document" className="erp-label">Apply to {dialog === 'customer' ? 'invoice' : 'bill'} *</label><LookupSelect key={`${dialog}-${form.partnerId}`} id="payment-document" procedure={dialog === 'customer' ? 'sales.invoices.list' : 'purchasing.bills.list'} label={dialog === 'customer' ? 'Invoice' : 'Bill'} disabled={!form.partnerId} filters={dialog === 'customer' ? { customerId: form.partnerId, statuses: ['SENT', 'PARTIAL', 'OVERDUE'] } : { vendorId: form.partnerId, statuses: ['RECEIVED', 'PARTIAL', 'OVERDUE'] }} optionLabel={documentLabel} required value={form.documentId} onChange={(value) => setForm({ ...form, documentId: value })} /></div>
               <label><span className="erp-label">Payment amount *</span><input className="erp-input" required type="number" min="0.01" step="0.01" value={form.amount} onChange={(event) => setForm({ ...form, amount: event.target.value })} /></label>
               <label><span className="erp-label">Payment date *</span><input className="erp-input" required type="date" value={form.date} onChange={(event) => setForm({ ...form, date: event.target.value })} /></label>
               <label><span className="erp-label">Method *</span><select className="erp-input" required value={form.method} onChange={(event) => setForm({ ...form, method: event.target.value })}><option value="BANK_TRANSFER">Bank transfer</option><option value="CARD">Card</option><option value="CHECK">Check</option><option value="CASH">Cash</option><option value="OTHER">Other</option></select></label>
-              <label><span className="erp-label">Cash / bank account</span><select className="erp-input" value={form.accountId} onChange={(event) => setForm({ ...form, accountId: event.target.value })}><option value="">Use default account</option>{accountRows.map((row) => <option key={String(row.id)} value={String(row.id)}>{String(row.code)} · {String(row.name)}</option>)}</select></label>
+              <div><label htmlFor="payment-account" className="erp-label">Cash / bank account</label><LookupSelect id="payment-account" procedure="finance.accounts.list" label="Cash account" labelKey="code" secondaryKey="name" filters={{ isActive: true, type: 'ASSET', codePrefix: '10' }} emptyLabel="Use default account" value={form.accountId} onChange={(value) => setForm({ ...form, accountId: value })} /></div>
               <label><span className="erp-label">Reference</span><input className="erp-input" value={form.reference} onChange={(event) => setForm({ ...form, reference: event.target.value })} placeholder="Bank reference" /></label>
             </div>
             <div className="flex justify-end gap-2 rounded-b-3xl border-t border-slate-200 bg-slate-50 px-6 py-4">

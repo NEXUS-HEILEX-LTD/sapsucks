@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
+import { pagedListInput } from '@/shared/listing';
 import { AccountService } from './service';
 
 const accountService = new AccountService();
@@ -39,7 +40,8 @@ export const accountsRouter = createTRPCRouter({
         type: accountTypeSchema.optional(),
         isActive: z.boolean().optional(),
         topLevelOnly: z.boolean().optional(),
-        search: z.string().optional(),
+        codePrefix: z.string().trim().max(20).optional(),
+        ...pagedListInput,
       })
     )
     .query(async ({ ctx, input }) => {

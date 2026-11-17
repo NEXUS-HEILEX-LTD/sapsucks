@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
+import { idsSchema } from '@/shared/listing';
 import { ProductService } from './service';
 
 const productService = new ProductService();
@@ -40,6 +41,7 @@ export const productsRouter = createTRPCRouter({
         search: z.string().optional(),
         category: z.string().optional(),
         isActive: z.boolean().optional(),
+        ids: idsSchema,
       })
     )
     .query(async ({ ctx, input }) => {
@@ -49,6 +51,7 @@ export const productsRouter = createTRPCRouter({
         search: input.search,
         category: input.category,
         isActive: input.isActive,
+        ids: input.ids,
       });
     }),
 

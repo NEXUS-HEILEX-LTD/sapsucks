@@ -46,8 +46,10 @@ interface ListOptions {
   page: number;
   pageSize: number;
   status?: OrderStatus;
+  statuses?: OrderStatus[];
   customerId?: string;
   search?: string;
+  ids?: string[];
 }
 
 const orderInclude = {
@@ -216,7 +218,12 @@ export class OrderService {
   async list(orgId: string, options: ListOptions) {
     const where: Prisma.SalesOrderWhereInput = {
       orgId,
-      ...(options.status ? { status: options.status } : {}),
+      ...(options.ids && options.ids.length > 0 ? { id: { in: options.ids } } : {}),
+      ...(options.status
+        ? { status: options.status }
+        : options.statuses && options.statuses.length > 0
+          ? { status: { in: options.statuses } }
+          : {}),
       ...(options.customerId ? { customerId: options.customerId } : {}),
       ...(options.search
         ? {

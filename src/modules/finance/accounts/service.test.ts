@@ -14,7 +14,7 @@ const { tx, writeAudit } = vi.hoisted(() => ({
 vi.mock('@/shared/db/client', () => ({
   db: {
     $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
-    finAccount: { findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn() },
+    finAccount: { findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), count: vi.fn() },
   },
 }));
 
@@ -90,6 +90,7 @@ describe('AccountService', () => {
 
   it('combines tenant, hierarchy, status, type, and search filters', async () => {
     vi.mocked(db.finAccount.findMany).mockResolvedValue([]);
+    vi.mocked(db.finAccount.count).mockResolvedValue(0);
 
     await service.list(orgId, {
       type: 'ASSET',
@@ -111,7 +112,28 @@ describe('AccountService', () => {
       },
       orderBy: { code: 'asc' },
       include: { parent: true },
+      skip: 0,
+      take: 20,
     });
+  });
+
+  it('pages, filters by code prefix and resolves selected ids for pickers', async () => {
+    vi.mocked(db.finAccount.findMany).mockResolvedValue([]);
+    vi.mocked(db.finAccount.count).mockResolvedValue(41);
+
+    const result = await service.list(orgId, {
+      codePrefix: '10',
+      ids: ['cash'],
+      page: 3,
+      pageSize: 20,
+    });
+
+    expect(db.finAccount.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { orgId, id: { in: ['cash'] }, code: { startsWith: '10' } },
+      skip: 40,
+      take: 20,
+    }));
+    expect(result).toMatchObject({ total: 41, page: 3, totalPages: 3 });
   });
 
   it('builds the chart hierarchy without losing orphan-safe roots', async () => {

@@ -38,6 +38,7 @@ interface ListOptions {
   pageSize: number;
   search?: string;
   isActive?: boolean;
+  ids?: string[];
 }
 
 function auditSnapshot(vendor: PurVendor): Prisma.InputJsonObject {
@@ -95,10 +96,11 @@ export class VendorService {
   }
 
   async list(orgId: string, options: ListOptions) {
-    const { page, pageSize, search, isActive } = options;
+    const { page, pageSize, search, isActive, ids } = options;
     const where = {
       orgId,
       deletedAt: null,
+      ...(ids && ids.length > 0 ? { id: { in: ids } } : {}),
       ...(isActive === undefined ? {} : { isActive }),
       ...(search
         ? {

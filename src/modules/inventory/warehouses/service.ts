@@ -2,6 +2,7 @@ import { Prisma, type InvWarehouse } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { writeAudit } from '@/shared/db/erp';
 import { DomainError } from '@/shared/domain';
+import { idsFilter, pageArgs, pageResult, type PagedListOptions } from '@/shared/listing';
 import { assertWarehouseCanBeRetired } from '../retirement';
 
 interface Address extends Prisma.InputJsonObject {
@@ -89,16 +90,31 @@ export class WarehouseService {
     });
   }
 
-  async list(orgId: string, options?: { isActive?: boolean }) {
-    const where: Prisma.InvWarehouseWhereInput = { orgId, deletedAt: null };
-    if (options?.isActive !== undefined) {
-      where.isActive = options.isActive;
-    }
+  async list(orgId: string, options: PagedListOptions & { isActive?: boolean }) {
+    const where: Prisma.InvWarehouseWhereInput = {
+      orgId,
+      deletedAt: null,
+      ...idsFilter(options.ids),
+      ...(options.isActive === undefined ? {} : { isActive: options.isActive }),
+      ...(options.search
+        ? {
+            OR: [
+              { name: { contains: options.search, mode: 'insensitive' } },
+              { code: { contains: options.search, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
 
-    return db.invWarehouse.findMany({
-      where,
-      orderBy: { name: 'asc' },
-    });
+    const [data, total] = await Promise.all([
+      db.invWarehouse.findMany({
+        where,
+        orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
+        ...pageArgs(options),
+      }),
+      db.invWarehouse.count({ where }),
+    ]);
+    return pageResult(data, total, options);
   }
 
   async update(orgId: string, id: string, input: UpdateWarehouseInput, actorId?: string) {

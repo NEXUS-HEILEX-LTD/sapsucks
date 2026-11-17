@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
+import { idsSchema, searchSchema } from '@/shared/listing';
 import { BillService } from './service';
 
 const billService = new BillService();
@@ -54,7 +55,10 @@ export const billsRouter = createTRPCRouter({
         page: z.number().int().min(1).default(1),
         pageSize: z.number().int().min(1).max(100).default(20),
         status: billStatusSchema.optional(),
+        statuses: z.array(billStatusSchema).max(6).optional(),
         vendorId: z.string().optional(),
+        search: searchSchema,
+        ids: idsSchema,
       })
     )
     .query(({ ctx, input }) => billService.list(ctx.user.orgId, input)),

@@ -18,6 +18,7 @@ import {
   SecondaryButton,
   StatusBadge,
 } from './page-primitives';
+import { LookupSelect } from './lookup-select';
 import { formatDate, formatMoney, humanize, normalizeRows, resolvePath, totalPages, totalRows, valueAt } from './utils';
 
 type FormValues = Record<string, string | number | boolean>;
@@ -118,46 +119,18 @@ function LookupInput({
   onChange: (value: string) => void;
   id: string;
 }) {
-  const procedure = resolvePath(trpc, field.lookupPath ?? 'sales.customers.list') as any;
-  const query = procedure.useQuery(
-    { page: 1, pageSize: 100, isActive: true },
-    { retry: false, staleTime: 30_000 },
-  );
-  const rows = normalizeRows(query.data);
-
-  if (query.error) {
-    return (
-      <input
-        id={id}
-        value={String(value)}
-        onChange={(event) => onChange(event.target.value)}
-        required={field.required}
-        placeholder={`${field.label} ID`}
-        className="erp-input"
-      />
-    );
-  }
-
   return (
-    <select
+    <LookupSelect
       id={id}
+      procedure={field.lookupPath ?? 'sales.customers.list'}
       value={String(value)}
-      onChange={(event) => onChange(event.target.value)}
+      onChange={(next) => onChange(next)}
+      label={field.label}
+      labelKey={field.lookupLabel}
+      secondaryKey={field.lookupSecondary}
+      filters={field.lookupInput ?? { isActive: true }}
       required={field.required}
-      className="erp-input"
-      disabled={query.isLoading}
-    >
-      <option value="">{query.isLoading ? 'Loading options…' : `Select ${field.label.toLowerCase()}`}</option>
-      {rows.map((row) => {
-        const primary = valueAt(row, field.lookupLabel ?? 'name') ?? row.id;
-        const secondary = field.lookupSecondary ? valueAt(row, field.lookupSecondary) : undefined;
-        return (
-          <option key={String(row.id)} value={String(row.id)}>
-            {String(primary)}{secondary ? ` · ${String(secondary)}` : ''}
-          </option>
-        );
-      })}
-    </select>
+    />
   );
 }
 

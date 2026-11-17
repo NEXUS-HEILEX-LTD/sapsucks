@@ -17,7 +17,7 @@ const { tx } = vi.hoisted(() => ({
 vi.mock('@/shared/db/client', () => ({
   db: {
     $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
-    salesPriceList: { findFirst: vi.fn(), findMany: vi.fn() },
+    salesPriceList: { findFirst: vi.fn(), findMany: vi.fn(), count: vi.fn() },
     salesPrice: { findFirst: vi.fn(), findMany: vi.fn() },
   },
 }));
@@ -69,6 +69,7 @@ describe('PricingService', () => {
 
   it('scopes list lookup and the default lookup to the tenant', async () => {
     vi.mocked(db.salesPriceList.findMany).mockResolvedValue([]);
+    vi.mocked(db.salesPriceList.count).mockResolvedValue(0);
     vi.mocked(db.salesPriceList.findFirst).mockResolvedValue(null);
 
     await service.listPriceLists(orgId, { isActive: true });

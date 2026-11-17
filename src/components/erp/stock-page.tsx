@@ -6,6 +6,7 @@ import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
 import { hasPermission } from '@/core/permissions';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
+import { LookupSelect, type LookupRow } from './lookup-select';
 import { DataTable, EmptyState, ErrorState, LoadingTable, PageHeader, PrimaryButton, SecondaryButton } from './page-primitives';
 import { formatNumber, normalizeRows } from './utils';
 
@@ -13,15 +14,15 @@ export function StockPage() {
   const { user } = useAuth();
   const { currency } = useOrganizationPreferences();
   const [warehouseId, setWarehouseId] = useState('');
+  const [pickedWarehouse, setPickedWarehouse] = useState<LookupRow | null>(null);
   const [transferOpen, setTransferOpen] = useState(false);
   const [transfer, setTransfer] = useState({ fromWarehouseId: '', toWarehouseId: '', productId: '', quantity: '1', reason: '' });
   const [message, setMessage] = useState('');
   const utils = trpc.useUtils();
-  const warehouses = trpc.inventory.warehouses.list.useQuery({ isActive: true }, { retry: false });
-  const products = trpc.inventory.products.list.useQuery({ page: 1, pageSize: 100, isActive: true }, { retry: false });
-  const warehouseRows = normalizeRows(warehouses.data);
-  const defaultWarehouseId = String((warehouseRows.find((warehouse) => warehouse.isDefault) ?? warehouseRows[0])?.id ?? '');
-  const selectedWarehouseId = warehouseId || defaultWarehouseId;
+  // Active warehouses sort the default first, so the first row is the initial selection.
+  const firstWarehouse = trpc.inventory.warehouses.list.useQuery({ isActive: true, page: 1, pageSize: 1 }, { retry: false });
+  const defaultWarehouse: LookupRow | undefined = normalizeRows(firstWarehouse.data)[0];
+  const selectedWarehouseId = warehouseId || String(defaultWarehouse?.id ?? '');
   const stock = trpc.inventory.stock.getStockByWarehouse.useQuery(
     { warehouseId: selectedWarehouseId },
     { enabled: Boolean(selectedWarehouseId), retry: false },
@@ -31,7 +32,6 @@ export function StockPage() {
     { retry: false },
   );
   const transferMutation = trpc.inventory.stock.transfer.useMutation({ retry: false });
-  const productRows = normalizeRows(products.data);
   const stockRows: Record<string, unknown>[] = normalizeRows(stock.data).map((row) => ({ ...row, currency }));
   const movementRows = normalizeRows(movements.data);
   const canAdjust = hasPermission(user?.permissions ?? [], 'inventory.adjustments.create');
@@ -56,7 +56,7 @@ export function StockPage() {
     }
   };
 
-  const selectedWarehouse = warehouseRows.find((warehouse) => String(warehouse.id) === selectedWarehouseId);
+  const selectedWarehouse = warehouseId ? pickedWarehouse : defaultWarehouse;
   const onHand = stockRows.reduce((sum, item) => sum + Number(item.quantity ?? 0), 0);
   const reserved = stockRows.reduce((sum, item) => sum + Number(item.reserved ?? 0), 0);
   const available = stockRows.reduce((sum, item) => sum + Number(item.available ?? Number(item.quantity ?? 0) - Number(item.reserved ?? 0)), 0);
@@ -81,18 +81,15 @@ export function StockPage() {
       <section className="mb-5 grid gap-4 lg:grid-cols-[1.2fr_repeat(3,1fr)]">
         <article className="erp-card p-5">
           <label htmlFor="stock-warehouse" className="erp-label">Warehouse</label>
-          <select
+          <LookupSelect
             id="stock-warehouse"
-            className="erp-input"
+            procedure="inventory.warehouses.list"
+            label="Warehouse"
+            secondaryKey="code"
+            filters={{ isActive: true }}
             value={selectedWarehouseId}
-            onChange={(event) => setWarehouseId(event.target.value)}
-            disabled={warehouses.isLoading}
-          >
-            <option value="">Select warehouse</option>
-            {warehouseRows.map((warehouse) => (
-              <option key={String(warehouse.id)} value={String(warehouse.id)}>{String(warehouse.name)} · {String(warehouse.code)}</option>
-            ))}
-          </select>
+            onChange={(value, row) => { setWarehouseId(value); setPickedWarehouse(row); }}
+          />
           <p className="mt-2 text-xs text-slate-500">{selectedWarehouse?.isDefault ? 'Default fulfillment warehouse' : 'Warehouse-level inventory'}</p>
         </article>
         {[
@@ -157,9 +154,9 @@ export function StockPage() {
             </div>
             <div className="grid gap-5 p-6 sm:grid-cols-2">
               {message ? <div className="sm:col-span-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">{message}</div> : null}
-              <label><span className="erp-label">From warehouse *</span><select className="erp-input" required value={transfer.fromWarehouseId} onChange={(event) => setTransfer({ ...transfer, fromWarehouseId: event.target.value })}><option value="">Select warehouse</option>{warehouseRows.map((row) => <option key={String(row.id)} value={String(row.id)}>{String(row.name)}</option>)}</select></label>
-              <label><span className="erp-label">To warehouse *</span><select className="erp-input" required value={transfer.toWarehouseId} onChange={(event) => setTransfer({ ...transfer, toWarehouseId: event.target.value })}><option value="">Select warehouse</option>{warehouseRows.filter((row) => String(row.id) !== transfer.fromWarehouseId).map((row) => <option key={String(row.id)} value={String(row.id)}>{String(row.name)}</option>)}</select></label>
-              <label className="sm:col-span-2"><span className="erp-label">Product *</span><select className="erp-input" required value={transfer.productId} onChange={(event) => setTransfer({ ...transfer, productId: event.target.value })}><option value="">Select product</option>{productRows.map((row) => <option key={String(row.id)} value={String(row.id)}>{String(row.name)} · {String(row.sku)}</option>)}</select></label>
+              <div><label htmlFor="transfer-from" className="erp-label">From warehouse *</label><LookupSelect id="transfer-from" procedure="inventory.warehouses.list" label="Warehouse" secondaryKey="code" filters={{ isActive: true }} required value={transfer.fromWarehouseId} onChange={(value) => setTransfer({ ...transfer, fromWarehouseId: value })} /></div>
+              <div><label htmlFor="transfer-to" className="erp-label">To warehouse *</label><LookupSelect id="transfer-to" procedure="inventory.warehouses.list" label="Warehouse" secondaryKey="code" filters={{ isActive: true }} required value={transfer.toWarehouseId} onChange={(value) => setTransfer({ ...transfer, toWarehouseId: value })} /></div>
+              <div className="sm:col-span-2"><label htmlFor="transfer-product" className="erp-label">Product *</label><LookupSelect id="transfer-product" procedure="inventory.products.list" label="Product" secondaryKey="sku" filters={{ isActive: true }} required value={transfer.productId} onChange={(value) => setTransfer({ ...transfer, productId: value })} /></div>
               <label><span className="erp-label">Quantity *</span><input className="erp-input" type="number" min="0.01" step="0.01" required value={transfer.quantity} onChange={(event) => setTransfer({ ...transfer, quantity: event.target.value })} /></label>
               <label><span className="erp-label">Reason</span><input className="erp-input" value={transfer.reason} onChange={(event) => setTransfer({ ...transfer, reason: event.target.value })} placeholder="Rebalancing stock" /></label>
             </div>

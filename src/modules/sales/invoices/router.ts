@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
+import { idsSchema } from '@/shared/listing';
 import { InvoiceService } from './service';
 
 const invoiceService = new InvoiceService();
@@ -61,9 +62,11 @@ export const invoicesRouter = createTRPCRouter({
         page: z.number().min(1).default(1),
         pageSize: z.number().min(1).max(100).default(20),
         status: invoiceStatusSchema.optional(),
+        statuses: z.array(invoiceStatusSchema).max(6).optional(),
         customerId: z.string().optional(),
         overdue: z.boolean().optional(),
         search: z.string().optional(),
+        ids: idsSchema,
       })
     )
     .query(async ({ ctx, input }) => {
@@ -71,9 +74,11 @@ export const invoicesRouter = createTRPCRouter({
         page: input.page,
         pageSize: input.pageSize,
         status: input.status,
+        statuses: input.statuses,
         customerId: input.customerId,
         overdue: input.overdue,
         search: input.search,
+        ids: input.ids,
       });
     }),
 

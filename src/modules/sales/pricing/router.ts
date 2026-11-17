@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
+import { pagedListInput } from '@/shared/listing';
 import { PricingService } from './service';
 
 const pricingService = new PricingService();
@@ -29,6 +30,7 @@ const priceListsRouter = createTRPCRouter({
     .input(
       z.object({
         isActive: z.boolean().optional(),
+        ...pagedListInput,
       })
     )
     .query(async ({ ctx, input }) => {

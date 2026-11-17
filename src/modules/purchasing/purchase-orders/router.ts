@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
+import { idsSchema, searchSchema } from '@/shared/listing';
 import { PurchaseOrderService } from './service';
 
 const poService = new PurchaseOrderService();
@@ -59,8 +60,11 @@ export const purchaseOrdersRouter = createTRPCRouter({
         page: z.number().int().min(1).default(1),
         pageSize: z.number().int().min(1).max(100).default(20),
         status: poStatusSchema.optional(),
+        statuses: z.array(poStatusSchema).max(7).optional(),
         vendorId: z.string().optional(),
         warehouseId: z.string().optional(),
+        search: searchSchema,
+        ids: idsSchema,
       })
     )
     .query(({ ctx, input }) => poService.list(ctx.user.orgId, input)),

@@ -43,9 +43,11 @@ interface ListOptions {
   page: number;
   pageSize: number;
   status?: InvoiceStatus;
+  statuses?: InvoiceStatus[];
   customerId?: string;
   overdue?: boolean;
   search?: string;
+  ids?: string[];
 }
 
 const invoiceInclude = {
@@ -182,7 +184,12 @@ export class InvoiceService {
   async list(orgId: string, options: ListOptions) {
     const where: Prisma.SalesInvoiceWhereInput = {
       orgId,
-      ...(options.status ? { status: options.status } : {}),
+      ...(options.ids && options.ids.length > 0 ? { id: { in: options.ids } } : {}),
+      ...(options.status
+        ? { status: options.status }
+        : options.statuses && options.statuses.length > 0
+          ? { status: { in: options.statuses } }
+          : {}),
       ...(options.customerId ? { customerId: options.customerId } : {}),
       ...(options.overdue ? { dueDate: { lt: new Date() }, status: { in: ['SENT', 'PARTIAL', 'OVERDUE'] } } : {}),
       ...(options.search

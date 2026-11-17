@@ -156,7 +156,7 @@ export const resourceConfigs = {
     searchable: true,
     statusOptions: invoiceStatuses,
     fields: [
-      { name: 'orderId', label: 'Shipped sales order', kind: 'lookup', lookupPath: 'sales.orders.list', lookupLabel: 'orderNumber', required: true, fullWidth: true },
+      { name: 'orderId', label: 'Shipped sales order', kind: 'lookup', lookupPath: 'sales.orders.list', lookupLabel: 'orderNumber', lookupSecondary: 'customer.name', lookupInput: { statuses: ['SHIPPED', 'DELIVERED'] }, required: true, fullWidth: true },
       { name: 'dueDate', label: 'Due date', kind: 'date', required: true },
     ],
     columns: [
@@ -181,7 +181,8 @@ export const resourceConfigs = {
     createProcedure: 'sales.pricing.priceLists.create',
     updateProcedure: 'sales.pricing.priceLists.update',
     detailProcedure: 'sales.pricing.priceLists.getById',
-    paginated: false,
+    paginated: true,
+    searchable: true,
     statusOptions: activeOptions,
     statusParam: 'isActive',
     fields: [
@@ -239,7 +240,8 @@ export const resourceConfigs = {
     createProcedure: 'inventory.warehouses.create',
     updateProcedure: 'inventory.warehouses.update',
     detailProcedure: 'inventory.warehouses.getById',
-    paginated: false,
+    paginated: true,
+    searchable: true,
     statusOptions: activeOptions,
     statusParam: 'isActive',
     fields: [
@@ -357,7 +359,7 @@ export const resourceConfigs = {
     detailProcedure: 'purchasing.receipts.getById',
     paginated: true,
     fields: [
-      { name: 'orderId', label: 'Purchase order', kind: 'lookup', lookupPath: 'purchasing.purchaseOrders.list', lookupLabel: 'orderNumber', required: true },
+      { name: 'orderId', label: 'Purchase order', kind: 'lookup', lookupPath: 'purchasing.purchaseOrders.list', lookupLabel: 'orderNumber', lookupSecondary: 'vendor.name', lookupInput: { statuses: ['APPROVED', 'SENT', 'PARTIAL'] }, required: true },
       { name: 'warehouseId', label: 'Warehouse override', kind: 'lookup', lookupPath: 'inventory.warehouses.list', lookupLabel: 'name', lookupSecondary: 'code' },
       { name: 'receivedAt', label: 'Received date', kind: 'date' },
       { name: 'notes', label: 'Receiving notes', kind: 'textarea', fullWidth: true },
@@ -390,7 +392,7 @@ export const resourceConfigs = {
     statusOptions: billStatuses,
     fields: [
       { name: 'vendorId', label: 'Vendor', kind: 'lookup', lookupPath: 'purchasing.vendors.list', lookupLabel: 'name', lookupSecondary: 'code', required: true },
-      { name: 'orderId', label: 'Purchase order', kind: 'lookup', lookupPath: 'purchasing.purchaseOrders.list', lookupLabel: 'orderNumber', required: true },
+      { name: 'orderId', label: 'Purchase order', kind: 'lookup', lookupPath: 'purchasing.purchaseOrders.list', lookupLabel: 'orderNumber', lookupSecondary: 'vendor.name', lookupInput: { statuses: ['PARTIAL', 'RECEIVED', 'CANCELLED'] }, required: true },
       { name: 'billNumber', label: 'Vendor bill number', required: true },
       { name: 'dueDate', label: 'Due date', kind: 'date', required: true },
       { name: 'issueDate', label: 'Issue date', kind: 'date' },
@@ -423,7 +425,8 @@ export const resourceConfigs = {
     createProcedure: 'finance.accounts.create',
     updateProcedure: 'finance.accounts.update',
     detailProcedure: 'finance.accounts.getById',
-    paginated: false,
+    paginated: true,
+    searchable: true,
     statusOptions: activeOptions,
     statusParam: 'isActive',
     fields: [

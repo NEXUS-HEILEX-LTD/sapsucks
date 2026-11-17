@@ -115,26 +115,35 @@ describe('pricing router', () => {
       it('returns all price lists', async () => {
         const caller = createCaller({ user: authenticatedUser });
 
-        mockListPriceLists.mockResolvedValue([
-          { id: 'pl-1', name: 'Standard' },
-          { id: 'pl-2', name: 'Premium' },
-        ]);
+        mockListPriceLists.mockResolvedValue({
+          data: [
+            { id: 'pl-1', name: 'Standard' },
+            { id: 'pl-2', name: 'Premium' },
+          ],
+          total: 2,
+          page: 1,
+          pageSize: 20,
+          totalPages: 1,
+        });
 
         const result = await caller.sales.pricing.priceLists.list({});
 
-        expect(result).toHaveLength(2);
-        expect(mockListPriceLists).toHaveBeenCalledWith('org-456', {});
+        expect(result.data).toHaveLength(2);
+        expect(mockListPriceLists).toHaveBeenCalledWith('org-456', { page: 1, pageSize: 20 });
       });
 
       it('filters by isActive', async () => {
         const caller = createCaller({ user: authenticatedUser });
 
-        mockListPriceLists.mockResolvedValue([]);
+        mockListPriceLists.mockResolvedValue({ data: [], total: 0, page: 1, pageSize: 20, totalPages: 0 });
 
-        await caller.sales.pricing.priceLists.list({ isActive: true });
+        await caller.sales.pricing.priceLists.list({ isActive: true, search: 'retail' });
 
         expect(mockListPriceLists).toHaveBeenCalledWith('org-456', {
           isActive: true,
+          search: 'retail',
+          page: 1,
+          pageSize: 20,
         });
       });
     });

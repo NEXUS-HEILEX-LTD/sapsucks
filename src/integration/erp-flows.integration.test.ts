@@ -240,6 +240,60 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     });
   });
 
+  it('searches, pages and resolves ids in every picker list on PostgreSQL', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-pickers-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Picker Owner',
+      orgName: `Picker Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+
+    const warehouses = [];
+    for (let index = 0; index < 3; index += 1) {
+      warehouses.push(await caller.inventory.warehouses.create({
+        code: `PK${index}-${runId.slice(0, 6)}`,
+        name: `Picker Depot ${index}`,
+      }));
+    }
+    const vendor = await caller.purchasing.vendors.create({ code: `PV-${runId.slice(0, 8)}`, name: 'Zephyr Supplies' });
+    const product = await caller.inventory.products.create({ sku: `PK-${runId}`, name: 'Picker Part' });
+    const purchaseOrder = await caller.purchasing.purchaseOrders.create({
+      vendorId: vendor.id,
+      warehouseId: warehouses[0].id,
+      lines: [{ productId: product.id, quantity: 1, unitCost: 1 }],
+    });
+
+    const secondPage = await caller.inventory.warehouses.list({ search: 'picker depot', page: 2, pageSize: 2 });
+    expect(secondPage).toMatchObject({ total: 3, page: 2, totalPages: 2 });
+    expect(secondPage.data).toHaveLength(1);
+    const byId = await caller.inventory.warehouses.list({ ids: [warehouses[2].id] });
+    expect(byId.data.map((row) => row.id)).toEqual([warehouses[2].id]);
+
+    const byVendorName = await caller.purchasing.purchaseOrders.list({
+      search: 'zephyr',
+      statuses: ['DRAFT', 'PENDING'],
+    });
+    expect(byVendorName.data.map((row) => row.id)).toEqual([purchaseOrder.id]);
+    expect((await caller.purchasing.purchaseOrders.list({ statuses: ['APPROVED'] })).total).toBe(0);
+
+    const cashAccounts = await caller.finance.accounts.list({ codePrefix: '10', isActive: true });
+    expect(cashAccounts.data.map((row) => row.code)).toEqual(['1000']);
+    expect((await caller.finance.accounts.list({ search: 'receivable' })).data.map((row) => row.code))
+      .toEqual(['1100']);
+
+    await caller.sales.pricing.priceLists.create({ name: 'Wholesale', isDefault: true });
+    expect((await caller.sales.pricing.priceLists.list({ search: 'whole' })).total).toBe(1);
+    expect((await caller.purchasing.bills.list({ search: 'zephyr', statuses: ['RECEIVED'] })).total).toBe(0);
+    expect((await caller.sales.invoices.list({ statuses: ['SENT'], ids: ['missing'] })).total).toBe(0);
+    expect((await caller.sales.orders.list({ statuses: ['SHIPPED', 'DELIVERED'] })).total).toBe(0);
+    expect((await caller.inventory.products.list({ ids: [product.id] })).data[0].id).toBe(product.id);
+    expect((await caller.purchasing.vendors.list({ ids: [vendor.id] })).total).toBe(1);
+    expect((await caller.sales.customers.list({ ids: ['missing'] })).total).toBe(0);
+  });
+
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

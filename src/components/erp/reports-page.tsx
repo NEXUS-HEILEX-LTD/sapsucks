@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { trpc } from '@/lib/trpc/client';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { DataTable, EmptyState, ErrorState, LoadingTable, PageHeader, PrimaryButton, SecondaryButton } from './page-primitives';
+import { LookupSelect } from './lookup-select';
 import type { ColumnConfig } from './types';
 import { formatMoney, humanize, normalizeRows, resolvePath } from './utils';
 
@@ -162,14 +163,12 @@ export function ReportsPage() {
   const [accountId, setAccountId] = useState('');
   const selectedReport = reports.find((report) => report.key === selected)!;
   const procedure = resolvePath(trpc, `finance.reports.${selected}`) as any;
-  const accounts = trpc.finance.accounts.list.useQuery({ isActive: true }, { retry: false });
   const input = selected === 'inventoryValuation' ? undefined : selectedReport.asOf
     ? { asOf: toDate ? new Date(`${toDate}T23:59:59`) : undefined }
     : selectedReport.needsAccount
       ? { accountId, fromDate: fromDate ? new Date(`${fromDate}T00:00:00`) : undefined, toDate: toDate ? new Date(`${toDate}T23:59:59`) : undefined }
       : { fromDate: fromDate ? new Date(`${fromDate}T00:00:00`) : undefined, toDate: toDate ? new Date(`${toDate}T23:59:59`) : undefined };
   const report = procedure.useQuery(input, { enabled: !selectedReport.needsAccount || Boolean(accountId), retry: false });
-  const accountRows = normalizeRows(accounts.data);
   const rows: ReportRow[] = reportRows(selected, report.data).map((row) => ({ ...row, currency }));
   const firstRow = rows[0] ?? {};
   const columns: ColumnConfig[] = Object.keys(firstRow)
@@ -238,7 +237,7 @@ export function ReportsPage() {
               </div>
               <div className="flex flex-wrap items-end gap-2">
                 {selectedReport.needsAccount ? (
-                  <label className="min-w-56"><span className="erp-label">Account</span><select className="erp-input" value={accountId} onChange={(event) => setAccountId(event.target.value)}><option value="">Select account</option>{accountRows.map((account) => <option key={String(account.id)} value={String(account.id)}>{String(account.code)} · {String(account.name)}</option>)}</select></label>
+                  <div className="min-w-56"><label htmlFor="report-account" className="erp-label">Account</label><LookupSelect id="report-account" procedure="finance.accounts.list" label="Account" labelKey="code" secondaryKey="name" filters={{}} value={accountId} onChange={(value) => setAccountId(value)} /></div>
                 ) : null}
                 {!selectedReport.asOf ? (
                   <label><span className="erp-label">From</span><input type="date" className="erp-input" value={fromDate} onChange={(event) => setFromDate(event.target.value)} /></label>

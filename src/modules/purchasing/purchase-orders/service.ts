@@ -41,8 +41,11 @@ interface ListOptions {
   page: number;
   pageSize: number;
   status?: POStatus;
+  statuses?: POStatus[];
   vendorId?: string;
   warehouseId?: string;
+  search?: string;
+  ids?: string[];
 }
 
 const transactionOptions = {
@@ -191,12 +194,25 @@ export class PurchaseOrderService {
   }
 
   async list(orgId: string, options: ListOptions) {
-    const { page, pageSize, status, vendorId, warehouseId } = options;
-    const where = {
+    const { page, pageSize, status, statuses, vendorId, warehouseId, search, ids } = options;
+    const where: Prisma.PurOrderWhereInput = {
       orgId,
-      ...(status ? { status } : {}),
+      ...(ids && ids.length > 0 ? { id: { in: ids } } : {}),
+      ...(status
+        ? { status }
+        : statuses && statuses.length > 0
+          ? { status: { in: statuses } }
+          : {}),
       ...(vendorId ? { vendorId } : {}),
       ...(warehouseId ? { warehouseId } : {}),
+      ...(search
+        ? {
+            OR: [
+              { orderNumber: { contains: search, mode: 'insensitive' } },
+              { vendor: { name: { contains: search, mode: 'insensitive' } } },
+            ],
+          }
+        : {}),
     };
 
     const [data, total] = await Promise.all([

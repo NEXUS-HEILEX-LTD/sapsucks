@@ -28,6 +28,7 @@ interface ListOptions {
   search?: string;
   category?: string;
   isActive?: boolean;
+  ids?: string[];
 }
 
 interface PaginatedResult<T> {
@@ -95,7 +96,7 @@ export class ProductService {
     orgId: string,
     options: ListOptions
   ): Promise<PaginatedResult<InvProduct>> {
-    const { page, pageSize, search, category, isActive } = options;
+    const { page, pageSize, search, category, isActive, ids } = options;
     const skip = (page - 1) * pageSize;
 
     const where: Prisma.InvProductWhereInput = {
@@ -117,6 +118,10 @@ export class ProductService {
 
     if (isActive !== undefined) {
       where.isActive = isActive;
+    }
+
+    if (ids && ids.length > 0) {
+      where.id = { in: ids };
     }
 
     const [data, total] = await Promise.all([

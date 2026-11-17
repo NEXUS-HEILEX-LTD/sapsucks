@@ -190,22 +190,38 @@ describe('warehousesRouter', () => {
         { id: 'wh-2', name: 'Warehouse B' },
       ];
 
-      mockList.mockResolvedValue(mockWarehouses);
+      mockList.mockResolvedValue({ data: mockWarehouses, total: 2, page: 1, pageSize: 20, totalPages: 1 });
 
       const result = await caller.inventory.warehouses.list({});
 
-      expect(result).toHaveLength(2);
-      expect(mockList).toHaveBeenCalledWith(orgId, {});
+      expect(result.data).toHaveLength(2);
+      expect(mockList).toHaveBeenCalledWith(orgId, { page: 1, pageSize: 20 });
+    });
+
+    it('passes search, paging and selected ids to the service', async () => {
+      const caller = createCaller({ user: authenticatedUser });
+      mockList.mockResolvedValue({ data: [], total: 0, page: 2, pageSize: 10, totalPages: 0 });
+
+      await caller.inventory.warehouses.list({ search: '  east ', page: 2, pageSize: 10, ids: ['wh-1'] });
+
+      expect(mockList).toHaveBeenCalledWith(orgId, {
+        search: 'east',
+        page: 2,
+        pageSize: 10,
+        ids: ['wh-1'],
+      });
     });
 
     it('filters by isActive', async () => {
       const caller = createCaller({ user: authenticatedUser });
-      mockList.mockResolvedValue([]);
+      mockList.mockResolvedValue({ data: [], total: 0, page: 1, pageSize: 20, totalPages: 0 });
 
       await caller.inventory.warehouses.list({ isActive: true });
 
       expect(mockList).toHaveBeenCalledWith(orgId, {
         isActive: true,
+        page: 1,
+        pageSize: 20,
       });
     });
   });

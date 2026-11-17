@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
+import { idsSchema } from '@/shared/listing';
 import { VendorService } from './service';
 
 const vendorService = new VendorService();
@@ -49,6 +50,7 @@ export const vendorsRouter = createTRPCRouter({
         pageSize: z.number().min(1).max(100).default(20),
         search: z.string().optional(),
         isActive: z.boolean().optional(),
+        ids: idsSchema,
       })
     )
     .query(async ({ ctx, input }) => {

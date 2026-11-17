@@ -2,6 +2,7 @@ import type { AccountType, Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
 import { writeAudit } from '@/shared/db/erp';
+import { idsFilter, pageArgs, pageResult } from '@/shared/listing';
 
 interface CreateAccountInput {
   code: string;
@@ -23,6 +24,10 @@ interface ListOptions {
   isActive?: boolean;
   topLevelOnly?: boolean;
   search?: string;
+  codePrefix?: string;
+  ids?: string[];
+  page?: number;
+  pageSize?: number;
 }
 
 interface AccountNode {
@@ -96,6 +101,8 @@ export class AccountService {
   async list(orgId: string, options: ListOptions = {}) {
     const where: Prisma.FinAccountWhereInput = {
       orgId,
+      ...idsFilter(options.ids),
+      ...(options.codePrefix ? { code: { startsWith: options.codePrefix } } : {}),
       ...(options.type ? { type: options.type } : {}),
       ...(options.isActive === undefined ? {} : { isActive: options.isActive }),
       ...(options.topLevelOnly ? { parentId: null } : {}),
@@ -108,7 +115,17 @@ export class AccountService {
           }
         : {}),
     };
-    return db.finAccount.findMany({ where, orderBy: { code: 'asc' }, include: { parent: true } });
+    const window = { page: options.page ?? 1, pageSize: options.pageSize ?? 20 };
+    const [data, total] = await Promise.all([
+      db.finAccount.findMany({
+        where,
+        orderBy: { code: 'asc' },
+        include: { parent: true },
+        ...pageArgs(window),
+      }),
+      db.finAccount.count({ where }),
+    ]);
+    return pageResult(data, total, window);
   }
 
   async getTree(orgId: string): Promise<AccountNode[]> {

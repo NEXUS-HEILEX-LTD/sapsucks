@@ -26,6 +26,8 @@ export interface FieldConfig {
   lookupPath?: string;
   lookupLabel?: string;
   lookupSecondary?: string;
+  /** Server-side filters for the lookup list procedure; defaults to { isActive: true }. */
+  lookupInput?: Record<string, unknown>;
   min?: number;
   max?: number;
   step?: number;

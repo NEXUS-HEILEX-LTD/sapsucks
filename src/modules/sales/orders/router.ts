@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
+import { idsSchema } from '@/shared/listing';
 import { OrderService } from './service';
 
 const orderService = new OrderService();
@@ -60,8 +61,10 @@ export const ordersRouter = createTRPCRouter({
         page: z.number().min(1).default(1),
         pageSize: z.number().min(1).max(100).default(20),
         status: orderStatusSchema.optional(),
+        statuses: z.array(orderStatusSchema).max(6).optional(),
         customerId: z.string().optional(),
         search: z.string().optional(),
+        ids: idsSchema,
       })
     )
     .query(async ({ ctx, input }) => {
@@ -69,8 +72,10 @@ export const ordersRouter = createTRPCRouter({
         page: input.page,
         pageSize: input.pageSize,
         status: input.status,
+        statuses: input.statuses,
         customerId: input.customerId,
         search: input.search,
+        ids: input.ids,
       });
     }),
 

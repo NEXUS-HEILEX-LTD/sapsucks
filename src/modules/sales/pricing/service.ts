@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
 import { assertBaseCurrency, assertProducts, writeAudit } from '@/shared/db/erp';
+import { idsFilter, pageArgs, pageResult, type PagedListOptions } from '@/shared/listing';
 
 interface CreatePriceListInput {
   name: string;
@@ -66,12 +67,27 @@ export class PricingService {
     return priceList;
   }
 
-  async listPriceLists(orgId: string, options?: { isActive?: boolean }) {
-    return db.salesPriceList.findMany({
-      where: { orgId, ...(options?.isActive === undefined ? {} : { isActive: options.isActive }) },
-      orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
-      include: { _count: { select: { prices: true } } },
-    });
+  async listPriceLists(
+    orgId: string,
+    options: Partial<PagedListOptions> & { isActive?: boolean } = {}
+  ) {
+    const where: Prisma.SalesPriceListWhereInput = {
+      orgId,
+      ...idsFilter(options.ids),
+      ...(options.isActive === undefined ? {} : { isActive: options.isActive }),
+      ...(options.search ? { name: { contains: options.search, mode: 'insensitive' } } : {}),
+    };
+    const window = { page: options.page ?? 1, pageSize: options.pageSize ?? 20 };
+    const [data, total] = await Promise.all([
+      db.salesPriceList.findMany({
+        where,
+        orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
+        include: { _count: { select: { prices: true } } },
+        ...pageArgs(window),
+      }),
+      db.salesPriceList.count({ where }),
+    ]);
+    return pageResult(data, total, window);
   }
 
   async getDefaultPriceList(orgId: string) {

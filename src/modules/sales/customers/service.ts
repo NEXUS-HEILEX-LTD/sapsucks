@@ -30,6 +30,7 @@ interface ListOptions {
   pageSize: number;
   search?: string;
   isActive?: boolean;
+  ids?: string[];
 }
 
 export class CustomerService {
@@ -74,10 +75,11 @@ export class CustomerService {
   }
 
   async list(orgId: string, options: ListOptions) {
-    const { page, pageSize, search, isActive } = options;
+    const { page, pageSize, search, isActive, ids } = options;
     const where: Prisma.SalesCustomerWhereInput = {
       orgId,
       deletedAt: null,
+      ...(ids && ids.length > 0 ? { id: { in: ids } } : {}),
       ...(search
         ? {
             OR: [

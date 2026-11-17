@@ -10,6 +10,7 @@ vi.mock('@/shared/db/client', () => {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
       findMany: vi.fn(),
+      count: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
     },
@@ -199,25 +200,61 @@ describe('WarehouseService', () => {
       ];
 
       vi.mocked(db.invWarehouse.findMany).mockResolvedValue(mockWarehouses as never);
+      vi.mocked(db.invWarehouse.count).mockResolvedValue(2);
 
-      const result = await service.list(orgId);
+      const result = await service.list(orgId, { page: 1, pageSize: 20 });
 
-      expect(result).toHaveLength(2);
+      expect(result).toEqual({ data: mockWarehouses, total: 2, page: 1, pageSize: 20, totalPages: 1 });
       expect(db.invWarehouse.findMany).toHaveBeenCalledWith({
         where: { orgId, deletedAt: null },
-        orderBy: { name: 'asc' },
+        orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
+        skip: 0,
+        take: 20,
       });
     });
 
     it('filters by isActive', async () => {
       vi.mocked(db.invWarehouse.findMany).mockResolvedValue([]);
+      vi.mocked(db.invWarehouse.count).mockResolvedValue(0);
 
-      await service.list(orgId, { isActive: true });
+      await service.list(orgId, { page: 1, pageSize: 20, isActive: true });
+
+      expect(db.invWarehouse.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { orgId, deletedAt: null, isActive: true },
+      }));
+    });
+
+    it('searches name and code and pages on the server', async () => {
+      vi.mocked(db.invWarehouse.findMany).mockResolvedValue([]);
+      vi.mocked(db.invWarehouse.count).mockResolvedValue(45);
+
+      const result = await service.list(orgId, { page: 3, pageSize: 20, search: 'east' });
 
       expect(db.invWarehouse.findMany).toHaveBeenCalledWith({
-        where: { orgId, deletedAt: null, isActive: true },
-        orderBy: { name: 'asc' },
+        where: {
+          orgId,
+          deletedAt: null,
+          OR: [
+            { name: { contains: 'east', mode: 'insensitive' } },
+            { code: { contains: 'east', mode: 'insensitive' } },
+          ],
+        },
+        orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
+        skip: 40,
+        take: 20,
       });
+      expect(result.totalPages).toBe(3);
+    });
+
+    it('resolves explicitly selected ids', async () => {
+      vi.mocked(db.invWarehouse.findMany).mockResolvedValue([]);
+      vi.mocked(db.invWarehouse.count).mockResolvedValue(0);
+
+      await service.list(orgId, { page: 1, pageSize: 20, ids: ['wh-9'] });
+
+      expect(db.invWarehouse.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { orgId, deletedAt: null, id: { in: ['wh-9'] } },
+      }));
     });
   });
 

@@ -36,7 +36,10 @@ interface ListBillOptions {
   page: number;
   pageSize: number;
   status?: BillStatus;
+  statuses?: BillStatus[];
   vendorId?: string;
+  search?: string;
+  ids?: string[];
 }
 
 const transactionOptions = {
@@ -288,11 +291,24 @@ export class BillService {
   }
 
   async list(orgId: string, options: ListBillOptions) {
-    const { page, pageSize, status, vendorId } = options;
-    const where = {
+    const { page, pageSize, status, statuses, vendorId, search, ids } = options;
+    const where: Prisma.PurBillWhereInput = {
       orgId,
-      ...(status ? { status } : {}),
+      ...(ids && ids.length > 0 ? { id: { in: ids } } : {}),
+      ...(status
+        ? { status }
+        : statuses && statuses.length > 0
+          ? { status: { in: statuses } }
+          : {}),
       ...(vendorId ? { vendorId } : {}),
+      ...(search
+        ? {
+            OR: [
+              { billNumber: { contains: search, mode: 'insensitive' } },
+              { vendor: { name: { contains: search, mode: 'insensitive' } } },
+            ],
+          }
+        : {}),
     };
     const [data, total] = await Promise.all([
       db.purBill.findMany({

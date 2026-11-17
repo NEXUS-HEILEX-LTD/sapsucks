@@ -11,6 +11,7 @@ export function useOrganizationPreferences() {
     currency: query.data?.currency ?? 'USD',
     locale: query.data?.locale ?? 'en-US',
     timezone: query.data?.timezone ?? 'UTC',
+    fiscalYearStartMonth: query.data?.fiscalYearStartMonth ?? 1,
     isLoading: query.isLoading,
   };
 }

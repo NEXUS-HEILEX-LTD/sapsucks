@@ -1004,6 +1004,46 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect((await caller.purchasing.bills.getById({ id: bill.id })).status).toBe('RECEIVED');
   });
 
+  it('splits balance-sheet earnings at the configured fiscal-year start', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-fiscal-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Fiscal Owner',
+      orgName: `Fiscal Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const today = new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z');
+    // The fiscal year starts this month, so 40 days ago is in the previous fiscal year.
+    await caller.admin.organization.update({ settings: { fiscalYearStartMonth: today.getUTCMonth() + 1 } });
+    expect((await caller.auth.preferences()).fiscalYearStartMonth).toBe(today.getUTCMonth() + 1);
+    const accounts = await db.finAccount.findMany({ where: { orgId } });
+    const account = (code: string) => accounts.find((row) => row.code === code)!.id;
+    const sale = async (date: Date, amount: number) => {
+      const journal = await caller.finance.journalEntries.create({
+        date,
+        description: 'Cash sale',
+        lines: [
+          { accountId: account('1000'), debit: amount, credit: 0 },
+          { accountId: account('4000'), debit: 0, credit: amount },
+        ],
+      });
+      await caller.finance.journalEntries.post({ id: journal.id });
+    };
+    await sale(new Date(today.getTime() - 40 * 86_400_000), 100);
+    await sale(today, 50);
+
+    const balanceSheet = await caller.finance.reports.balanceSheet({
+      asOf: new Date(today.getTime() + 86_400_000 - 1),
+    });
+    expect(balanceSheet.fiscalYearStart.toISOString().slice(0, 7)).toBe(today.toISOString().slice(0, 7));
+    expect(balanceSheet.retainedEarnings.toFixed(2)).toBe('100.00');
+    expect(balanceSheet.currentYearEarnings.toFixed(2)).toBe('50.00');
+    expect(balanceSheet.totalAssets.equals(balanceSheet.totalLiabilities.plus(balanceSheet.totalEquity))).toBe(true);
+  });
+
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

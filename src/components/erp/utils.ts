@@ -150,6 +150,14 @@ export function addMonthsIso(isoDate: string, months: number): string {
   return target.toISOString().slice(0, 10);
 }
 
+/** The first day (YYYY-MM-DD) of the fiscal year containing a calendar date. */
+export function fiscalYearStartIso(isoDate: string, startMonth: number): string {
+  const date = calendarDate(isoDate);
+  const month = Number.isInteger(startMonth) && startMonth >= 1 && startMonth <= 12 ? startMonth : 1;
+  const year = date.getUTCMonth() + 1 >= month ? date.getUTCFullYear() : date.getUTCFullYear() - 1;
+  return `${year}-${String(month).padStart(2, '0')}-01`;
+}
+
 /** A YYYY-MM-DD calendar date as the UTC-midnight Date the API stores. */
 export function calendarDate(isoDate: string): Date {
   return new Date(`${isoDate}T00:00:00.000Z`);

@@ -3,6 +3,7 @@ import {
   addDaysIso,
   addMonthsIso,
   calendarDate,
+  fiscalYearStartIso,
   configureFormatting,
   endOfCalendarDate,
   formatDate,
@@ -55,6 +56,12 @@ describe('organization formatting', () => {
     expect(addMonthsIso('2026-03-31', -1)).toBe('2026-02-28');
     expect(addMonthsIso('2028-01-31', 1)).toBe('2028-02-29');
     expect(addMonthsIso('2026-11-17', -12)).toBe('2025-11-17');
+  });
+
+  it('finds the start of the current fiscal year', () => {
+    expect(fiscalYearStartIso('2026-11-17', 1)).toBe('2026-01-01');
+    expect(fiscalYearStartIso('2026-11-17', 12)).toBe('2025-12-01');
+    expect(fiscalYearStartIso('2026-12-01', 12)).toBe('2026-12-01');
   });
 
   it('ignores an unknown locale or time zone instead of failing', () => {

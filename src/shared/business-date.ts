@@ -40,6 +40,21 @@ export function businessDate(now: Date, timeZone: string): Date {
   return new Date(Date.UTC(part('year'), part('month') - 1, part('day')));
 }
 
+/** The organization's fiscal-year start month (1-12), January when unset. */
+export function organizationFiscalYearStartMonth(settings: Prisma.JsonValue | null | undefined): number {
+  const configured = settingsObject(settings).fiscalYearStartMonth;
+  return typeof configured === 'number' && Number.isInteger(configured) && configured >= 1 && configured <= 12
+    ? configured
+    : 1;
+}
+
+/** The first day (UTC midnight) of the fiscal year that contains the calendar day `day`. */
+export function fiscalYearStart(day: Date, startMonth: number): Date {
+  const month = Number.isInteger(startMonth) && startMonth >= 1 && startMonth <= 12 ? startMonth : 1;
+  const year = day.getUTCMonth() + 1 >= month ? day.getUTCFullYear() : day.getUTCFullYear() - 1;
+  return new Date(Date.UTC(year, month - 1, 1));
+}
+
 /** The calendar date (UTC midnight) of a date-only value, whatever its time part. */
 export function calendarDay(value: Date): Date {
   return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));

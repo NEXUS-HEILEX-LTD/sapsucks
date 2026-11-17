@@ -1,6 +1,14 @@
 import { Prisma, type AccountType } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { roundMoney, sumDecimals, toDecimal, type Decimal } from '@/shared/money';
+import {
+  addDays,
+  businessDate,
+  calendarDay,
+  fiscalYearStart,
+  organizationFiscalYearStartMonth,
+  organizationTimeZone,
+} from '@/shared/business-date';
 import { ReceivablesService } from '@/modules/finance/receivables/service';
 import { PayablesService } from '@/modules/finance/payables/service';
 
@@ -107,24 +115,43 @@ export class ReportsService {
     };
   }
 
-  async balanceSheet(orgId: string, asOf = new Date()) {
-    const trial = await this.trialBalance(orgId, { toDate: asOf });
+  /**
+   * Assets, liabilities and equity as of a date. Revenue less expenses is split at the start of the
+   * fiscal year containing that date (Organization settings): earlier years are retained earnings,
+   * the year so far is current-year earnings.
+   */
+  async balanceSheet(orgId: string, asOf?: Date) {
+    const organization = await db.organization.findUnique({ where: { id: orgId }, select: { settings: true } });
+    const settings = organization?.settings ?? null;
+    const cutoff = asOf ?? new Date();
+    const asOfDay = asOf ? calendarDay(asOf) : businessDate(cutoff, organizationTimeZone(settings));
+    const yearStart = fiscalYearStart(asOfDay, organizationFiscalYearStartMonth(settings));
+    const [trial, priorYears] = await Promise.all([
+      this.trialBalance(orgId, { toDate: cutoff }),
+      this.trialBalance(orgId, { toDate: addDays(yearStart, -1) }),
+    ]);
     const groups = { assets: [], liabilities: [], equity: [] } as Record<'assets' | 'liabilities' | 'equity', typeof trial.rows>;
     for (const row of trial.rows) {
       if (row.type === 'ASSET') groups.assets.push(row);
       if (row.type === 'LIABILITY') groups.liabilities.push(row);
       if (row.type === 'EQUITY') groups.equity.push(row);
     }
-    const revenue = sumDecimals(trial.rows.filter((row) => row.type === 'REVENUE').map((row) => row.balance));
-    const expense = sumDecimals(trial.rows.filter((row) => row.type === 'EXPENSE').map((row) => row.balance));
-    const retainedEarnings = revenue.minus(expense);
+    const earnings = (rows: typeof trial.rows) =>
+      sumDecimals(rows.filter((row) => row.type === 'REVENUE').map((row) => row.balance))
+        .minus(sumDecimals(rows.filter((row) => row.type === 'EXPENSE').map((row) => row.balance)));
+    const retainedEarnings = earnings(priorYears.rows);
+    const currentYearEarnings = earnings(trial.rows).minus(retainedEarnings);
     return {
-      asOf,
+      asOf: cutoff,
+      fiscalYearStart: yearStart,
       ...groups,
       retainedEarnings,
+      currentYearEarnings,
       totalAssets: sumDecimals(groups.assets.map((row) => row.balance)),
       totalLiabilities: sumDecimals(groups.liabilities.map((row) => row.balance)),
-      totalEquity: sumDecimals(groups.equity.map((row) => row.balance)).plus(retainedEarnings),
+      totalEquity: sumDecimals(groups.equity.map((row) => row.balance))
+        .plus(retainedEarnings)
+        .plus(currentYearEarnings),
     };
   }
 

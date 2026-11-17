@@ -13,6 +13,11 @@ import {
 import { log } from '@/core/logging/logger';
 import { db } from '@/shared/db/client';
 import {
+  organizationFiscalYearStartMonth,
+  organizationTimeZone,
+  settingsObject,
+} from '@/shared/business-date';
+import {
   consumeRateLimit,
   createRateLimitKey,
   type RateLimitPolicy,
@@ -333,13 +338,12 @@ export const authRouter = createTRPCRouter({
       where: { id: ctx.user.orgId },
       select: { settings: true },
     });
-    const settings = organization?.settings && typeof organization.settings === 'object' && !Array.isArray(organization.settings)
-      ? organization.settings as Record<string, unknown>
-      : {};
+    const settings = settingsObject(organization?.settings);
     return {
       currency: typeof settings.currency === 'string' ? settings.currency.toUpperCase() : 'USD',
       locale: typeof settings.locale === 'string' ? settings.locale : 'en-US',
-      timezone: typeof settings.timezone === 'string' ? settings.timezone : 'UTC',
+      timezone: organizationTimeZone(organization?.settings),
+      fiscalYearStartMonth: organizationFiscalYearStartMonth(organization?.settings),
     };
   }),
 });

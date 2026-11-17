@@ -6,7 +6,7 @@ import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { DataTable, EmptyState, ErrorState, LoadingTable, PageHeader, PrimaryButton, SecondaryButton } from './page-primitives';
 import { LookupSelect } from './lookup-select';
 import type { ColumnConfig } from './types';
-import { addMonthsIso, calendarDate, endOfCalendarDate, formatMoney, humanize, normalizeRows, resolvePath, todayIso } from './utils';
+import { calendarDate, endOfCalendarDate, fiscalYearStartIso, formatMoney, humanize, normalizeRows, resolvePath, todayIso } from './utils';
 
 interface ReportDefinition {
   key: 'trialBalance' | 'generalLedger' | 'balanceSheet' | 'incomeStatement' | 'cashFlow' | 'salesSummary' | 'inventoryValuation' | 'taxSummary' | 'arAging' | 'apAging' | 'reconciliation';
@@ -73,7 +73,8 @@ export function reportRows(key: ReportDefinition['key'], data: unknown): ReportR
         ...accountRows('Assets', value.assets),
         ...accountRows('Liabilities', value.liabilities),
         ...accountRows('Equity', value.equity),
-        { section: 'Equity', code: '', account: 'Retained earnings', balance: value.retainedEarnings },
+        { section: 'Equity', code: '', account: 'Retained earnings (prior fiscal years)', balance: value.retainedEarnings },
+        { section: 'Equity', code: '', account: 'Current fiscal year earnings', balance: value.currentYearEarnings },
       ];
     case 'incomeStatement':
       return [
@@ -162,8 +163,9 @@ function reportSummary(data: unknown): Array<[string, unknown]> {
 }
 
 export function ReportsPage() {
-  const { currency } = useOrganizationPreferences();
-  const start = useMemo(() => addMonthsIso(todayIso(), -1), []);
+  const { currency, fiscalYearStartMonth } = useOrganizationPreferences();
+  // Period reports start at the beginning of the current fiscal year.
+  const start = useMemo(() => fiscalYearStartIso(todayIso(), fiscalYearStartMonth), [fiscalYearStartMonth]);
   const [selected, setSelected] = useState<ReportDefinition['key']>('trialBalance');
   const [fromDate, setFromDate] = useState(start);
   const [toDate, setToDate] = useState(todayIso);

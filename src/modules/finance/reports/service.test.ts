@@ -13,6 +13,7 @@ vi.mock('@/shared/db/client', () => ({
     finPayment: { aggregate: vi.fn() },
     finPaymentApplication: { aggregate: vi.fn() },
     $queryRaw: vi.fn(),
+    organization: { findUnique: vi.fn(async () => ({ settings: { fiscalYearStartMonth: 4, timezone: 'UTC' } })) },
   },
 }));
 
@@ -373,5 +374,29 @@ describe('ReportsService', () => {
 
     expect(result.rows[0]).toMatchObject({ code: '1100', difference: 10, status: 'OUT_OF_BALANCE' });
     expect(result.mismatches).toBe(1);
+  });
+
+  it('splits earnings at the start of the fiscal year containing the balance-sheet date', async () => {
+    const service = new ReportsService();
+    const rows = (revenue: number, expense: number) => prismaDecimals({
+      range: {},
+      totalDebit: 0,
+      totalCredit: 0,
+      rows: [
+        { id: 'e', code: '3000', name: 'Equity', type: 'EQUITY', debit: 0, credit: 0, balance: 100 },
+        { id: 'r', code: '4000', name: 'Revenue', type: 'REVENUE', debit: 0, credit: 0, balance: revenue },
+        { id: 'x', code: '5000', name: 'Expense', type: 'EXPENSE', debit: 0, credit: 0, balance: expense },
+      ],
+    });
+    const trialBalance = vi.spyOn(service, 'trialBalance')
+      .mockResolvedValueOnce(rows(90, 30) as never)
+      .mockResolvedValueOnce(rows(50, 20) as never);
+
+    const result = await service.balanceSheet('org-a', new Date('2026-11-17T23:59:59.999Z'));
+
+    // The fiscal year starting in April that contains 17 Nov 2026 began on 1 Apr 2026.
+    expect(trialBalance).toHaveBeenNthCalledWith(2, 'org-a', { toDate: new Date('2026-03-31T00:00:00.000Z') });
+    expect(result.fiscalYearStart).toEqual(new Date('2026-04-01T00:00:00.000Z'));
+    expect(result).toMatchObject({ retainedEarnings: 30, currentYearEarnings: 30, totalEquity: 160 });
   });
 });

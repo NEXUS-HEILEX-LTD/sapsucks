@@ -1060,6 +1060,16 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
       where: { orgId, referenceType: 'FIN_PAYMENT', referenceId: payment.id },
     });
     expect(paymentJournal.date.toISOString()).toBe(today.toISOString());
+
+    // Reports "as of now" include all of the organization's day: today's invoice (less the
+    // payment) is open and current, and today's journals are on the balance sheet.
+    const aging = await caller.finance.receivables.aging({});
+    expect(aging.asOf.toISOString()).toBe(new Date(today.getTime() + 86_400_000 - 1).toISOString());
+    expect(aging.buckets.current.toFixed(2)).toBe(invoice.total.minus(1).toFixed(2));
+    expect((await caller.finance.payables.aging({})).buckets.current.toFixed(2)).toBe('2.00');
+    const balanceSheet = await caller.finance.reports.balanceSheet({});
+    const cash = balanceSheet.assets.find((row) => row.code === '1000');
+    expect(cash?.balance.toFixed(2)).toBe('1.00');
   });
 
   it('splits balance-sheet earnings at the configured fiscal-year start', async () => {

@@ -5,6 +5,7 @@ import {
   addDays,
   businessDate,
   calendarDay,
+  endOfDay,
   fiscalYearStart,
   organizationFiscalYearStartMonth,
   organizationTimeZone,
@@ -124,8 +125,10 @@ export class ReportsService {
   async balanceSheet(orgId: string, asOf?: Date) {
     const organization = await db.organization.findUnique({ where: { id: orgId }, select: { settings: true } });
     const settings = organization?.settings ?? null;
-    const cutoff = asOf ?? new Date();
-    const asOfDay = asOf ? calendarDay(asOf) : businessDate(cutoff, organizationTimeZone(settings));
+    // Journal dates are calendar days: by default the balance sheet includes all of the
+    // organization's current day.
+    const asOfDay = asOf ? calendarDay(asOf) : businessDate(new Date(), organizationTimeZone(settings));
+    const cutoff = asOf ?? endOfDay(asOfDay);
     const yearStart = fiscalYearStart(asOfDay, organizationFiscalYearStartMonth(settings));
     const [trial, priorYears] = await Promise.all([
       this.trialBalance(orgId, { toDate: cutoff }),

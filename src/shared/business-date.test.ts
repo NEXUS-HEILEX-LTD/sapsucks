@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   businessDate,
   calendarDay,
+  endOfDay,
   fiscalYearStart,
   isValidTimeZone,
   organizationFiscalYearStartMonth,
@@ -43,5 +44,10 @@ describe('business dates', () => {
     expect(organizationFiscalYearStartMonth({ fiscalYearStartMonth: 7 })).toBe(7);
     expect(organizationFiscalYearStartMonth({ fiscalYearStartMonth: 0 })).toBe(1);
     expect(organizationFiscalYearStartMonth({})).toBe(1);
+  });
+
+  it('ends a calendar day at its last millisecond, whatever the time part', () => {
+    expect(endOfDay(new Date('2026-11-18T00:00:00.000Z')).toISOString()).toBe('2026-11-18T23:59:59.999Z');
+    expect(endOfDay(new Date('2026-11-18T15:30:00.000Z')).toISOString()).toBe('2026-11-18T23:59:59.999Z');
   });
 });

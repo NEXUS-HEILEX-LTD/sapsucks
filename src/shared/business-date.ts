@@ -60,6 +60,11 @@ export function calendarDay(value: Date): Date {
   return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
 }
 
+/** The last millisecond of a calendar day: "as of" that day includes all of it. */
+export function endOfDay(day: Date): Date {
+  return new Date(calendarDay(day).getTime() + DAY_MS - 1);
+}
+
 export function addDays(date: Date, days: number): Date {
   return new Date(date.getTime() + days * DAY_MS);
 }

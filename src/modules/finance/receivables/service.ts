@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { businessDateFor } from '@/shared/db/erp';
+import { endOfDay } from '@/shared/business-date';
 import { toDecimal, type Decimal, type DecimalValue } from '@/shared/money';
 
 interface ListOptions {
@@ -152,7 +153,9 @@ export class ReceivablesService {
     };
   }
 
-  async aging(orgId: string, asOf = new Date()) {
+  /** Aging at a cutoff; by default the end of the organization's current day. */
+  async aging(orgId: string, cutoff?: Date) {
+    const asOf = cutoff ?? endOfDay(await businessDateFor(db, orgId));
     const items = await openItemsAsOf('receivables', orgId, asOf);
     const customers = await db.salesCustomer.findMany({
       where: { orgId, id: { in: [...new Set(items.map((item) => item.partnerId))] } },

@@ -118,4 +118,22 @@ describe('receivables aging', () => {
     expect(groups).toEqual([]);
     expect(buckets.total.isZero()).toBe(true);
   });
+
+  it('ages as of the end of the organization\'s current day by default', async () => {
+    vi.useFakeTimers({ now: new Date('2026-11-17T18:54:00.000Z'), toFake: ['Date'] });
+    try {
+      vi.mocked(db.organization.findUnique).mockResolvedValueOnce({ settings: { timezone: 'Pacific/Kiritimati' } } as never);
+      vi.mocked(db.$queryRaw).mockResolvedValue([] as never);
+      vi.mocked(db.salesCustomer.findMany).mockResolvedValue([]);
+
+      const result = await new ReceivablesService().aging('org-a');
+
+      // 18:54 UTC is already 18 November in Kiritimati (UTC+14).
+      expect(result.asOf.toISOString()).toBe('2026-11-18T23:59:59.999Z');
+      const query = vi.mocked(db.$queryRaw).mock.calls[0][0] as unknown as { values: unknown[] };
+      expect(query.values).toContain('2026-11-18T23:59:59.999Z');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

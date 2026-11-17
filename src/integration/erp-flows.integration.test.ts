@@ -519,6 +519,123 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
+  it('expires quotes and marks invoices and bills overdue when they are listed or read', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-status-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Status Owner',
+      orgName: `Status Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const day = 86_400_000;
+    const todayUtc = new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z');
+    const pastDate = new Date(todayUtc.getTime() - 3 * day);
+    const futureDate = new Date(todayUtc.getTime() + 10 * day);
+
+    const warehouse = await caller.inventory.warehouses.create({ code: `S-${runId.slice(0, 8)}`, name: 'Status WH' });
+    const product = await caller.inventory.products.create({ sku: `ST-${runId}`, name: 'Status Widget' });
+    const customer = await caller.sales.customers.create({ name: 'Status Customer' });
+    const vendor = await caller.purchasing.vendors.create({ code: `SV-${runId.slice(0, 8)}`, name: 'Status Vendor' });
+    const line = { productId: product.id, quantity: 1, unitPrice: 10 };
+
+    const stale = await caller.sales.quotes.create({ customerId: customer.id, validUntil: pastDate, lines: [line] });
+    const dueToday = await caller.sales.quotes.create({ customerId: customer.id, validUntil: todayUtc, lines: [line] });
+    const accepted = await caller.sales.quotes.create({ customerId: customer.id, validUntil: futureDate, lines: [line] });
+    await caller.sales.quotes.updateStatus({ id: accepted.id, status: 'SENT' });
+    await caller.sales.quotes.updateStatus({ id: accepted.id, status: 'ACCEPTED' });
+    const sent = await caller.sales.quotes.create({ customerId: customer.id, validUntil: futureDate, lines: [line] });
+    await caller.sales.quotes.updateStatus({ id: sent.id, status: 'SENT' });
+    await db.salesQuote.updateMany({ where: { id: { in: [accepted.id, sent.id] } }, data: { validUntil: pastDate } });
+
+    // Accepting a quote whose validity has passed is refused: it expires first.
+    await expect(caller.sales.quotes.updateStatus({ id: sent.id, status: 'ACCEPTED' })).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    const quotes = await caller.sales.quotes.list({ page: 1, pageSize: 20 });
+    const statusOf = (id: string) => quotes.data.find((quote) => quote.id === id)?.status;
+    expect(statusOf(stale.id)).toBe('EXPIRED');
+    expect(statusOf(sent.id)).toBe('EXPIRED');
+    expect(statusOf(dueToday.id)).toBe('DRAFT');
+    expect(statusOf(accepted.id)).toBe('ACCEPTED');
+
+    // An issued invoice, one partly paid, and a received bill, all past due.
+    await caller.inventory.stock.adjust({ warehouseId: warehouse.id, productId: product.id, quantity: 5, type: 'IN' });
+    const invoiceIds: string[] = [];
+    for (let index = 0; index < 2; index += 1) {
+      const order = await caller.sales.orders.create({ customerId: customer.id, warehouseId: warehouse.id, lines: [line] });
+      await caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' });
+      await caller.sales.orders.updateStatus({ id: order.id, status: 'SHIPPED' });
+      const invoice = await caller.sales.invoices.createFromOrder({ orderId: order.id, dueDate: futureDate });
+      await caller.sales.invoices.updateStatus({ id: invoice.id, status: 'SENT' });
+      invoiceIds.push(invoice.id);
+    }
+    await caller.finance.payments.createCustomer({
+      customerId: customer.id,
+      amount: 4,
+      method: 'ACH',
+      date: new Date(),
+      applications: [{ invoiceId: invoiceIds[1], amount: 4 }],
+    });
+    await db.salesInvoice.updateMany({
+      where: { id: { in: invoiceIds } },
+      data: { issueDate: new Date(pastDate.getTime() - day), dueDate: pastDate },
+    });
+    await db.finArEntry.updateMany({ where: { invoiceId: { in: invoiceIds } }, data: { dueDate: pastDate } });
+    const purchaseOrder = await caller.purchasing.purchaseOrders.create({
+      vendorId: vendor.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: product.id, quantity: 1, unitCost: 4 }],
+    });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'PENDING' });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'APPROVED' });
+    await caller.purchasing.receipts.create({
+      orderId: purchaseOrder.id,
+      lines: [{ orderLineId: purchaseOrder.lines[0].id, quantity: 1 }],
+    });
+    const bill = await caller.purchasing.bills.create({
+      vendorId: vendor.id,
+      orderId: purchaseOrder.id,
+      billNumber: `ST-${runId}`,
+      issueDate: new Date(pastDate.getTime() - day),
+      dueDate: pastDate,
+      lines: [{ orderLineId: purchaseOrder.lines[0].id, quantity: 1, unitCost: 4 }],
+    });
+    expect(bill.status).toBe('RECEIVED');
+
+    const invoices = await caller.sales.invoices.list({ page: 1, pageSize: 20 });
+    expect(invoices.data.filter((invoice) => invoiceIds.includes(invoice.id)).map((invoice) => invoice.status))
+      .toEqual(['OVERDUE', 'OVERDUE']);
+    expect((await caller.purchasing.bills.getById({ id: bill.id })).status).toBe('OVERDUE');
+    await caller.dashboard.summary({});
+    await caller.sales.quotes.list({ page: 1, pageSize: 20 });
+
+    const automatic = await db.auditLog.findMany({
+      where: { orgId, action: { in: ['EXPIRE', 'MARK_OVERDUE'] } },
+      orderBy: { timestamp: 'asc' },
+    });
+    expect(automatic.map((event) => [event.entityType, event.action, event.userId]).sort()).toEqual([
+      ['PurBill', 'MARK_OVERDUE', null],
+      ['SalesInvoice', 'MARK_OVERDUE', null],
+      ['SalesInvoice', 'MARK_OVERDUE', null],
+      ['SalesQuote', 'EXPIRE', null],
+      ['SalesQuote', 'EXPIRE', null],
+    ]);
+    expect(automatic.find((event) => event.entityId === invoiceIds[1])?.oldValues).toEqual({ status: 'PARTIAL' });
+
+    // Paying an overdue invoice in full still marks it paid, and nothing re-opens it.
+    await caller.finance.payments.createCustomer({
+      customerId: customer.id,
+      amount: 6,
+      method: 'ACH',
+      date: new Date(),
+      applications: [{ invoiceId: invoiceIds[1], amount: 6 }],
+    });
+    expect((await caller.sales.invoices.getById({ id: invoiceIds[1] })).status).toBe('PAID');
+  });
+
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

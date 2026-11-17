@@ -31,8 +31,11 @@ const integrationMocks = vi.hoisted(() => ({
   writeAudit: vi.fn(),
 }));
 
+const automaticStatuses = vi.hoisted(() => ({ refreshAutomaticStatuses: vi.fn(async () => []) }));
+vi.mock('@/shared/db/automatic-statuses', () => automaticStatuses);
+
 vi.mock('@/shared/db/client', () => ({
-  db: { $transaction: mocks.transaction },
+  db: { $transaction: mocks.transaction, purBill: { findUnique: mocks.tx.purBill.findUnique } },
 }));
 
 vi.mock('@/modules/finance/posting', () => ({
@@ -401,5 +404,15 @@ describe('BillService', () => {
         newValues: { status: 'CANCELLED' },
       })
     );
+  });
+
+  it('applies automatic overdue statuses before reading a bill', async () => {
+    mocks.tx.purBill.findUnique.mockResolvedValue({ id: 'bill-1', status: 'OVERDUE' });
+
+    await service.getById('org-1', 'bill-1');
+
+    expect(automaticStatuses.refreshAutomaticStatuses).toHaveBeenCalledWith('org-1');
+    expect(automaticStatuses.refreshAutomaticStatuses.mock.invocationCallOrder[0])
+      .toBeLessThan(mocks.tx.purBill.findUnique.mock.invocationCallOrder[0]);
   });
 });

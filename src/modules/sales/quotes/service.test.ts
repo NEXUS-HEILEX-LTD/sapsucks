@@ -23,6 +23,9 @@ const { tx } = vi.hoisted(() => ({
   },
 }));
 
+const automaticStatuses = vi.hoisted(() => ({ refreshAutomaticStatuses: vi.fn(async () => []) }));
+vi.mock('@/shared/db/automatic-statuses', () => automaticStatuses);
+
 vi.mock('@/shared/db/client', () => ({
   db: {
     $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
@@ -250,5 +253,20 @@ describe('QuoteService', () => {
         data: expect.objectContaining({ taxRate: 7.25, taxAmount: 7.25, total: 107.25, notes: 'Net 30' }),
       })
     );
+  });
+
+  it('expires quotes before listing them and before a status change', async () => {
+    vi.mocked(db.salesQuote.findMany).mockResolvedValue([]);
+    vi.mocked(db.salesQuote.count).mockResolvedValue(0);
+    tx.salesQuote.findFirst.mockResolvedValue({ id: 'quote-1', status: 'EXPIRED' });
+
+    await service.list(orgId, { page: 1, pageSize: 20 });
+    await expect(service.updateStatus(orgId, 'quote-1', 'ACCEPTED', actorId)).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+
+    expect(automaticStatuses.refreshAutomaticStatuses).toHaveBeenCalledTimes(2);
+    expect(automaticStatuses.refreshAutomaticStatuses.mock.invocationCallOrder[1])
+      .toBeLessThan(tx.salesQuote.findFirst.mock.invocationCallOrder[0]);
   });
 });

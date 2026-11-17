@@ -5,6 +5,7 @@ import { calculatePurchaseTotals, DomainError } from '@/shared/domain';
 import { roundUnit } from '@/shared/money';
 import { assertBaseCurrency, writeAudit } from '@/shared/db/erp';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
+import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 
 type BillStatus =
   | 'DRAFT'
@@ -273,6 +274,7 @@ export class BillService {
   }
 
   async getById(orgId: string, id: string) {
+    await refreshAutomaticStatuses(orgId);
     const bill = await db.purBill.findUnique({
       where: { id, orgId },
       include: billInclude,
@@ -282,6 +284,7 @@ export class BillService {
   }
 
   async getByNumber(orgId: string, billNumber: string) {
+    await refreshAutomaticStatuses(orgId);
     const bill = await db.purBill.findUnique({
       where: { orgId_billNumber: { orgId, billNumber } },
       include: billInclude,
@@ -291,6 +294,7 @@ export class BillService {
   }
 
   async list(orgId: string, options: ListBillOptions) {
+    await refreshAutomaticStatuses(orgId);
     const { page, pageSize, status, statuses, vendorId, search, ids } = options;
     const where: Prisma.PurBillWhereInput = {
       orgId,

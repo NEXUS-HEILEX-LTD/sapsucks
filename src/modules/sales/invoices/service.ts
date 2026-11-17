@@ -15,6 +15,7 @@ import {
   writeAudit,
 } from '@/shared/db/erp';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
+import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 
 export interface InvoiceLineInput {
   productId: string;
@@ -167,12 +168,14 @@ export class InvoiceService {
   }
 
   async getById(orgId: string, id: string) {
+    await refreshAutomaticStatuses(orgId);
     const invoice = await db.salesInvoice.findFirst({ where: { id, orgId }, include: invoiceInclude });
     if (!invoice) throw new DomainError('Invoice not found', 'NOT_FOUND');
     return invoice;
   }
 
   async getByNumber(orgId: string, invoiceNumber: string) {
+    await refreshAutomaticStatuses(orgId);
     const invoice = await db.salesInvoice.findUnique({
       where: { orgId_invoiceNumber: { orgId, invoiceNumber } },
       include: invoiceInclude,
@@ -182,6 +185,7 @@ export class InvoiceService {
   }
 
   async list(orgId: string, options: ListOptions) {
+    await refreshAutomaticStatuses(orgId);
     const where: Prisma.SalesInvoiceWhereInput = {
       orgId,
       ...(options.ids && options.ids.length > 0 ? { id: { in: options.ids } } : {}),

@@ -3,6 +3,7 @@ import { db } from '@/shared/db/client';
 import { assertDocumentLines, calculateDocumentTotals, DomainError, retaxDocument } from '@/shared/domain';
 import type { DecimalValue } from '@/shared/money';
 import { withListPrices } from '@/modules/sales/pricing/resolution';
+import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 import {
   assertCustomer,
   assertBaseCurrency,
@@ -106,12 +107,14 @@ export class QuoteService {
   }
 
   async getById(orgId: string, id: string) {
+    await refreshAutomaticStatuses(orgId);
     const quote = await db.salesQuote.findFirst({ where: { id, orgId }, include: quoteInclude });
     if (!quote) throw new DomainError('Quote not found', 'NOT_FOUND');
     return quote;
   }
 
   async getByNumber(orgId: string, quoteNumber: string) {
+    await refreshAutomaticStatuses(orgId);
     const quote = await db.salesQuote.findUnique({
       where: { orgId_quoteNumber: { orgId, quoteNumber } },
       include: quoteInclude,
@@ -121,6 +124,7 @@ export class QuoteService {
   }
 
   async list(orgId: string, options: ListOptions) {
+    await refreshAutomaticStatuses(orgId);
     const where: Prisma.SalesQuoteWhereInput = {
       orgId,
       ...(options.status ? { status: options.status } : {}),
@@ -154,6 +158,8 @@ export class QuoteService {
   }
 
   async updateStatus(orgId: string, id: string, status: QuoteStatus, actorId?: string) {
+    // An expired quote can no longer be sent or accepted.
+    await refreshAutomaticStatuses(orgId);
     return db.$transaction(async (tx) => {
       const quote = await tx.salesQuote.findFirst({ where: { id, orgId } });
       if (!quote) throw new DomainError('Quote not found', 'NOT_FOUND');

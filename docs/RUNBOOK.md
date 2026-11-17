@@ -13,6 +13,22 @@ rate-limit events, container restarts, database saturation, disk/WAL growth,
 backup failure, and replication lag. Forward stdout/stderr to a protected log
 platform with an explicit retention policy.
 
+## Automatic document statuses
+
+There is no scheduler to run. Quote expiry and overdue invoices and bills are
+applied by the application whenever a tenant's quotes, invoices or bills are
+listed or read, and when the dashboard loads:
+
+- draft and sent quotes whose valid-until date has passed become `EXPIRED`;
+- sent or partially paid invoices, and received or partially paid bills, whose
+  due date has passed become `OVERDUE`.
+
+"Passed" means before today's date in the organization's time zone setting, so
+a document due today is not yet overdue. Each change writes an audit event with
+no user (`EXPIRE` or `MARK_OVERDUE`, with the old status). A tenant that nobody
+opens keeps its old statuses until the next read; AR/AP aging uses due dates and
+is not affected.
+
 ## Triage
 
 1. Record the deployment version, first failure time, request IDs, affected

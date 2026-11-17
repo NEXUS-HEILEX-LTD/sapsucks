@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const automaticStatuses = vi.hoisted(() => ({ refreshAutomaticStatuses: vi.fn(async () => []) }));
+vi.mock('@/shared/db/automatic-statuses', () => automaticStatuses);
+
 vi.mock('@/shared/db/client', () => ({
   db: {
     salesInvoice: { findMany: vi.fn() },
@@ -123,5 +126,11 @@ describe('dashboardRouter.summary', () => {
     expect(db.finPayment.aggregate).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ orgId: 'org-1' }),
     }));
+  });
+
+  it('applies automatic document statuses before counting', async () => {
+    await createCaller(context('OWNER', ['*'])).summary({});
+
+    expect(automaticStatuses.refreshAutomaticStatuses).toHaveBeenCalledWith('org-1');
   });
 });

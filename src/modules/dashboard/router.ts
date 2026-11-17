@@ -3,12 +3,14 @@ import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { getEffectivePermissions, hasPermission } from '@/core/permissions';
 import { db } from '@/shared/db/client';
 import { roundMoney, sumDecimals, toDecimal, type Decimal } from '@/shared/money';
+import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 
 export const dashboardRouter = createTRPCRouter({
   summary: permissionProcedure('dashboard.read')
     .input(z.object({ fromDate: z.date().optional(), toDate: z.date().optional() }).default({}))
     .query(async ({ ctx, input }) => {
       const orgId = ctx.user.orgId;
+      await refreshAutomaticStatuses(orgId);
       const effectivePermissions = getEffectivePermissions(ctx.user.role, ctx.user.permissions);
       const can = (permission: string) => hasPermission(effectivePermissions, permission);
       const canReadInvoices = can('sales.invoices.read');

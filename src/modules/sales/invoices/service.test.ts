@@ -24,6 +24,9 @@ const { tx } = vi.hoisted(() => ({
   },
 }));
 
+const automaticStatuses = vi.hoisted(() => ({ refreshAutomaticStatuses: vi.fn(async () => []) }));
+vi.mock('@/shared/db/automatic-statuses', () => automaticStatuses);
+
 vi.mock('@/shared/db/client', () => ({
   db: {
     $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
@@ -321,5 +324,19 @@ describe('InvoiceService', () => {
       code: 'CONFLICT',
     });
     expect(posting.reverseJournal).not.toHaveBeenCalled();
+  });
+
+  it('applies automatic overdue statuses before listing or reading invoices', async () => {
+    vi.mocked(db.salesInvoice.findMany).mockResolvedValue([]);
+    vi.mocked(db.salesInvoice.count).mockResolvedValue(0);
+    vi.mocked(db.salesInvoice.findFirst).mockResolvedValue({ id: 'invoice-1' } as never);
+
+    await service.list(orgId, { page: 1, pageSize: 20 });
+    await service.getById(orgId, 'invoice-1');
+
+    expect(automaticStatuses.refreshAutomaticStatuses).toHaveBeenCalledTimes(2);
+    expect(automaticStatuses.refreshAutomaticStatuses).toHaveBeenCalledWith(orgId);
+    expect(automaticStatuses.refreshAutomaticStatuses.mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(db.salesInvoice.findMany).mock.invocationCallOrder[0]);
   });
 });

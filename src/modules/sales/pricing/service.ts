@@ -4,7 +4,11 @@ import { DomainError } from '@/shared/domain';
 import { assertBaseCurrency, assertProducts, writeAudit } from '@/shared/db/erp';
 import { idsFilter, pageArgs, pageResult, type PagedListOptions } from '@/shared/listing';
 import { pricingContext, resolveListPrice } from './resolution';
-import { setOrganizationDefault } from '@/shared/db/organization-defaults';
+import {
+  defaultPriceListIdFor,
+  organizationSettings,
+  setOrganizationDefault,
+} from '@/shared/db/organization-defaults';
 
 interface CreatePriceListInput {
   name: string;
@@ -93,10 +97,16 @@ export class PricingService {
     return pageResult(data, total, window);
   }
 
+  /**
+   * The organization's default price list, the one pricing applies: Organization settings when
+   * they name an active list, otherwise the active list flagged as default.
+   */
   async getDefaultPriceList(orgId: string) {
+    const id = await defaultPriceListIdFor(db, orgId, await organizationSettings(db, orgId));
+    if (!id) return null;
     return db.salesPriceList.findFirst({
-      where: { orgId, isDefault: true, isActive: true },
-      include: { prices: { include: { product: true } } },
+      where: { id, orgId },
+      include: { prices: { include: { product: true }, orderBy: { minQuantity: 'asc' } } },
     });
   }
 

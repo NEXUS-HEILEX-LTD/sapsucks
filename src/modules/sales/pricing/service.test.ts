@@ -20,6 +20,7 @@ vi.mock('@/shared/db/client', () => ({
     $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
     salesPriceList: { findFirst: vi.fn(), findMany: vi.fn(), count: vi.fn() },
     salesPrice: { findFirst: vi.fn(), findMany: vi.fn() },
+    organization: { findUnique: vi.fn(async () => ({ settings: {} })) },
   },
 }));
 
@@ -74,7 +75,7 @@ describe('PricingService', () => {
     vi.mocked(db.salesPriceList.findFirst).mockResolvedValue(null);
 
     await service.listPriceLists(orgId, { isActive: true });
-    await service.getDefaultPriceList(orgId);
+    await expect(service.getDefaultPriceList(orgId)).resolves.toBeNull();
 
     expect(db.salesPriceList.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { orgId, isActive: true } })
@@ -82,6 +83,24 @@ describe('PricingService', () => {
     expect(db.salesPriceList.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { orgId, isDefault: true, isActive: true } })
     );
+  });
+
+  it('returns the default list that pricing applies: the configured one before the flagged one', async () => {
+    vi.mocked(db.organization.findUnique).mockResolvedValueOnce({ settings: { defaultPriceListId: 'list-2' } } as never);
+    vi.mocked(db.salesPriceList.findFirst)
+      .mockResolvedValueOnce({ id: 'list-2' } as never)
+      .mockResolvedValueOnce({ id: 'list-2', name: 'Configured', prices: [] } as never);
+
+    await expect(service.getDefaultPriceList(orgId)).resolves.toMatchObject({ id: 'list-2', name: 'Configured' });
+
+    expect(db.salesPriceList.findFirst).toHaveBeenNthCalledWith(1, {
+      where: { id: 'list-2', orgId, isActive: true },
+      select: { id: true },
+    });
+    expect(db.salesPriceList.findFirst).toHaveBeenLastCalledWith({
+      where: { id: 'list-2', orgId },
+      include: { prices: { include: { product: true }, orderBy: { minQuantity: 'asc' } } },
+    });
   });
 
   it('does not disclose a price list from another tenant', async () => {

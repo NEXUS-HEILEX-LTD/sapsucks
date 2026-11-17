@@ -531,6 +531,12 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     await caller.admin.organization.update({ settings: { defaultPriceListId: promo.id } });
     expect(await caller.sales.pricing.prices.resolve({ customerId: walkIn.id, productId: widget.id, quantity: 1 }))
       .toMatchObject({ source: 'DEFAULT', priceListName: 'Promo' });
+    expect(await caller.sales.pricing.priceLists.getDefault()).toMatchObject({ id: promo.id });
+    // Settings saved before the default flag was kept in step: getDefault still names the list
+    // that pricing applies.
+    await db.salesPriceList.update({ where: { id: promo.id }, data: { isDefault: false } });
+    await db.salesPriceList.update({ where: { id: retail.id }, data: { isDefault: true } });
+    expect(await caller.sales.pricing.priceLists.getDefault()).toMatchObject({ id: promo.id, name: 'Promo' });
 
     const other = await createCaller(requestContext()).auth.register({
       email: `owner-pricing-b-${runId}@integration.example`,

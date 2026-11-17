@@ -243,6 +243,7 @@ describe('tRPC setup', () => {
       [prismaError('P2002', { target: ['org_id', 'bill_number'] }), 'CONFLICT', 'A record with this bill number already exists'],
       [prismaError('P2002', { target: 'inv_warehouses_org_id_code_key' }), 'CONFLICT', 'A record with these values already exists'],
       [prismaError('P2025'), 'NOT_FOUND', 'Record not found'],
+      [prismaError('P2034'), 'CONFLICT', 'The data changed while this was being saved; nothing was saved. Please try again.'],
     ])('reports %s as a client error', async (error, code, message) => {
       const router = createTRPCRouter({
         failing: publicProcedure.mutation(() => { throw error; }),

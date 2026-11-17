@@ -71,6 +71,15 @@ const domainErrorMiddleware = t.middleware(async ({ next }) => {
     if (error.code === 'P2025') {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Record not found', cause: error });
     }
+    // A serializable transaction lost a race with a concurrent change: nothing was saved, and
+    // trying again is safe.
+    if (error.code === 'P2034') {
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'The data changed while this was being saved; nothing was saved. Please try again.',
+        cause: error,
+      });
+    }
   }
 
   return result;

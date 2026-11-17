@@ -1806,6 +1806,40 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(await db.finJournal.count({ where: { orgId, referenceType: 'JOURNAL_REVERSAL', referenceId: invoiceJournal.id } })).toBe(1);
   });
 
+  it('reports a lost serializable race as a conflict to retry, not a server error', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-serializable-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Serializable Owner',
+      orgName: `Serializable Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const warehouse = await caller.inventory.warehouses.create({ code: `SR-${runId.slice(0, 8)}`, name: 'Race WH' });
+    const product = await caller.inventory.products.create({ sku: `SR-${runId}`, name: 'Serial Widget' });
+    const customer = await caller.sales.customers.create({ name: 'Serial Customer' });
+    await caller.inventory.stock.adjust({ warehouseId: warehouse.id, productId: product.id, quantity: 5, type: 'IN' });
+    const order = await caller.sales.orders.create({
+      customerId: customer.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: product.id, quantity: 1, unitPrice: 5 }],
+    });
+    // Another user edits the draft between the confirmation's (serializable) read and its writes.
+    const spy = interleaveAfterFirstRead('salesOrder', () => caller.sales.orders.update({ id: order.id, notes: 'Edited meanwhile' }));
+    try {
+      await expect(caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' })).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: expect.stringContaining('Please try again'),
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    // Retrying succeeds.
+    await caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' });
+    expect((await db.salesOrder.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('CONFIRMED');
+  });
+
   it('never edits or deletes a draft journal that was posted after it was read', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

@@ -567,6 +567,17 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(await caller.sales.pricing.prices.resolve({ customerId: trade.id, productId: widget.id, quantity: 1 }))
       .toMatchObject({ source: 'DEFAULT', priceListName: 'Retail' });
 
+    // A fraction of a unit takes the one-unit price (breaks start at one unit).
+    expect(await caller.sales.pricing.prices.resolve({ customerId: walkIn.id, productId: widget.id, quantity: 0.5 }))
+      .toMatchObject({ source: 'DEFAULT', priceListName: 'Retail' });
+    const fractional = await caller.sales.quotes.create({
+      customerId: walkIn.id,
+      lines: [{ productId: widget.id, quantity: 0.5 }],
+    });
+    expect(fractional.lines[0].unitPrice.toFixed(2)).toBe(
+      (await caller.sales.pricing.prices.resolve({ customerId: walkIn.id, productId: widget.id, quantity: 1 }))!.unitPrice.toFixed(2)
+    );
+
     // The organisation's configured default list takes precedence over the default flag.
     const promo = await caller.sales.pricing.priceLists.create({ name: 'Promo' });
     await caller.sales.pricing.prices.set({ priceListId: promo.id, productId: widget.id, unitPrice: 7, minQuantity: 1 });

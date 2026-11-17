@@ -104,6 +104,23 @@ describe('price list resolution', () => {
     });
   });
 
+  it('prices a fraction of a unit at the one-unit break', async () => {
+    client.salesPrice.findFirst.mockResolvedValueOnce(price(10, { id: 'retail', name: 'Retail' }, 1));
+
+    const result = await resolveListPrice(
+      client as never,
+      'org-1',
+      { day: new Date('2026-11-17T00:00:00Z'), customerListId: null, defaultListId: 'retail' },
+      'product-1',
+      0.5
+    );
+
+    expect(result).toMatchObject({ unitPrice: 10, source: 'DEFAULT' });
+    expect(client.salesPrice.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ minQuantity: { lte: new Prisma.Decimal(1) } }),
+    }));
+  });
+
   it('falls back to the default list when the customer list has no price', async () => {
     client.salesPrice.findFirst
       .mockResolvedValueOnce(null)

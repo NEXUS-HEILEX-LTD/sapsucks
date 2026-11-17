@@ -1,8 +1,8 @@
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { addDays, businessDate, organizationTimeZone } from '@/shared/business-date';
 import { defaultPriceListIdFor } from '@/shared/db/organization-defaults';
 import { DomainError } from '@/shared/domain';
-import { roundUnit, type Decimal, type DecimalValue } from '@/shared/money';
+import { roundUnit, toDecimal, type Decimal, type DecimalValue } from '@/shared/money';
 
 type Client = Prisma.TransactionClient;
 
@@ -66,6 +66,7 @@ export async function pricingContext(
 /**
  * The list price for a product and quantity: the best quantity break of the customer's price list,
  * otherwise of the organisation's default price list. Returns null when neither has a price.
+ * Breaks start at one unit, so a fraction of a unit takes the one-unit (base) price.
  */
 export async function resolveListPrice(
   client: Client,
@@ -74,7 +75,7 @@ export async function resolveListPrice(
   productId: string,
   quantity: DecimalValue
 ): Promise<ResolvedPrice | null> {
-  const minimum = roundUnit(quantity);
+  const minimum = Prisma.Decimal.max(roundUnit(quantity), toDecimal(1));
   const candidates: Array<[string | null, PriceSource]> = [
     [context.customerListId, 'CUSTOMER'],
     [context.defaultListId === context.customerListId ? null : context.defaultListId, 'DEFAULT'],

@@ -62,6 +62,20 @@ const transitions: Record<QuoteStatus, QuoteStatus[]> = {
   CONVERTED: [],
 };
 
+/**
+ * Writes an edited draft's header only while the quote is still a draft: it may have been sent,
+ * accepted or converted since it was read. The write also locks the row while its lines change.
+ */
+async function claimDraftQuote(
+  tx: Prisma.TransactionClient,
+  orgId: string,
+  id: string,
+  data: Prisma.SalesQuoteUncheckedUpdateManyInput
+): Promise<void> {
+  const claimed = await tx.salesQuote.updateMany({ where: { id, orgId, status: 'DRAFT' }, data });
+  if (claimed.count !== 1) throw new DomainError('Only draft quotes can be edited', 'CONFLICT');
+}
+
 export class QuoteService {
   async create(orgId: string, input: CreateQuoteInput, actorId?: string) {
     assertDocumentLines(input.lines, input.taxRate ?? 0);
@@ -196,6 +210,7 @@ export class QuoteService {
       await assertProducts(tx, orgId, lines.map((line) => line.productId));
       const pricedLines = await withListPrices(tx, orgId, quote.customerId, lines);
       const totals = calculateDocumentTotals(pricedLines, quote.taxRate);
+      await claimDraftQuote(tx, orgId, id, { subtotal: totals.subtotal, taxAmount: totals.taxAmount, total: totals.total });
       await tx.salesQuoteLine.deleteMany({ where: { quoteId: id } });
       await tx.salesQuoteLine.createMany({
         data: pricedLines.map((line, index) => ({
@@ -207,11 +222,7 @@ export class QuoteService {
           total: totals.lineTotals[index],
         })),
       });
-      const updated = await tx.salesQuote.update({
-        where: { id },
-        data: { subtotal: totals.subtotal, taxAmount: totals.taxAmount, total: totals.total },
-        include: quoteInclude,
-      });
+      const updated = await tx.salesQuote.findUniqueOrThrow({ where: { id }, include: quoteInclude });
       await writeAudit(tx, {
         orgId,
         userId: actorId,
@@ -229,15 +240,29 @@ export class QuoteService {
       const quote = await tx.salesQuote.findFirst({ where: { id, orgId } });
       if (!quote) throw new DomainError('Quote not found', 'NOT_FOUND');
       if (quote.status !== 'DRAFT') throw new DomainError('Only draft quotes can be edited', 'CONFLICT');
-      const data: Prisma.SalesQuoteUpdateInput = { validUntil: input.validUntil, notes: input.notes };
+      const data: Prisma.SalesQuoteUncheckedUpdateManyInput = { validUntil: input.validUntil, notes: input.notes };
       if (input.customerId && input.customerId !== quote.customerId) {
         await assertCustomer(tx, orgId, input.customerId);
-        data.customer = { connect: { id: input.customerId } };
+        data.customerId = input.customerId;
       }
-      if (input.lines) {
-        await assertProducts(tx, orgId, input.lines.map((line) => line.productId));
-        const lines = await withListPrices(tx, orgId, input.customerId ?? quote.customerId, input.lines);
-        const totals = calculateDocumentTotals(lines, input.taxRate ?? quote.taxRate);
+      if (input.lines) await assertProducts(tx, orgId, input.lines.map((line) => line.productId));
+      const lines = input.lines
+        ? await withListPrices(tx, orgId, input.customerId ?? quote.customerId, input.lines)
+        : undefined;
+      const totals = lines ? calculateDocumentTotals(lines, input.taxRate ?? quote.taxRate) : undefined;
+      if (totals) {
+        data.taxRate = totals.taxRate;
+        data.subtotal = totals.subtotal;
+        data.taxAmount = totals.taxAmount;
+        data.total = totals.total;
+      } else if (input.taxRate !== undefined) {
+        const retaxed = retaxDocument(quote.subtotal, input.taxRate);
+        data.taxRate = retaxed.taxRate;
+        data.taxAmount = retaxed.taxAmount;
+        data.total = retaxed.total;
+      }
+      await claimDraftQuote(tx, orgId, id, data);
+      if (lines && totals) {
         await tx.salesQuoteLine.deleteMany({ where: { quoteId: id } });
         await tx.salesQuoteLine.createMany({
           data: lines.map((line, index) => ({
@@ -249,17 +274,8 @@ export class QuoteService {
             total: totals.lineTotals[index],
           })),
         });
-        data.taxRate = totals.taxRate;
-        data.subtotal = totals.subtotal;
-        data.taxAmount = totals.taxAmount;
-        data.total = totals.total;
-      } else if (input.taxRate !== undefined) {
-        const retaxed = retaxDocument(quote.subtotal, input.taxRate);
-        data.taxRate = retaxed.taxRate;
-        data.taxAmount = retaxed.taxAmount;
-        data.total = retaxed.total;
       }
-      const updated = await tx.salesQuote.update({ where: { id }, data, include: quoteInclude });
+      const updated = await tx.salesQuote.findUniqueOrThrow({ where: { id }, include: quoteInclude });
       await writeAudit(tx, {
         orgId,
         userId: actorId,

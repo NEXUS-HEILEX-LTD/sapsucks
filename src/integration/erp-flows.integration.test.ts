@@ -51,7 +51,7 @@ type TransactionRunner = (arg: unknown, options?: unknown) => Promise<unknown>;
  * a deterministic version of a concurrent change landing between a read and the writes based on
  * it. Restore the returned spy when done.
  */
-function interleaveAfterFirstRead(model: 'finJournal' | 'salesOrder', interleave: () => Promise<unknown>) {
+function interleaveAfterFirstRead(model: 'finJournal' | 'salesOrder' | 'salesQuote', interleave: () => Promise<unknown>) {
   const original = db.$transaction.bind(db) as unknown as TransactionRunner;
   const spy = vi.spyOn(db, '$transaction');
   spy.mockImplementationOnce(((callback: (tx: unknown) => Promise<unknown>, options?: unknown) =>
@@ -1919,6 +1919,42 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     // Retrying succeeds.
     await caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' });
     expect((await db.salesOrder.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('CONFIRMED');
+  });
+
+  it('never replaces the lines of a quote sent after it was read', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-quote-race-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Quote Race Owner',
+      orgName: `Quote Race Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const product = await caller.inventory.products.create({ sku: `QR-${runId}`, name: 'Quoted Widget' });
+    const customer = await caller.sales.customers.create({ name: 'Quote Race Customer' });
+    const newLines = [{ productId: product.id, quantity: 9, unitPrice: 3 }];
+    const edits = [
+      (id: string) => caller.sales.quotes.update({ id, notes: 'Edited', lines: newLines }),
+      (id: string) => caller.sales.quotes.updateLines({ id, lines: newLines }),
+    ];
+    for (const edit of edits) {
+      const quote = await caller.sales.quotes.create({
+        customerId: customer.id,
+        lines: [{ productId: product.id, quantity: 2, unitPrice: 3 }],
+      });
+      // The quote is sent to the customer between this edit's read and its writes.
+      const spy = interleaveAfterFirstRead('salesQuote', () => caller.sales.quotes.updateStatus({ id: quote.id, status: 'SENT' }));
+      try {
+        await expect(edit(quote.id)).rejects.toMatchObject({ code: 'CONFLICT' });
+      } finally {
+        spy.mockRestore();
+      }
+      const sent = await db.salesQuote.findUniqueOrThrow({ where: { id: quote.id }, include: { lines: true } });
+      expect(sent.status).toBe('SENT');
+      expect(sent.lines.map((line) => line.quantity.toFixed(0))).toEqual(['2']);
+      expect(sent.total.toFixed(2)).toBe('6.00');
+    }
   });
 
   it('never edits or deletes a draft journal that was posted after it was read', async () => {

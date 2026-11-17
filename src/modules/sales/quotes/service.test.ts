@@ -15,6 +15,8 @@ const { tx } = vi.hoisted(() => ({
       create: vi.fn(),
       findFirst: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+      findUniqueOrThrow: vi.fn(),
     },
     salesQuoteLine: {
       deleteMany: vi.fn(),
@@ -81,7 +83,7 @@ describe('QuoteService', () => {
       id: 'quote-1', status: 'DRAFT', customerId: 'customer-1',
       taxRate: new Prisma.Decimal(10), subtotal: new Prisma.Decimal(5), total: new Prisma.Decimal(5.5),
     });
-    tx.salesQuote.update.mockResolvedValue({ id: 'quote-1', customerId: 'customer-2', total: new Prisma.Decimal(27.45) });
+    tx.salesQuote.findUniqueOrThrow.mockResolvedValue({ id: 'quote-1', customerId: 'customer-2', total: new Prisma.Decimal(27.45) });
 
     await service.update(orgId, 'quote-1', {
       customerId: 'customer-2',
@@ -93,9 +95,10 @@ describe('QuoteService', () => {
 
     expect(helpers.assertCustomer).toHaveBeenCalledWith(tx, orgId, 'customer-2');
     expect(tx.salesQuoteLine.deleteMany).toHaveBeenCalledWith({ where: { quoteId: 'quote-1' } });
-    expect(tx.salesQuote.update).toHaveBeenCalledWith(expect.objectContaining({
+    expect(tx.salesQuote.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'quote-1', orgId, status: 'DRAFT' },
       data: expect.objectContaining({
-        customer: { connect: { id: 'customer-2' } },
+        customerId: 'customer-2',
         subtotal: 24.95,
         taxAmount: 2.5,
         total: 27.45,
@@ -217,7 +220,7 @@ describe('QuoteService', () => {
 
   it('atomically replaces draft lines and recalculates tax', async () => {
     tx.salesQuote.findFirst.mockResolvedValue({ id: 'quote-1', status: 'DRAFT', taxRate: 10 });
-    tx.salesQuote.update.mockResolvedValue({ id: 'quote-1', total: 104.5 });
+    tx.salesQuote.findUniqueOrThrow.mockResolvedValue({ id: 'quote-1', total: 104.5 });
     const lines = [
       { productId: 'product-1', quantity: 3, unitPrice: 15 },
       { productId: 'product-2', quantity: 1, unitPrice: 50 },
@@ -233,9 +236,21 @@ describe('QuoteService', () => {
         expect.objectContaining({ quoteId: 'quote-1', productId: 'product-2', total: 50 }),
       ],
     });
-    expect(tx.salesQuote.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { subtotal: 95, taxAmount: 9.5, total: 104.5 } })
-    );
+    expect(tx.salesQuote.updateMany).toHaveBeenCalledWith({
+      where: { id: 'quote-1', orgId, status: 'DRAFT' },
+      data: { subtotal: 95, taxAmount: 9.5, total: 104.5 },
+    });
+    expect(tx.salesQuote.updateMany.mock.invocationCallOrder[0])
+      .toBeLessThan(tx.salesQuoteLine.deleteMany.mock.invocationCallOrder[0]);
+  });
+
+  it('refuses to replace the lines of a quote sent after it was read', async () => {
+    tx.salesQuote.findFirst.mockResolvedValue({ id: 'quote-1', status: 'DRAFT', taxRate: 0, customerId: 'customer-1' });
+    tx.salesQuote.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.updateLines(orgId, 'quote-1', [{ productId: 'product-1', quantity: 1, unitPrice: 5 }], actorId))
+      .rejects.toMatchObject({ code: 'CONFLICT', message: 'Only draft quotes can be edited' });
+    expect(tx.salesQuoteLine.deleteMany).not.toHaveBeenCalled();
   });
 
   it('allows metadata and tax changes only while draft', async () => {
@@ -243,13 +258,13 @@ describe('QuoteService', () => {
       id: 'quote-1', status: 'DRAFT', customerId: 'customer-1',
       subtotal: new Prisma.Decimal(100), total: new Prisma.Decimal(100),
     });
-    tx.salesQuote.update.mockResolvedValue({ id: 'quote-1', customerId: 'customer-1', total: new Prisma.Decimal(107.25) });
+    tx.salesQuote.findUniqueOrThrow.mockResolvedValue({ id: 'quote-1', customerId: 'customer-1', total: new Prisma.Decimal(107.25) });
 
     await service.update(orgId, 'quote-1', { taxRate: 7.25, notes: 'Net 30' }, actorId);
 
-    expect(tx.salesQuote.update).toHaveBeenCalledWith(
+    expect(tx.salesQuote.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'quote-1' },
+        where: { id: 'quote-1', orgId, status: 'DRAFT' },
         data: expect.objectContaining({ taxRate: 7.25, taxAmount: 7.25, total: 107.25, notes: 'Net 30' }),
       })
     );

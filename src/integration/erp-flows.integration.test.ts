@@ -1044,6 +1044,86 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(balanceSheet.totalAssets.equals(balanceSheet.totalLiabilities.plus(balanceSheet.totalEquity))).toBe(true);
   });
 
+  it('applies the default tax rate, warehouse and price list settings', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-defaults-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Defaults Owner',
+      orgName: `Defaults Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const flagged = await caller.inventory.warehouses.create({ code: `DF-${runId.slice(0, 8)}`, name: 'Flagged', isDefault: true });
+    const configured = await caller.inventory.warehouses.create({ code: `DC-${runId.slice(0, 8)}`, name: 'Configured' });
+    expect((await caller.auth.preferences()).defaultWarehouseId).toBe(flagged.id);
+    const product = await caller.inventory.products.create({ sku: `DF-${runId}`, name: 'Defaulted' });
+    const customer = await caller.sales.customers.create({ name: 'Defaults Customer' });
+    const vendor = await caller.purchasing.vendors.create({ code: `DFV-${runId.slice(0, 8)}`, name: 'Defaults Vendor' });
+    const list = await caller.sales.pricing.priceLists.create({ name: 'Configured list' });
+    await caller.sales.pricing.prices.set({ priceListId: list.id, productId: product.id, unitPrice: 12, minQuantity: 1 });
+
+    await caller.admin.organization.update({
+      settings: { taxRate: 8, defaultWarehouseId: configured.id, defaultPriceListId: list.id },
+    });
+    expect(await caller.auth.preferences()).toMatchObject({
+      taxRate: 8,
+      defaultWarehouseId: configured.id,
+      defaultPriceListId: list.id,
+    });
+    // The flags follow the settings.
+    expect((await caller.inventory.warehouses.getById({ id: flagged.id }))?.isDefault).toBe(false);
+    expect((await caller.inventory.warehouses.getDefault())?.id).toBe(configured.id);
+    expect((await caller.sales.pricing.priceLists.getById({ id: list.id })).isDefault).toBe(true);
+
+    const order = await caller.sales.orders.create({
+      customerId: customer.id,
+      lines: [{ productId: product.id, quantity: 2 }],
+    });
+    expect(order.warehouseId).toBe(configured.id);
+    expect(order.taxRate.toString()).toBe('8');
+    expect(order.total.toFixed(2)).toBe('25.92');
+    const quote = await caller.sales.quotes.create({
+      customerId: customer.id,
+      lines: [{ productId: product.id, quantity: 1 }],
+    });
+    expect(quote.taxRate.toString()).toBe('8');
+    const explicit = await caller.sales.quotes.create({
+      customerId: customer.id,
+      taxRate: 0,
+      lines: [{ productId: product.id, quantity: 1 }],
+    });
+    expect(explicit.taxRate.toString()).toBe('0');
+
+    const purchaseOrder = await caller.purchasing.purchaseOrders.create({
+      vendorId: vendor.id,
+      taxRate: 5,
+      lines: [{ productId: product.id, quantity: 1, unitCost: 4 }],
+    });
+    expect(purchaseOrder.warehouseId).toBe(configured.id);
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'PENDING' });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'APPROVED' });
+    await caller.purchasing.receipts.create({
+      orderId: purchaseOrder.id,
+      lines: [{ orderLineId: purchaseOrder.lines[0].id, quantity: 1 }],
+    });
+    const bill = await caller.purchasing.bills.create({
+      vendorId: vendor.id,
+      orderId: purchaseOrder.id,
+      billNumber: `DF-${runId}`,
+      dueDate: new Date(Date.now() + 10 * 86_400_000),
+      lines: [{ orderLineId: purchaseOrder.lines[0].id, quantity: 1, unitCost: 4 }],
+    });
+    expect(bill.taxRate.toString()).toBe('5');
+
+    // Making a warehouse default on the warehouses page updates the setting too.
+    await caller.inventory.warehouses.update({ id: flagged.id, isDefault: true });
+    expect((await caller.auth.preferences()).defaultWarehouseId).toBe(flagged.id);
+    const settings = (await db.organization.findUniqueOrThrow({ where: { id: orgId } })).settings as Record<string, unknown>;
+    expect(settings.defaultWarehouseId).toBe(flagged.id);
+  });
+
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

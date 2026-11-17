@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
-import { addDays, businessDate, organizationTimeZone, settingsObject } from '@/shared/business-date';
+import { addDays, businessDate, organizationTimeZone } from '@/shared/business-date';
+import { defaultPriceListIdFor } from '@/shared/db/organization-defaults';
 import { DomainError } from '@/shared/domain';
 import { roundUnit, type Decimal, type DecimalValue } from '@/shared/money';
 
@@ -40,25 +41,7 @@ function validOn(day: Date): Prisma.SalesPriceListWhereInput {
  * The organisation's default price list: settings.defaultPriceListId when it names an active list
  * of the organisation, otherwise the active list flagged as default.
  */
-export async function organizationDefaultPriceListId(
-  client: Client,
-  orgId: string,
-  settings: Prisma.JsonValue | null
-): Promise<string | null> {
-  const configured = settingsObject(settings).defaultPriceListId;
-  if (typeof configured === 'string' && configured) {
-    const list = await client.salesPriceList.findFirst({
-      where: { id: configured, orgId, isActive: true },
-      select: { id: true },
-    });
-    if (list) return list.id;
-  }
-  const flagged = await client.salesPriceList.findFirst({
-    where: { orgId, isDefault: true, isActive: true },
-    select: { id: true },
-  });
-  return flagged?.id ?? null;
-}
+export const organizationDefaultPriceListId = defaultPriceListIdFor;
 
 export async function pricingContext(
   client: Client,

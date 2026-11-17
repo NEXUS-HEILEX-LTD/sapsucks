@@ -8,10 +8,10 @@ vi.mock('@/shared/db/client', () => ({
       findUniqueOrThrow: vi.fn(),
       update: vi.fn(),
     },
-    invWarehouse: { findFirst: vi.fn() },
+    invWarehouse: { findFirst: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
     salesQuote: { findFirst: vi.fn() },
     salesOrder: { findFirst: vi.fn() },
-    salesPriceList: { findFirst: vi.fn() },
+    salesPriceList: { findFirst: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
     salesInvoice: { findFirst: vi.fn() },
     purOrder: { findFirst: vi.fn() },
     purBill: { findFirst: vi.fn() },
@@ -153,6 +153,38 @@ describe('admin organization settings', () => {
       select: expect.any(Object),
     });
     expect(result.slug).toBe('updated-organization');
+  });
+
+  it('makes the configured default warehouse and price list the flagged defaults', async () => {
+    vi.mocked(db.invWarehouse.findFirst).mockResolvedValue({ id: 'warehouse-2' } as any);
+    vi.mocked(db.salesPriceList.findFirst).mockResolvedValue({ id: 'list-2' } as any);
+
+    await createCaller(ownerContext()).organization.update({
+      settings: { defaultWarehouseId: 'warehouse-2', defaultPriceListId: 'list-2', taxRate: 7.5 },
+    });
+
+    expect(db.invWarehouse.updateMany).toHaveBeenCalledWith({
+      where: { orgId, isDefault: true, id: { not: 'warehouse-2' } },
+      data: { isDefault: false },
+    });
+    expect(db.invWarehouse.update).toHaveBeenCalledWith({ where: { id: 'warehouse-2' }, data: { isDefault: true } });
+    expect(db.salesPriceList.update).toHaveBeenCalledWith({ where: { id: 'list-2' }, data: { isDefault: true } });
+    expect(db.organization.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        settings: expect.objectContaining({ defaultWarehouseId: 'warehouse-2', taxRate: 7.5 }),
+      }),
+    }));
+  });
+
+  it('clears the default flags when a default is cleared', async () => {
+    await createCaller(ownerContext()).organization.update({ settings: { defaultWarehouseId: null } });
+
+    expect(db.invWarehouse.updateMany).toHaveBeenCalledWith({
+      where: { orgId, isDefault: true },
+      data: { isDefault: false },
+    });
+    expect(db.invWarehouse.update).not.toHaveBeenCalled();
+    expect(db.salesPriceList.updateMany).not.toHaveBeenCalled();
   });
 
   it('rejects a slug already owned by another organization', async () => {

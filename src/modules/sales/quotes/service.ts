@@ -4,6 +4,7 @@ import { assertDocumentLines, calculateDocumentTotals, DomainError, retaxDocumen
 import type { DecimalValue } from '@/shared/money';
 import { withListPrices } from '@/modules/sales/pricing/resolution';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
+import { defaultTaxRate, organizationSettings } from '@/shared/db/organization-defaults';
 import {
   assertCustomer,
   assertBaseCurrency,
@@ -68,7 +69,9 @@ export class QuoteService {
       await assertCustomer(tx, orgId, input.customerId);
       await assertProducts(tx, orgId, input.lines.map((line) => line.productId));
       const lines = await withListPrices(tx, orgId, input.customerId, input.lines);
-      const totals = calculateDocumentTotals(lines, input.taxRate ?? 0);
+      // Without an explicit rate, the organization's default sales tax rate applies.
+      const taxRate = input.taxRate ?? defaultTaxRate(await organizationSettings(tx, orgId));
+      const totals = calculateDocumentTotals(lines, taxRate);
       const quoteNumber = await nextDocumentNumber(tx, orgId, 'SALES_QUOTE', 'QT');
       const quote = await tx.salesQuote.create({
         data: {

@@ -3,6 +3,11 @@ import { db } from '@/shared/db/client';
 import { writeAudit } from '@/shared/db/erp';
 import { DomainError } from '@/shared/domain';
 import { idsFilter, pageArgs, pageResult, type PagedListOptions } from '@/shared/listing';
+import {
+  defaultWarehouseIdFor,
+  organizationSettings,
+  setOrganizationDefault,
+} from '@/shared/db/organization-defaults';
 import { assertWarehouseCanBeRetired } from '../retirement';
 
 interface Address extends Prisma.InputJsonObject {
@@ -60,6 +65,7 @@ export class WarehouseService {
           isDefault: input.isDefault,
         },
       });
+      if (input.isDefault) await setOrganizationDefault(tx, orgId, 'defaultWarehouseId', warehouse.id);
       await writeAudit(tx, {
         orgId,
         userId: actorId,
@@ -84,10 +90,10 @@ export class WarehouseService {
     });
   }
 
+  /** The organization's default warehouse (Organization settings, else the flagged warehouse). */
   async getDefault(orgId: string) {
-    return db.invWarehouse.findFirst({
-      where: { orgId, isDefault: true, isActive: true, deletedAt: null },
-    });
+    const id = await defaultWarehouseIdFor(db, orgId, await organizationSettings(db, orgId));
+    return id ? db.invWarehouse.findFirst({ where: { id, orgId } }) : null;
   }
 
   async list(orgId: string, options: PagedListOptions & { isActive?: boolean }) {
@@ -142,6 +148,11 @@ export class WarehouseService {
           isActive: input.isActive,
         },
       });
+      if (input.isDefault === true) {
+        await setOrganizationDefault(tx, orgId, 'defaultWarehouseId', id);
+      } else if (input.isDefault === false && existing.isDefault) {
+        await setOrganizationDefault(tx, orgId, 'defaultWarehouseId', null);
+      }
       await writeAudit(tx, {
         orgId,
         userId: actorId,
@@ -164,6 +175,7 @@ export class WarehouseService {
         where: { id, orgId },
         data: { deletedAt: new Date(), isDefault: false },
       });
+      if (existing.isDefault) await setOrganizationDefault(tx, orgId, 'defaultWarehouseId', null);
       await writeAudit(tx, {
         orgId,
         userId: actorId,

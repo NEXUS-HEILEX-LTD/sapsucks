@@ -63,9 +63,12 @@ function permissionForProcedure(procedure?: string): string | undefined {
   return entity ? `${parts[0]}.${entity}.${action}` : undefined;
 }
 
-function defaultValues(fields: FieldConfig[]): FormValues {
+type PreferenceDefaults = Partial<Record<NonNullable<FieldConfig['preferenceDefault']>, string | number | null>>;
+
+function defaultValues(fields: FieldConfig[], preferences: PreferenceDefaults = {}): FormValues {
   return fields.reduce<FormValues>((values, field) => {
-    values[field.name] = field.defaultValue ?? (field.kind === 'boolean' ? false : '');
+    const preferred = field.preferenceDefault ? preferences[field.preferenceDefault] : undefined;
+    values[field.name] = preferred ?? field.defaultValue ?? (field.kind === 'boolean' ? false : '');
     return values;
   }, {});
 }
@@ -494,7 +497,11 @@ function EditorPanel({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [values, setValues] = useState<FormValues>(() => defaultValues(config.fields));
+  const preferences = useOrganizationPreferences();
+  const [values, setValues] = useState<FormValues>(() => defaultValues(config.fields, {
+    taxRate: preferences.taxRate,
+    defaultWarehouseId: preferences.defaultWarehouseId,
+  }));
   const [lines, setLines] = useState<LineValues[]>(() => config.lineConfig ? [defaultValues(config.lineConfig.fields)] : []);
   const [message, setMessage] = useState('');
   const visibleFields = config.fields.filter((field) => editing ? !field.createOnly : !field.updateOnly);

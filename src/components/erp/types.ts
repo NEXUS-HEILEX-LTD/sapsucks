@@ -46,6 +46,8 @@ export interface FieldConfig {
   updateOnly?: boolean;
   /** An empty value is sent as null (clears the field) instead of being omitted. */
   nullable?: boolean;
+  /** New records start with this organization default (Organization settings). */
+  preferenceDefault?: 'taxRate' | 'defaultWarehouseId';
 }
 
 export interface ColumnConfig {

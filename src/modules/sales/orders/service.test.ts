@@ -38,6 +38,8 @@ const { tx } = vi.hoisted(() => ({
     invStock: { findUnique: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
     invMovement: { create: vi.fn() },
     finJournal: { findMany: vi.fn() },
+    organization: { findUnique: vi.fn(async () => ({ settings: { taxRate: 0 } })) },
+    invWarehouse: { findFirst: vi.fn() },
   },
 }));
 
@@ -52,6 +54,7 @@ vi.mock('@/shared/db/client', () => ({
     },
     salesQuote: { findFirst: vi.fn() },
     invWarehouse: { findFirst: vi.fn() },
+    organization: { findUnique: vi.fn(async () => ({ settings: {} })) },
   },
 }));
 

@@ -4,6 +4,7 @@ import { assertInventoryOwnership } from '@/modules/inventory/stock/operations';
 import { ReceiptService } from '../receipts/service';
 import { calculatePurchaseTotals, DomainError } from '@/shared/domain';
 import { assertBaseCurrency, nextDocumentNumber, writeAudit } from '@/shared/db/erp';
+import { defaultWarehouseIdFor, organizationSettings } from '@/shared/db/organization-defaults';
 
 type POStatus =
   | 'DRAFT'
@@ -22,7 +23,8 @@ interface POLineInput {
 
 interface CreatePOInput {
   vendorId: string;
-  warehouseId: string;
+  /** Omitted: the organization's default warehouse. */
+  warehouseId?: string;
   expectedDate?: Date;
   currency?: string;
   taxRate?: number;
@@ -135,10 +137,15 @@ export class PurchaseOrderService {
         throw new DomainError('Vendor not found or inactive', 'NOT_FOUND');
       }
 
+      const warehouseId = input.warehouseId ??
+        await defaultWarehouseIdFor(tx, orgId, await organizationSettings(tx, orgId));
+      if (!warehouseId) {
+        throw new DomainError('Choose a delivery warehouse; no default warehouse is configured');
+      }
       await assertInventoryOwnership(
         tx,
         orgId,
-        [input.warehouseId],
+        [warehouseId],
         input.lines.map((line) => line.productId)
       );
       const orderNumber = await nextDocumentNumber(
@@ -152,7 +159,7 @@ export class PurchaseOrderService {
         data: {
           orgId,
           vendorId: input.vendorId,
-          warehouseId: input.warehouseId,
+          warehouseId,
           orderNumber,
           expectedDate: input.expectedDate,
           currency,
@@ -182,7 +189,7 @@ export class PurchaseOrderService {
         newValues: {
           orderNumber,
           vendorId: input.vendorId,
-          warehouseId: input.warehouseId,
+          warehouseId,
           total: total.toNumber(),
         },
       });

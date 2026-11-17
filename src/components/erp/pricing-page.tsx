@@ -13,7 +13,7 @@ import { normalizeRows } from './utils';
 
 export function PricingPage() {
   const { user } = useAuth();
-  const { currency } = useOrganizationPreferences();
+  const { currency, defaultPriceListId } = useOrganizationPreferences();
   const [priceListId, setPriceListId] = useState('');
   const [productId, setProductId] = useState('');
   const [unitPrice, setUnitPrice] = useState('');
@@ -24,7 +24,7 @@ export function PricingPage() {
   const prices = trpc.sales.pricing.prices.forProduct.useQuery({ productId }, { enabled: Boolean(productId), retry: false });
   const setPrice = trpc.sales.pricing.prices.set.useMutation({ retry: false });
   const removePrice = trpc.sales.pricing.prices.remove.useMutation({ retry: false });
-  const selectedPriceListId = priceListId || String(normalizeRows(firstList.data)[0]?.id ?? '');
+  const selectedPriceListId = priceListId || defaultPriceListId || String(normalizeRows(firstList.data)[0]?.id ?? '');
   const priceRows = normalizeRows(prices.data).map((row) => ({
     ...row,
     currency: row.priceList?.currency ?? currency,

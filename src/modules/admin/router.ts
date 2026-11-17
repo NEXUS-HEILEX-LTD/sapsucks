@@ -223,6 +223,35 @@ const organizationRouter = createTRPCRouter({
                   : {}),
               }
             : undefined;
+          // The warehouse and price-list default flags follow the configured defaults.
+          const defaultWarehouseId = input.settings?.defaultWarehouseId;
+          if (defaultWarehouseId !== undefined) {
+            await tx.invWarehouse.updateMany({
+              where: {
+                orgId: ctx.user.orgId,
+                isDefault: true,
+                ...(defaultWarehouseId ? { id: { not: defaultWarehouseId } } : {}),
+              },
+              data: { isDefault: false },
+            });
+            if (defaultWarehouseId) {
+              await tx.invWarehouse.update({ where: { id: defaultWarehouseId }, data: { isDefault: true } });
+            }
+          }
+          const defaultPriceListId = input.settings?.defaultPriceListId;
+          if (defaultPriceListId !== undefined) {
+            await tx.salesPriceList.updateMany({
+              where: {
+                orgId: ctx.user.orgId,
+                isDefault: true,
+                ...(defaultPriceListId ? { id: { not: defaultPriceListId } } : {}),
+              },
+              data: { isDefault: false },
+            });
+            if (defaultPriceListId) {
+              await tx.salesPriceList.update({ where: { id: defaultPriceListId }, data: { isDefault: true } });
+            }
+          }
           const updated = await tx.organization.update({
             where: { id: ctx.user.orgId },
             data: {

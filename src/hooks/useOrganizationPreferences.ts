@@ -12,6 +12,9 @@ export function useOrganizationPreferences() {
     locale: query.data?.locale ?? 'en-US',
     timezone: query.data?.timezone ?? 'UTC',
     fiscalYearStartMonth: query.data?.fiscalYearStartMonth ?? 1,
+    taxRate: query.data?.taxRate ?? 0,
+    defaultWarehouseId: query.data?.defaultWarehouseId ?? null,
+    defaultPriceListId: query.data?.defaultPriceListId ?? null,
     isLoading: query.isLoading,
   };
 }

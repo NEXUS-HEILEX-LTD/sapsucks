@@ -20,6 +20,11 @@ import {
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
 import { applyOnHandDelta } from '@/modules/inventory/stock/operations';
 import { withListPrices } from '@/modules/sales/pricing/resolution';
+import {
+  defaultTaxRate,
+  defaultWarehouseIdFor,
+  organizationSettings,
+} from '@/shared/db/organization-defaults';
 
 export interface OrderLineInput {
   productId: string;
@@ -32,7 +37,8 @@ export interface OrderLineInput {
 export interface CreateOrderInput {
   customerId: string;
   quoteId?: string;
-  warehouseId: string;
+  /** Omitted: the organization's default warehouse. */
+  warehouseId?: string;
   currency?: string;
   taxRate?: DecimalValue;
   notes?: string;
@@ -86,9 +92,15 @@ export class OrderService {
       const currency = await assertBaseCurrency(tx, orgId, input.currency);
       await assertCustomer(tx, orgId, input.customerId);
       await assertProducts(tx, orgId, input.lines.map((line) => line.productId));
-      await assertWarehouse(tx, orgId, input.warehouseId);
+      const settings = await organizationSettings(tx, orgId);
+      const warehouseId = input.warehouseId ?? await defaultWarehouseIdFor(tx, orgId, settings);
+      if (!warehouseId) {
+        throw new DomainError('Choose a fulfillment warehouse; no default warehouse is configured');
+      }
+      await assertWarehouse(tx, orgId, warehouseId);
       const lines = await withListPrices(tx, orgId, input.customerId, input.lines);
-      const totals = calculateDocumentTotals(lines, input.taxRate ?? 0);
+      // Without an explicit rate, the organization's default sales tax rate applies.
+      const totals = calculateDocumentTotals(lines, input.taxRate ?? defaultTaxRate(settings));
 
       if (input.quoteId) {
         const quote = await tx.salesQuote.findFirst({
@@ -133,7 +145,7 @@ export class OrderService {
           orgId,
           customerId: input.customerId,
           quoteId: input.quoteId,
-          warehouseId: input.warehouseId,
+          warehouseId,
           orderNumber,
           currency,
           taxRate: totals.taxRate,
@@ -167,21 +179,19 @@ export class OrderService {
   }
 
   async createFromQuote(orgId: string, quoteId: string, warehouseId?: string, actorId?: string) {
-    const [quote, defaultWarehouse] = await Promise.all([
-      db.salesQuote.findFirst({
-        where: { id: quoteId, orgId },
-        include: { lines: true },
-      }),
-      warehouseId
-        ? Promise.resolve(null)
-        : db.invWarehouse.findFirst({
-            where: { orgId, isActive: true, deletedAt: null },
-            orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
-            select: { id: true },
-          }),
-    ]);
+    const quote = await db.salesQuote.findFirst({
+      where: { id: quoteId, orgId },
+      include: { lines: true },
+    });
     if (!quote) throw new DomainError('Quote not found', 'NOT_FOUND');
-    const fulfillmentWarehouseId = warehouseId ?? defaultWarehouse?.id;
+    // The organization's default warehouse, else any active warehouse.
+    const fulfillmentWarehouseId = warehouseId ??
+      await defaultWarehouseIdFor(db, orgId, await organizationSettings(db, orgId)) ??
+      (await db.invWarehouse.findFirst({
+        where: { orgId, isActive: true, deletedAt: null },
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+        select: { id: true },
+      }))?.id;
     if (!fulfillmentWarehouseId) {
       throw new DomainError(
         'Create an active warehouse before converting this quote',

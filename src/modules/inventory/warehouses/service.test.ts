@@ -15,6 +15,7 @@ vi.mock('@/shared/db/client', () => {
       updateMany: vi.fn(),
     },
     auditLog: { create: vi.fn() },
+    organization: { findUnique: vi.fn(async () => ({ settings: {} })), update: vi.fn() },
   };
   db.$transaction.mockImplementation(async (callback: (tx: typeof db) => unknown) => callback(db));
   return { db };
@@ -188,6 +189,34 @@ describe('WarehouseService', () => {
       expect(result?.isDefault).toBe(true);
       expect(db.invWarehouse.findFirst).toHaveBeenCalledWith({
         where: { orgId, isDefault: true, isActive: true, deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      });
+    });
+
+    it('prefers the default warehouse configured in organization settings', async () => {
+      vi.mocked(db.organization.findUnique).mockResolvedValueOnce({ settings: { defaultWarehouseId: 'wh-9' } } as never);
+      vi.mocked(db.invWarehouse.findFirst)
+        .mockResolvedValueOnce({ id: 'wh-9' } as never)
+        .mockResolvedValueOnce({ id: 'wh-9', name: 'Configured' } as never);
+
+      const result = await service.getDefault(orgId);
+
+      expect(result).toMatchObject({ id: 'wh-9' });
+      expect(db.invWarehouse.findFirst).toHaveBeenNthCalledWith(1, {
+        where: { id: 'wh-9', orgId, isActive: true, deletedAt: null },
+        select: { id: true },
+      });
+    });
+
+    it('records a warehouse made default as the organization default', async () => {
+      vi.mocked(db.invWarehouse.update).mockResolvedValue({ ...existingWarehouse, isDefault: true } as never);
+
+      await service.update(orgId, 'wh-1', { isDefault: true });
+
+      expect(db.organization.update).toHaveBeenCalledWith({
+        where: { id: orgId },
+        data: { settings: { defaultWarehouseId: 'wh-1' } },
       });
     });
   });

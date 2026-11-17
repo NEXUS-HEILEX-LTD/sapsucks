@@ -172,12 +172,13 @@ export class BillService {
         }
         return { requested, orderLine, quantity };
       });
+      // Without an explicit rate, the bill is taxed like its purchase order.
       const totals = calculatePurchaseTotals(
         matchedLines.map(({ orderLine, quantity }) => ({
           quantity,
           unitCost: orderLine.unitCost,
         })),
-        input.taxRate
+        input.taxRate ?? order.taxRate
       );
       const { subtotal, taxAmount, total } = totals;
 

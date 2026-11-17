@@ -4,6 +4,7 @@ import { DomainError } from '@/shared/domain';
 import { assertBaseCurrency, assertProducts, writeAudit } from '@/shared/db/erp';
 import { idsFilter, pageArgs, pageResult, type PagedListOptions } from '@/shared/listing';
 import { pricingContext, resolveListPrice } from './resolution';
+import { setOrganizationDefault } from '@/shared/db/organization-defaults';
 
 interface CreatePriceListInput {
   name: string;
@@ -48,6 +49,7 @@ export class PricingService {
           validTo: input.validTo,
         },
       });
+      if (priceList.isDefault) await setOrganizationDefault(tx, orgId, 'defaultPriceListId', priceList.id);
       await writeAudit(tx, {
         orgId,
         userId: actorId,
@@ -114,7 +116,15 @@ export class PricingService {
           data: { isDefault: false },
         });
       }
-      const updated = await tx.salesPriceList.update({ where: { id }, data: input });
+      const updated = await tx.salesPriceList.update({
+        where: { id },
+        data: { ...input, currency: input.currency === undefined ? undefined : input.currency.trim().toUpperCase() },
+      });
+      if (input.isDefault === true) {
+        await setOrganizationDefault(tx, orgId, 'defaultPriceListId', id);
+      } else if (input.isDefault === false && existing.isDefault) {
+        await setOrganizationDefault(tx, orgId, 'defaultPriceListId', null);
+      }
       await writeAudit(tx, {
         orgId,
         userId: actorId,

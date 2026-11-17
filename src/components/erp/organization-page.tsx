@@ -3,7 +3,9 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
+import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { hasPermission } from '@/core/permissions';
+import { LookupSelect } from './lookup-select';
 import { ErrorState, PageHeader, PrimaryButton, SecondaryButton } from './page-primitives';
 import { resolvePath } from './utils';
 
@@ -22,6 +24,7 @@ const timezones = [
 
 export function OrganizationPage() {
   const { user } = useAuth();
+  const preferences = useOrganizationPreferences();
   const getProcedure = resolvePath(trpc, 'admin.organization.get') as any;
   const updateProcedure = resolvePath(trpc, 'admin.organization.update') as any;
   const organization = getProcedure.useQuery(undefined, { retry: false });
@@ -40,6 +43,9 @@ export function OrganizationPage() {
     orderPrefix: 'SO',
     invoicePrefix: 'INV',
     purchaseOrderPrefix: 'PO',
+    taxRate: '0',
+    defaultWarehouseId: '',
+    defaultPriceListId: '',
   });
 
   useEffect(() => {
@@ -57,8 +63,12 @@ export function OrganizationPage() {
       orderPrefix: String(settings.documentPrefixes?.order ?? 'SO'),
       invoicePrefix: String(settings.documentPrefixes?.invoice ?? 'INV'),
       purchaseOrderPrefix: String(settings.documentPrefixes?.purchaseOrder ?? 'PO'),
+      taxRate: String(settings.taxRate ?? 0),
+      // The effective defaults (a flagged warehouse or price list counts when none is configured).
+      defaultWarehouseId: String(preferences.defaultWarehouseId ?? ''),
+      defaultPriceListId: String(preferences.defaultPriceListId ?? ''),
     });
-  }, [organization.data]);
+  }, [organization.data, preferences.defaultWarehouseId, preferences.defaultPriceListId]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -72,6 +82,9 @@ export function OrganizationPage() {
         locale: form.locale,
         timezone: form.timezone,
         fiscalYearStartMonth: Number(form.fiscalYearStart),
+        taxRate: Number(form.taxRate || 0),
+        defaultWarehouseId: form.defaultWarehouseId || null,
+        defaultPriceListId: form.defaultPriceListId || null,
         documentPrefixes: {
           quote: form.quotePrefix,
           order: form.orderPrefix,
@@ -109,6 +122,18 @@ export function OrganizationPage() {
                 <label><span className="erp-label">Locale *</span><select className="erp-input" value={form.locale} onChange={(event) => setForm({ ...form, locale: event.target.value })}><option value="en-US">English (United States)</option><option value="en-GB">English (United Kingdom)</option><option value="de-DE">German</option><option value="fr-FR">French</option><option value="ja-JP">Japanese</option></select></label>
                 <label><span className="erp-label">Time zone *</span><select className="erp-input" value={form.timezone} onChange={(event) => setForm({ ...form, timezone: event.target.value })}>{timezones.map((timezone) => <option key={timezone} value={timezone}>{timezone.replaceAll('_', ' ')}</option>)}</select></label>
                 <label><span className="erp-label">Fiscal year starts</span><select className="erp-input" value={form.fiscalYearStart} onChange={(event) => setForm({ ...form, fiscalYearStart: event.target.value })}>{Array.from({ length: 12 }).map((_, index) => <option key={index + 1} value={String(index + 1)}>{new Intl.DateTimeFormat(undefined, { month: 'long' }).format(new Date(2024, index, 1))}</option>)}</select></label>
+              </div>
+            </section>
+
+            <section className="erp-card p-5 sm:p-6">
+              <div className="border-b border-slate-100 pb-4">
+                <h2 className="font-semibold text-slate-950">Defaults for new documents</h2>
+                <p className="mt-1 text-sm text-slate-500">Used when a quote, order or purchase order does not choose otherwise.</p>
+              </div>
+              <div className="mt-5 grid gap-5 sm:grid-cols-2">
+                <label><span className="erp-label">Default sales tax rate %</span><input className="erp-input" type="number" min="0" max="100" step="0.0001" value={form.taxRate} onChange={(event) => setForm({ ...form, taxRate: event.target.value })} /></label>
+                <div><label htmlFor="settings-warehouse" className="erp-label">Default warehouse</label><LookupSelect id="settings-warehouse" procedure="inventory.warehouses.list" label="Warehouse" secondaryKey="code" filters={{ isActive: true }} emptyLabel="No default warehouse" value={form.defaultWarehouseId} onChange={(value) => setForm({ ...form, defaultWarehouseId: value })} disabled={!canUpdate} /></div>
+                <div className="sm:col-span-2"><label htmlFor="settings-price-list" className="erp-label">Default price list</label><LookupSelect id="settings-price-list" procedure="sales.pricing.priceLists.list" label="Price list" secondaryKey="currency" filters={{ isActive: true }} emptyLabel="No default price list" value={form.defaultPriceListId} onChange={(value) => setForm({ ...form, defaultPriceListId: value })} disabled={!canUpdate} /><p className="mt-1.5 text-xs text-slate-500">Prices quote and order lines for customers without their own price list, and products missing from it.</p></div>
               </div>
             </section>
 

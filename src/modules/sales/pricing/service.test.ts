@@ -11,6 +11,7 @@ const { tx } = vi.hoisted(() => ({
       delete: vi.fn(),
     },
     salesPrice: { findFirst: vi.fn(), upsert: vi.fn(), delete: vi.fn() },
+    organization: { findUnique: vi.fn(async () => ({ settings: {} })), update: vi.fn() },
   },
 }));
 

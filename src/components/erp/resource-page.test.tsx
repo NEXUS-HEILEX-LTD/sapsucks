@@ -58,7 +58,9 @@ function respond(path: string, input: Record<string, unknown> | undefined, optio
   if (options?.enabled === false) return result(undefined);
   switch (path) {
     case 'auth.preferences':
-      return result({ currency: 'USD', locale: 'en-US', timezone: 'UTC' });
+      return result({
+        currency: 'USD', locale: 'en-US', timezone: 'UTC', taxRate: 7.5, defaultWarehouseId: 'wh-1', defaultPriceListId: null,
+      });
     case 'purchasing.purchaseOrders.getById':
       return result(input?.id === 'po-1' ? purchaseOrder : undefined);
     case 'inventory.warehouses.list':
@@ -253,5 +255,28 @@ describe('list prices on quote lines', () => {
       expect.anything(),
       expect.objectContaining({ enabled: true })
     );
+  });
+});
+
+describe('organization defaults in forms', () => {
+  beforeEach(() => {
+    trpcCalls.query.mockReset().mockImplementation(respond);
+    trpcCalls.mutate.mockReset().mockResolvedValue({});
+  });
+
+  it('starts new orders with the default warehouse and sales tax rate', () => {
+    const { container } = render(<ResourcePage config={resourceConfigs.orders} />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'New sales order' })[0]);
+
+    expect((container.querySelector('#resource-warehouseId') as HTMLSelectElement).value).toBe('wh-1');
+    expect((container.querySelector('#resource-taxRate') as HTMLInputElement).value).toBe('7.5');
+  });
+
+  it('starts new purchase orders with the default warehouse but no sales tax', () => {
+    const { container } = render(<ResourcePage config={resourceConfigs.purchaseOrders} />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'New purchase order' })[0]);
+
+    expect((container.querySelector('#resource-warehouseId') as HTMLSelectElement).value).toBe('wh-1');
+    expect((container.querySelector('#resource-taxRate') as HTMLInputElement).value).toBe('0');
   });
 });

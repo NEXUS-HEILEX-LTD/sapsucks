@@ -12,15 +12,18 @@ import { formatNumber, normalizeRows } from './utils';
 
 export function StockPage() {
   const { user } = useAuth();
-  const { currency } = useOrganizationPreferences();
+  const { currency, defaultWarehouseId: configuredWarehouseId } = useOrganizationPreferences();
   const [warehouseId, setWarehouseId] = useState('');
   const [pickedWarehouse, setPickedWarehouse] = useState<LookupRow | null>(null);
   const [transferOpen, setTransferOpen] = useState(false);
   const [transfer, setTransfer] = useState({ fromWarehouseId: '', toWarehouseId: '', productId: '', quantity: '1', reason: '' });
   const [message, setMessage] = useState('');
   const utils = trpc.useUtils();
-  // Active warehouses sort the default first, so the first row is the initial selection.
-  const firstWarehouse = trpc.inventory.warehouses.list.useQuery({ isActive: true, page: 1, pageSize: 1 }, { retry: false });
+  // Start with the organization's default warehouse; otherwise the first active one.
+  const firstWarehouse = trpc.inventory.warehouses.list.useQuery(
+    configuredWarehouseId ? { ids: [configuredWarehouseId], page: 1, pageSize: 1 } : { isActive: true, page: 1, pageSize: 1 },
+    { retry: false },
+  );
   const defaultWarehouse: LookupRow | undefined = normalizeRows(firstWarehouse.data)[0];
   const selectedWarehouseId = warehouseId || String(defaultWarehouse?.id ?? '');
   const stock = trpc.inventory.stock.getStockByWarehouse.useQuery(

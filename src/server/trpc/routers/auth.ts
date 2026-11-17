@@ -18,6 +18,11 @@ import {
   settingsObject,
 } from '@/shared/business-date';
 import {
+  defaultPriceListIdFor,
+  defaultTaxRate,
+  defaultWarehouseIdFor,
+} from '@/shared/db/organization-defaults';
+import {
   consumeRateLimit,
   createRateLimitKey,
   type RateLimitPolicy,
@@ -344,6 +349,9 @@ export const authRouter = createTRPCRouter({
       locale: typeof settings.locale === 'string' ? settings.locale : 'en-US',
       timezone: organizationTimeZone(organization?.settings),
       fiscalYearStartMonth: organizationFiscalYearStartMonth(organization?.settings),
+      taxRate: defaultTaxRate(organization?.settings).toNumber(),
+      defaultWarehouseId: await defaultWarehouseIdFor(db, ctx.user.orgId, organization?.settings ?? null),
+      defaultPriceListId: await defaultPriceListIdFor(db, ctx.user.orgId, organization?.settings ?? null),
     };
   }),
 });

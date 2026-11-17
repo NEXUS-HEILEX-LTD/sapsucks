@@ -34,7 +34,8 @@ export const purchaseOrdersRouter = createTRPCRouter({
     .input(
       z.object({
         vendorId: z.string().min(1),
-        warehouseId: z.string().min(1),
+        // Omitted: the organization's default warehouse.
+        warehouseId: z.string().min(1).optional(),
         expectedDate: z.date().optional(),
         currency: z.string().length(3).optional(),
         taxRate: z.number().finite().min(0).max(100).optional(),

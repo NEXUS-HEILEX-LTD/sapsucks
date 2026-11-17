@@ -90,7 +90,7 @@ export const resourceConfigs = {
     fields: [
       { name: 'customerId', label: 'Customer', kind: 'lookup', lookupPath: 'sales.customers.list', lookupLabel: 'name', required: true, fullWidth: true },
       { name: 'validUntil', label: 'Valid until', kind: 'date' },
-      { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0 },
+      { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0, preferenceDefault: 'taxRate' },
       { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true },
     ],
     lineConfig: { label: 'Quote lines', fields: productLineFields(), priceDefaults: { customerField: 'customerId', priceField: 'unitPrice' } },
@@ -123,8 +123,8 @@ export const resourceConfigs = {
     statusOptions: orderStatuses,
     fields: [
       { name: 'customerId', label: 'Customer', kind: 'lookup', lookupPath: 'sales.customers.list', lookupLabel: 'name', required: true, fullWidth: true },
-      { name: 'warehouseId', label: 'Fulfillment warehouse', kind: 'lookup', lookupPath: 'inventory.warehouses.list', lookupLabel: 'name', lookupSecondary: 'code', required: true },
-      { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0 },
+      { name: 'warehouseId', label: 'Fulfillment warehouse', kind: 'lookup', lookupPath: 'inventory.warehouses.list', lookupLabel: 'name', lookupSecondary: 'code', required: true, preferenceDefault: 'defaultWarehouseId' },
+      { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0, preferenceDefault: 'taxRate' },
       { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true },
     ],
     lineConfig: { label: 'Order lines', fields: productLineFields(), priceDefaults: { customerField: 'customerId', priceField: 'unitPrice' } },
@@ -336,7 +336,7 @@ export const resourceConfigs = {
     statusOptions: poStatuses,
     fields: [
       { name: 'vendorId', label: 'Vendor', kind: 'lookup', lookupPath: 'purchasing.vendors.list', lookupLabel: 'name', lookupSecondary: 'code', required: true },
-      { name: 'warehouseId', label: 'Deliver to', kind: 'lookup', lookupPath: 'inventory.warehouses.list', lookupLabel: 'name', lookupSecondary: 'code', required: true },
+      { name: 'warehouseId', label: 'Deliver to', kind: 'lookup', lookupPath: 'inventory.warehouses.list', lookupLabel: 'name', lookupSecondary: 'code', required: true, preferenceDefault: 'defaultWarehouseId' },
       { name: 'expectedDate', label: 'Expected date', kind: 'date' },
       { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0 },
       { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true },

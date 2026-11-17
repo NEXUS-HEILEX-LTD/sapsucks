@@ -1411,6 +1411,42 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(taxLine?.credit.toFixed(2)).toBe('10.00');
   });
 
+  it('counts dashboard orders by the organization\'s calendar days', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-order-days-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Order Days Owner',
+      orgName: `Order Days Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+    await caller.admin.organization.update({ settings: { timezone: 'America/New_York' } });
+    const warehouse = await caller.inventory.warehouses.create({ code: `OD-${runId.slice(0, 8)}`, name: 'Days WH' });
+    const product = await caller.inventory.products.create({ sku: `OD-${runId}`, name: 'Daily Widget' });
+    const customer = await caller.sales.customers.create({ name: 'Days Customer' });
+    const placeOrderAt = async (instant: string) => {
+      const order = await caller.sales.orders.create({
+        customerId: customer.id,
+        warehouseId: warehouse.id,
+        lines: [{ productId: product.id, quantity: 1, unitPrice: 1 }],
+      });
+      await db.$executeRaw`UPDATE "sales_orders" SET "created_at" = CAST(${instant} AS timestamptz) AT TIME ZONE 'UTC' WHERE "id" = ${order.id}`;
+    };
+    // 21:00 on 20 October and 22:00 on 19 October in New York (EDT, UTC-4).
+    await placeOrderAt('2026-10-21T01:00:00.000Z');
+    await placeOrderAt('2026-10-20T02:00:00.000Z');
+    // The dashboard sends calendar days as the reports page does.
+    const ordersOn = async (day: string) => (await caller.dashboard.summary({
+      fromDate: new Date(`${day}T00:00:00.000Z`),
+      toDate: new Date(`${day}T23:59:59.999Z`),
+    })).orderCount;
+
+    expect(await ordersOn('2026-10-19')).toBe(1);
+    expect(await ordersOn('2026-10-20')).toBe(1);
+    expect(await ordersOn('2026-10-21')).toBe(0);
+  });
+
   it('keeps a product active until its delivered goods are invoiced', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

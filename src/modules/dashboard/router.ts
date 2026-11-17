@@ -6,6 +6,8 @@ import { db } from '@/shared/db/client';
 import { roundMoney, toDecimal, type Decimal } from '@/shared/money';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 import { businessDateFor } from '@/shared/db/erp';
+import { endOfDayInTimeZone, organizationTimeZone, startOfDayInTimeZone } from '@/shared/business-date';
+import { organizationSettings } from '@/shared/db/organization-defaults';
 
 /** On-hand quantity at moving-average cost across all warehouses, in cents. */
 async function inventoryValue(orgId: string): Promise<Decimal> {
@@ -80,6 +82,15 @@ export const dashboardRouter = createTRPCRouter({
       const date = input.fromDate || input.toDate
         ? { ...(input.fromDate ? { gte: input.fromDate } : {}), ...(input.toDate ? { lte: input.toDate } : {}) }
         : undefined;
+      // The range is in calendar days; instants (order creation) fall in a day by the
+      // organization's clock.
+      const timeZone = organizationTimeZone(await organizationSettings(db, orgId));
+      const createdWithin = input.fromDate || input.toDate
+        ? {
+            ...(input.fromDate ? { gte: startOfDayInTimeZone(input.fromDate, timeZone) } : {}),
+            ...(input.toDate ? { lte: endOfDayInTimeZone(input.toDate, timeZone) } : {}),
+          }
+        : undefined;
       const issuedInvoices: Prisma.SalesInvoiceWhereInput = {
         orgId,
         status: { notIn: ['DRAFT', 'CANCELLED'] },
@@ -111,7 +122,7 @@ export const dashboardRouter = createTRPCRouter({
           ? db.salesInvoice.count({ where: { orgId, status: 'OVERDUE' } })
           : Promise.resolve(0),
         canReadOrders
-          ? db.salesOrder.count({ where: { orgId, ...(date ? { createdAt: date } : {}) } })
+          ? db.salesOrder.count({ where: { orgId, ...(createdWithin ? { createdAt: createdWithin } : {}) } })
           : Promise.resolve(0),
         canReadOrders
           ? db.salesOrder.count({ where: { orgId, status: { in: ['CONFIRMED', 'PROCESSING'] } } })

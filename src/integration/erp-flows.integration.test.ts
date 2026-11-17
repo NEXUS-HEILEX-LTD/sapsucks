@@ -1373,6 +1373,44 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect((await caller.finance.payables.aging({})).buckets.total.isZero()).toBe(true);
   });
 
+  it('taxes an invoice created through the API at its order\'s rate', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-invoice-tax-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Invoice Tax Owner',
+      orgName: `Invoice Tax Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const warehouse = await caller.inventory.warehouses.create({ code: `IT-${runId.slice(0, 8)}`, name: 'Tax WH' });
+    const product = await caller.inventory.products.create({ sku: `IT-${runId}`, name: 'Taxed Widget' });
+    const customer = await caller.sales.customers.create({ name: 'Taxed Customer' });
+    await caller.inventory.stock.adjust({ warehouseId: warehouse.id, productId: product.id, quantity: 1, type: 'IN' });
+    const order = await caller.sales.orders.create({
+      customerId: customer.id,
+      warehouseId: warehouse.id,
+      taxRate: 10,
+      lines: [{ productId: product.id, quantity: 1, unitPrice: 100 }],
+    });
+    await caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' });
+    await caller.sales.orders.updateStatus({ id: order.id, status: 'SHIPPED' });
+
+    const invoice = await caller.sales.invoices.create({
+      orderId: order.id,
+      customerId: customer.id,
+      dueDate: new Date('2099-01-01T00:00:00.000Z'),
+      lines: [{ productId: product.id, quantity: 1, unitPrice: 100 }],
+    });
+    expect([invoice.taxRate.toFixed(2), invoice.taxAmount.toFixed(2), invoice.total.toFixed(2)]).toEqual(['10.00', '10.00', '110.00']);
+    await caller.sales.invoices.updateStatus({ id: invoice.id, status: 'SENT' });
+    const taxLine = await db.finJournalLine.findFirst({
+      where: { journal: { orgId, referenceType: 'SALES_INVOICE', referenceId: invoice.id }, account: { code: '2100' } },
+    });
+    expect(taxLine?.credit.toFixed(2)).toBe('10.00');
+  });
+
   it('keeps a product active until its delivered goods are invoiced', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

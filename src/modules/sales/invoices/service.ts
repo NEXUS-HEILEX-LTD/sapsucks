@@ -69,7 +69,6 @@ const transactionOptions = {
 
 export class InvoiceService {
   async create(orgId: string, input: CreateInvoiceInput, actorId?: string) {
-    const totals = calculateDocumentTotals(input.lines, input.taxRate ?? 0);
     const dueDate = calendarDay(input.dueDate);
     return db.$transaction(async (tx) => {
       // The issue date is today's calendar date in the organization's time zone.
@@ -95,6 +94,8 @@ export class InvoiceService {
       if (order.invoices.length > 0) {
         throw new DomainError('This order already has an active invoice', 'CONFLICT');
       }
+      // Invoices tax at the order's rate unless a rate is given explicitly.
+      const totals = calculateDocumentTotals(input.lines, input.taxRate ?? order.taxRate);
       const expected = documentLineSnapshots(order.lines.map((line) => ({
         productId: line.productId,
         quantity: line.quantityFulfilled.greaterThan(0) ? line.quantityFulfilled : line.quantity,

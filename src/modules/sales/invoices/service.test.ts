@@ -122,6 +122,29 @@ describe('InvoiceService', () => {
     }));
   });
 
+  it('taxes an invoice at its order\'s rate when no rate is given', async () => {
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'order-1',
+      customerId: 'customer-1',
+      status: 'SHIPPED',
+      taxRate: 10,
+      lines: [{ productId: 'product-1', quantity: 1, quantityFulfilled: 1, unitPrice: 100, discount: 0 }],
+      invoices: [],
+    }));
+    tx.salesInvoice.create.mockResolvedValue(prismaDecimals({ id: 'invoice-1', invoiceNumber: 'INV-000009', total: 110 }));
+
+    await service.create(orgId, {
+      customerId: 'customer-1',
+      orderId: 'order-1',
+      dueDate: futureDueDate,
+      lines: [{ productId: 'product-1', quantity: 1, unitPrice: 100 }],
+    }, actorId);
+
+    expect(tx.salesInvoice.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ taxRate: 10, subtotal: 100, taxAmount: 10, total: 110 }),
+    }));
+  });
+
   it('creates a tenant-validated draft with canonical totals and audit data', async () => {
     tx.salesInvoice.create.mockResolvedValue(prismaDecimals({ id: 'invoice-1', invoiceNumber: 'INV-000009', total: 214.2 }));
 

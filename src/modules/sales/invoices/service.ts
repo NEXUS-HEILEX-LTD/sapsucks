@@ -200,7 +200,10 @@ export class InvoiceService {
           ? { status: { in: options.statuses } }
           : {}),
       ...(options.customerId ? { customerId: options.customerId } : {}),
-      ...(options.overdue ? { dueDate: { lt: new Date() }, status: { in: ['SENT', 'PARTIAL', 'OVERDUE'] } } : {}),
+      // Due dates are calendar dates: an invoice is overdue from the day after its due date.
+      ...(options.overdue
+        ? { dueDate: { lt: await businessDateFor(db, orgId) }, status: { in: ['SENT', 'PARTIAL', 'OVERDUE'] } }
+        : {}),
       ...(options.search
         ? {
             OR: [
@@ -241,7 +244,7 @@ export class InvoiceService {
       if (invoice.status === 'DRAFT') {
         throw new DomainError('Issue the invoice before changing its payment status', 'CONFLICT');
       }
-      if (status === 'OVERDUE' && invoice.dueDate >= new Date()) {
+      if (status === 'OVERDUE' && calendarDay(invoice.dueDate) >= (await businessDateFor(tx, orgId))) {
         throw new DomainError('Invoice is not overdue', 'CONFLICT');
       }
       if (status === 'PAID' && invoice.paidAmount.lessThan(invoice.total)) {
@@ -323,6 +326,8 @@ export class InvoiceService {
       const balance = invoice.total.minus(invoice.paidAmount);
       if (amount.greaterThan(balance)) throw new DomainError('Payment exceeds the invoice balance');
       const accounts = await getAccountsByCode(tx, orgId, ['1000', '1100']);
+      // The payment and its journal carry the organization's business date.
+      const date = await businessDateFor(tx, orgId);
       const payment = await tx.finPayment.create({
         data: {
           orgId,
@@ -331,7 +336,7 @@ export class InvoiceService {
           accountId: accounts.get('1000')!.id,
           amount,
           method: 'MANUAL',
-          date: new Date(),
+          date,
           createdBy: actorId,
           applications: { create: { invoiceId: invoice.id, amount } },
         },
@@ -346,6 +351,7 @@ export class InvoiceService {
       await postJournal(tx, {
         orgId,
         createdBy: actorId,
+        date,
         description: `Customer payment for ${invoice.invoiceNumber}`,
         referenceType: 'FIN_PAYMENT',
         referenceId: payment.id,
@@ -366,6 +372,15 @@ export class InvoiceService {
         entityId: id,
         action: 'RECORD_PAYMENT',
         newValues: { paymentId: payment.id, amount: amount.toNumber(), paidAmount: paidAmount.toNumber() },
+      });
+      // Payments made here appear in the payment audit trail like those from the payments page.
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'FinPayment',
+        entityId: payment.id,
+        action: 'CREATE_CUSTOMER_PAYMENT',
+        newValues: { amount: amount.toNumber(), applied: amount.toNumber(), unapplied: 0, applicationCount: 1 },
       });
       return updated;
     }, transactionOptions);

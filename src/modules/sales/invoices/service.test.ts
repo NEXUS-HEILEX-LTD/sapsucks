@@ -368,4 +368,61 @@ describe('InvoiceService', () => {
     expect(automaticStatuses.refreshAutomaticStatuses.mock.invocationCallOrder[0])
       .toBeLessThan(vi.mocked(db.salesInvoice.findMany).mock.invocationCallOrder[0]);
   });
+
+  it('dates a payment recorded on the invoice, and its journal, on the organization\'s business date', async () => {
+    const day = new Date('2026-11-17T00:00:00.000Z');
+    erp.businessDateFor.mockResolvedValue(day);
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'invoice-1', customerId: 'customer-1', invoiceNumber: 'INV-000009', status: 'SENT', total: 100, paidAmount: 0,
+    }));
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
+    tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
+    tx.salesInvoice.update.mockResolvedValue({});
+
+    await service.recordPayment(orgId, 'invoice-1', 100, actorId);
+
+    expect(erp.businessDateFor).toHaveBeenCalledWith(tx, orgId);
+    expect(tx.finPayment.create).toHaveBeenCalledWith({ data: expect.objectContaining({ date: day }) });
+    expect(posting.postJournal).toHaveBeenCalledWith(tx, expect.objectContaining({ date: day }));
+    expect(erp.writeAudit).toHaveBeenCalledWith(tx, expect.objectContaining({
+      entityType: 'FinPayment',
+      entityId: 'payment-1',
+      action: 'CREATE_CUSTOMER_PAYMENT',
+      newValues: { amount: 100, applied: 100, unapplied: 0, applicationCount: 1 },
+    }));
+  });
+
+  it.each([
+    ['2026-11-17T00:00:00.000Z', false],
+    ['2026-11-16T00:00:00.000Z', true],
+  ])('marks an invoice due %s overdue on 17 November: %s', async (dueDate, allowed) => {
+    erp.businessDateFor.mockResolvedValue(new Date('2026-11-17T00:00:00.000Z'));
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'invoice-1', status: 'SENT', dueDate: new Date(dueDate), total: 100, paidAmount: 0,
+    }));
+    tx.salesInvoice.update.mockResolvedValue({ id: 'invoice-1', status: 'OVERDUE' });
+
+    const result = service.updateStatus(orgId, 'invoice-1', 'OVERDUE', actorId);
+
+    if (allowed) {
+      await expect(result).resolves.toMatchObject({ status: 'OVERDUE' });
+    } else {
+      await expect(result).rejects.toMatchObject({ code: 'CONFLICT', message: 'Invoice is not overdue' });
+    }
+  });
+
+  it('lists as overdue only invoices due before the organization\'s current day', async () => {
+    erp.businessDateFor.mockResolvedValue(new Date('2026-11-17T00:00:00.000Z'));
+    vi.mocked(db.salesInvoice.findMany).mockResolvedValue([]);
+    vi.mocked(db.salesInvoice.count).mockResolvedValue(0);
+
+    await service.list(orgId, { page: 1, pageSize: 20, overdue: true });
+
+    expect(db.salesInvoice.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        dueDate: { lt: new Date('2026-11-17T00:00:00.000Z') },
+        status: { in: ['SENT', 'PARTIAL', 'OVERDUE'] },
+      }),
+    }));
+  });
 });

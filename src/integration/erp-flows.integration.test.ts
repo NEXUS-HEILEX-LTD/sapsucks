@@ -1040,6 +1040,20 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect((await caller.finance.receivables.list({ overdue: true })).total).toBe(0);
     expect((await caller.sales.invoices.getById({ id: invoice.id })).status).toBe('SENT');
     expect((await caller.purchasing.bills.getById({ id: bill.id })).status).toBe('RECEIVED');
+    expect((await caller.sales.invoices.list({ overdue: true })).total).toBe(0);
+    await expect(caller.sales.invoices.updateStatus({ id: invoice.id, status: 'OVERDUE' })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'Invoice is not overdue',
+    });
+
+    // A payment recorded on the invoice is dated, like its journal, on the organization's day.
+    await caller.sales.invoices.recordPayment({ id: invoice.id, amount: 1 });
+    const payment = await db.finPayment.findFirstOrThrow({ where: { orgId } });
+    expect(payment.date.toISOString()).toBe(today.toISOString());
+    const paymentJournal = await db.finJournal.findFirstOrThrow({
+      where: { orgId, referenceType: 'FIN_PAYMENT', referenceId: payment.id },
+    });
+    expect(paymentJournal.date.toISOString()).toBe(today.toISOString());
   });
 
   it('splits balance-sheet earnings at the configured fiscal-year start', async () => {

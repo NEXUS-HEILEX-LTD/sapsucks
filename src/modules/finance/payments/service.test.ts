@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const erp = vi.hoisted(() => ({
+  businessDateFor: vi.fn(async () => new Date('2026-11-17T00:00:00.000Z')),
   assertAccounts: vi.fn(),
   assertCustomer: vi.fn(),
   assertVendor: vi.fn(),
@@ -85,7 +86,7 @@ describe('PaymentService', () => {
       { id: 'invoice-1', invoiceNumber: 'INV-1', total: 0.1, paidAmount: 0, status: 'SENT', arEntries: [] },
       { id: 'invoice-2', invoiceNumber: 'INV-2', total: 0.2, paidAmount: 0, status: 'SENT', arEntries: [] },
     ]));
-    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1', date });
     tx.finPayment.findUniqueOrThrow.mockResolvedValue(paymentRecord('payment-1'));
     tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
 
@@ -129,7 +130,7 @@ describe('PaymentService', () => {
       { id: 'invoice-1', invoiceNumber: 'INV-1', total: 30, paidAmount: 0, status: 'OVERDUE', arEntries: [] },
       { id: 'invoice-2', invoiceNumber: 'INV-2', total: 50, paidAmount: 10, status: 'PARTIAL', arEntries: [] },
     ]));
-    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1', date });
     tx.finPayment.findUniqueOrThrow.mockResolvedValue(paymentRecord('payment-1', 100, [30, 40]));
     tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
 
@@ -147,8 +148,8 @@ describe('PaymentService', () => {
 
     expect(tx.finPaymentApplication.createMany).toHaveBeenCalledWith({
       data: [
-        { paymentId: 'payment-1', invoiceId: 'invoice-1', amount: 30 },
-        { paymentId: 'payment-1', invoiceId: 'invoice-2', amount: 40 },
+        { paymentId: 'payment-1', invoiceId: 'invoice-1', amount: 30, appliedOn: date },
+        { paymentId: 'payment-1', invoiceId: 'invoice-2', amount: 40, appliedOn: date },
       ],
     });
     expect(tx.salesInvoice.update).toHaveBeenCalledWith({
@@ -199,6 +200,7 @@ describe('PaymentService', () => {
         ...paymentRecord('payment-1', 100, [30]),
         type: 'CUSTOMER_PAYMENT',
         entityId: 'customer-1',
+        date,
       });
       tx.salesInvoice.findMany.mockResolvedValue(prismaDecimals([
         { id: 'invoice-3', invoiceNumber: 'INV-3', total: 90, paidAmount: 0, status: 'SENT', arEntries: [] },
@@ -216,6 +218,10 @@ describe('PaymentService', () => {
         data: { paidAmount: 70, status: 'PARTIAL', paidAt: null },
       });
       expect(posting.postJournal).not.toHaveBeenCalled();
+      // Applied later, the application takes effect today, not on the payment's date.
+      expect(tx.finPaymentApplication.createMany).toHaveBeenCalledWith({
+        data: [{ paymentId: 'payment-1', invoiceId: 'invoice-3', amount: 70, appliedOn: new Date('2026-11-17T00:00:00.000Z') }],
+      });
       expect(result).toMatchObject({ unappliedAmount: 0 });
       expect(erp.writeAudit).toHaveBeenCalledWith(tx, expect.objectContaining({
         action: 'APPLY',
@@ -265,7 +271,7 @@ describe('PaymentService', () => {
         arEntries: [{ id: 'ar-1' }],
       },
     ]));
-    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1', date });
     tx.finPayment.findUniqueOrThrow.mockResolvedValue(paymentRecord('payment-1', 80, [80]));
     tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
 
@@ -298,7 +304,7 @@ describe('PaymentService', () => {
       }),
     });
     expect(tx.finPaymentApplication.createMany).toHaveBeenCalledWith({
-      data: [{ paymentId: 'payment-1', invoiceId: 'invoice-1', amount: 80 }],
+      data: [{ paymentId: 'payment-1', invoiceId: 'invoice-1', amount: 80, appliedOn: date }],
     });
     expect(tx.salesInvoice.update).toHaveBeenCalledWith({
       where: { id: 'invoice-1' },
@@ -325,7 +331,7 @@ describe('PaymentService', () => {
     tx.salesInvoice.findMany.mockResolvedValue(prismaDecimals([
       { id: 'invoice-1', invoiceNumber: 'INV-1', total: 20, paidAmount: 0, status: 'SENT', arEntries: [] },
     ]));
-    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1', date });
     tx.finPayment.findUniqueOrThrow.mockResolvedValue(paymentRecord('payment-1'));
     tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
 
@@ -353,7 +359,7 @@ describe('PaymentService', () => {
 
   it('rejects missing or cross-tenant invoice applications', async () => {
     tx.salesInvoice.findMany.mockResolvedValue([]);
-    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1', date });
 
     await expect(
       service.createCustomer(
@@ -370,7 +376,7 @@ describe('PaymentService', () => {
   });
 
   it('rejects applying more than an invoice balance', async () => {
-    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1', date });
     tx.salesInvoice.findMany.mockResolvedValue(prismaDecimals([
       { id: 'invoice-1', invoiceNumber: 'INV-1', total: 100, paidAmount: 90, status: 'PARTIAL', arEntries: [] },
     ]));

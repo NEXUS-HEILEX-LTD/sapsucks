@@ -879,6 +879,9 @@ model FinPaymentApplication {
   invoiceId String?  @map("invoice_id")
   billId    String?  @map("bill_id")
   amount    Decimal  @db.Decimal(19, 4)
+  /// The day the application takes effect: the payment date when it is made with the payment,
+  /// the day it is made when an on-account payment is applied later.
+  appliedOn DateTime @map("applied_on") @db.Date
   createdAt DateTime @default(now()) @map("created_at")
 
   payment FinPayment    @relation(fields: [paymentId], references: [id], onDelete: Cascade)

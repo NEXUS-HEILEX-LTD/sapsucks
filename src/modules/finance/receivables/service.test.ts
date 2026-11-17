@@ -98,7 +98,7 @@ describe('receivables aging', () => {
     const query = vi.mocked(db.$queryRaw).mock.calls[0][0] as unknown as { sql: string; values: unknown[] };
     // Payments count when dated by the cutoff and not reversed by then; cancellations after the
     // cutoff do not remove the invoice from earlier periods; only open items come back.
-    expect(query.sql).toContain('payment."date" <= CAST(');
+    expect(query.sql).toContain('application."applied_on" <= CAST(');
     expect(query.sql).toContain('payment."reversed_at" IS NULL OR payment."reversed_at" >');
     expect(query.sql).toContain('NOT (document."status" = \'CANCELLED\' AND document."updated_at" <=');
     expect(query.sql).toContain('document."issue_date" < CAST(');

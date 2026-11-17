@@ -84,8 +84,8 @@ const LEDGERS = {
 
 /**
  * Open receivable or payable items as of a calendar day, computed in the database: documents
- * issued by that day and not cancelled by its end, less the payment applications whose payment is
- * dated by that day and was not reversed by its end. Calendar dates (issue and payment dates)
+ * issued by that day and not cancelled by its end, less the payment applications made by that day
+ * whose payment was not reversed by its end. Calendar dates (issue and payment dates)
  * compare with the day; instants (reversals, cancellations) with the end of the day in the
  * organization's time zone. Only items with a balance are returned, so settled history is never
  * loaded.
@@ -103,8 +103,10 @@ export async function openItemsAsOf(
   // Timestamp columns hold UTC wall-clock time; convert the instant to UTC whatever the session
   // time zone.
   const endOfLocalDay = Prisma.sql`(CAST(${endOfDayInTimeZone(day, timeZone).toISOString()} AS timestamptz) AT TIME ZONE 'UTC')`;
+  // An application counts from the day it was made (the payment date when made with the payment),
+  // so applying an on-account payment later does not change earlier periods.
   const applied = Prisma.sql`COALESCE(SUM(application."amount") FILTER (
-    WHERE payment."date" <= CAST(${dayParam} AS date)
+    WHERE application."applied_on" <= CAST(${dayParam} AS date)
       AND (payment."reversed_at" IS NULL OR payment."reversed_at" > ${endOfLocalDay})
   ), 0)`;
   return db.$queryRaw<OpenItem[]>(Prisma.sql`

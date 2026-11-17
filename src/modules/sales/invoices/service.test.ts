@@ -269,7 +269,7 @@ describe('InvoiceService', () => {
         accountId: 'cash',
         amount: 50,
         createdBy: actorId,
-        applications: { create: { invoiceId: 'invoice-1', amount: 50 } },
+        applications: { create: { invoiceId: 'invoice-1', amount: 50, appliedOn: expect.any(Date) } },
       }),
     });
     expect(tx.finArEntry.updateMany).toHaveBeenCalledWith({

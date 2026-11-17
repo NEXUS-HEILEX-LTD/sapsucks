@@ -2,7 +2,7 @@ import { Prisma, type PaymentType } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
 import { assertMoneyAmount, sumDecimals, toDecimal, type Decimal, type DecimalValue } from '@/shared/money';
-import { assertCustomer, assertVendor, type TransactionClient, writeAudit } from '@/shared/db/erp';
+import { assertCustomer, assertVendor, businessDateFor, type TransactionClient, writeAudit } from '@/shared/db/erp';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
 
 interface BasePaymentInput {
@@ -174,7 +174,7 @@ export class PaymentService {
         },
       });
       const applicationMap = aggregate(applications, 'invoiceId');
-      await this.applyToInvoices(tx, orgId, input.customerId, payment.id, applicationMap);
+      await this.applyToInvoices(tx, orgId, input.customerId, payment.id, applicationMap, payment.date);
       const accounts = await getAccountsByCode(tx, orgId, ['1100']);
       // The full amount leaves receivables; an unapplied remainder is a credit on the customer's account.
       await postJournal(tx, {
@@ -228,7 +228,7 @@ export class PaymentService {
         },
       });
       const applicationMap = aggregate(applications, 'billId');
-      await this.applyToBills(tx, orgId, input.vendorId, payment.id, applicationMap);
+      await this.applyToBills(tx, orgId, input.vendorId, payment.id, applicationMap, payment.date);
       const accounts = await getAccountsByCode(tx, orgId, ['2000']);
       // The full amount reduces payables; an unapplied remainder is a prepayment to the vendor.
       await postJournal(tx, {
@@ -278,6 +278,9 @@ export class PaymentService {
       if (payment.reversedAt) throw new DomainError('A reversed payment cannot be applied', 'CONFLICT');
       const { unappliedAmount } = withAllocation(payment);
       const applied = validateApplications(unappliedAmount, applications);
+      // Applied today (never before the payment's own date): earlier periods stay as reported.
+      const today = await businessDateFor(tx, orgId);
+      const appliedOn = today > payment.date ? today : payment.date;
       if (payment.type === 'CUSTOMER_PAYMENT') {
         if (applications.some((application) => !application.invoiceId || application.billId)) {
           throw new DomainError('A customer payment can only be applied to invoices');
@@ -287,7 +290,8 @@ export class PaymentService {
           orgId,
           payment.entityId,
           payment.id,
-          aggregate(applications as InvoiceApplicationInput[], 'invoiceId')
+          aggregate(applications as InvoiceApplicationInput[], 'invoiceId'),
+          appliedOn
         );
       } else {
         if (applications.some((application) => !application.billId || application.invoiceId)) {
@@ -298,7 +302,8 @@ export class PaymentService {
           orgId,
           payment.entityId,
           payment.id,
-          aggregate(applications as BillApplicationInput[], 'billId')
+          aggregate(applications as BillApplicationInput[], 'billId'),
+          appliedOn
         );
       }
       await writeAudit(tx, {
@@ -372,7 +377,8 @@ export class PaymentService {
     orgId: string,
     customerId: string,
     paymentId: string,
-    applicationMap: Map<string, Decimal>
+    applicationMap: Map<string, Decimal>,
+    appliedOn: Date
   ) {
     if (applicationMap.size === 0) return;
     const invoices = await tx.salesInvoice.findMany({
@@ -389,7 +395,7 @@ export class PaymentService {
       }
     }
     await tx.finPaymentApplication.createMany({
-      data: [...applicationMap.entries()].map(([invoiceId, amount]) => ({ paymentId, invoiceId, amount })),
+      data: [...applicationMap.entries()].map(([invoiceId, amount]) => ({ paymentId, invoiceId, amount, appliedOn })),
     });
     for (const invoice of invoices) {
       const applied = applicationMap.get(invoice.id)!;
@@ -414,7 +420,8 @@ export class PaymentService {
     orgId: string,
     vendorId: string,
     paymentId: string,
-    applicationMap: Map<string, Decimal>
+    applicationMap: Map<string, Decimal>,
+    appliedOn: Date
   ) {
     if (applicationMap.size === 0) return;
     const bills = await tx.purBill.findMany({
@@ -431,7 +438,7 @@ export class PaymentService {
       }
     }
     await tx.finPaymentApplication.createMany({
-      data: [...applicationMap.entries()].map(([billId, amount]) => ({ paymentId, billId, amount })),
+      data: [...applicationMap.entries()].map(([billId, amount]) => ({ paymentId, billId, amount, appliedOn })),
     });
     for (const bill of bills) {
       const applied = applicationMap.get(bill.id)!;

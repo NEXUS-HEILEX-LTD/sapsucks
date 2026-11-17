@@ -338,7 +338,7 @@ export class InvoiceService {
           method: 'MANUAL',
           date,
           createdBy: actorId,
-          applications: { create: { invoiceId: invoice.id, amount } },
+          applications: { create: { invoiceId: invoice.id, amount, appliedOn: date } },
         },
       });
       const paidAmount = invoice.paidAmount.plus(amount);

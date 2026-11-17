@@ -67,10 +67,12 @@ export const invoicesRouter = createTRPCRouter({
         overdue: z.boolean().optional(),
         search: z.string().optional(),
         ids: idsSchema,
+        sort: z.enum(['newest', 'dueDate']).optional(),
       })
     )
     .query(async ({ ctx, input }) => {
       return invoiceService.list(ctx.user.orgId, {
+        sort: input.sort,
         page: input.page,
         pageSize: input.pageSize,
         status: input.status,

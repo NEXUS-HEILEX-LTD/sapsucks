@@ -10,44 +10,9 @@ const trpcCalls = vi.hoisted(() => ({
   mutate: vi.fn(),
 }));
 
-// A tRPC proxy: any path resolves, and useQuery/useMutation delegate to the spies above.
-vi.mock('@/lib/trpc/client', async () => {
-  const { useState } = await import('react');
-  const make = (path: string[]): unknown => new Proxy(() => undefined, {
-    get(_target, property: string) {
-      if (property === 'useQuery') {
-        return (input: unknown, options?: { enabled?: boolean }) => trpcCalls.query(path.join('.'), input, options);
-      }
-      if (property === 'useMutation') {
-        // Mirrors React Query: errors are kept in state and onSuccess runs after success.
-        return (options?: { onSuccess?: (value: unknown) => unknown }) => {
-          const [error, setError] = useState<Error | null>(null);
-          const run = async (input: unknown) => {
-            try {
-              const value = await trpcCalls.mutate(path.join('.'), input);
-              setError(null);
-              await options?.onSuccess?.(value);
-              return value;
-            } catch (caught) {
-              setError(caught as Error);
-              throw caught;
-            }
-          };
-          return {
-            mutateAsync: run,
-            mutate: (input: unknown) => { run(input).catch(() => undefined); },
-            isPending: false,
-            error,
-            reset: () => setError(null),
-          };
-        };
-      }
-      if (property === 'useUtils') return () => ({ invalidate: async () => undefined });
-      return make([...path, property]);
-    },
-  });
-  return { trpc: make([]) };
-});
+vi.mock('@/lib/trpc/client', async () => ({
+  trpc: (await import('@/test/trpc-mock')).createTrpcProxy(trpcCalls),
+}));
 
 vi.mock('@/hooks/useAuth', () => ({
   useAuth: () => ({ user: { id: 'user-1', role: 'OWNER', permissions: ['*'] } }),

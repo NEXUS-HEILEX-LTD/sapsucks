@@ -1,7 +1,7 @@
 import { Prisma, type PaymentType } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
-import { assertMoneyAmount, sumDecimals, type Decimal, type DecimalValue } from '@/shared/money';
+import { assertMoneyAmount, sumDecimals, toDecimal, type Decimal, type DecimalValue } from '@/shared/money';
 import { assertCustomer, assertVendor, type TransactionClient, writeAudit } from '@/shared/db/erp';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
 
@@ -14,20 +14,33 @@ interface BasePaymentInput {
   notes?: string;
 }
 
+interface InvoiceApplicationInput {
+  invoiceId: string;
+  amount: DecimalValue;
+}
+
+interface BillApplicationInput {
+  billId: string;
+  amount: DecimalValue;
+}
+
 interface CustomerPaymentInput extends BasePaymentInput {
   customerId: string;
-  applications: Array<{ invoiceId: string; amount: DecimalValue }>;
+  /** May be empty or less than the amount: the remainder is held on account. */
+  applications?: InvoiceApplicationInput[];
 }
 
 interface VendorPaymentInput extends BasePaymentInput {
   vendorId: string;
-  applications: Array<{ billId: string; amount: DecimalValue }>;
+  /** May be empty or less than the amount: the remainder is held on account. */
+  applications?: BillApplicationInput[];
 }
 
 interface ListOptions {
   page: number;
   pageSize: number;
   type?: PaymentType;
+  entityId?: string;
   fromDate?: Date;
   toDate?: Date;
 }
@@ -35,23 +48,68 @@ interface ListOptions {
 const paymentInclude = {
   account: true,
   creator: { select: { id: true, name: true, email: true } },
-  applications: { include: { invoice: { include: { customer: true } }, bill: { include: { vendor: true } } } },
+  applications: {
+    include: { invoice: { include: { customer: true } }, bill: { include: { vendor: true } } },
+    orderBy: { createdAt: 'asc' as const },
+  },
 };
 
 const transactionOptions = {
   isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
 } as const;
 
-function validateApplications(amount: DecimalValue, applications: Array<{ amount: DecimalValue }>): Decimal {
-  const paymentAmount = assertMoneyAmount(amount, 'Payment amount');
-  if (applications.length === 0) throw new DomainError('At least one payment application is required');
+const OPEN_INVOICE_STATUSES = ['SENT', 'PARTIAL', 'OVERDUE'];
+const OPEN_BILL_STATUSES = ['RECEIVED', 'PARTIAL', 'OVERDUE'];
+
+/**
+ * Validates application amounts against the money still available to apply. The applications may
+ * total less than the available amount; the remainder stays on account.
+ */
+function validateApplications(available: Decimal, applications: Array<{ amount: DecimalValue }>): Decimal {
   const applied = sumDecimals(
     applications.map((application) => assertMoneyAmount(application.amount, 'Application amount'))
   );
-  if (!applied.equals(paymentAmount)) {
-    throw new DomainError('Payment applications must equal the payment amount');
+  if (applied.greaterThan(available)) {
+    throw new DomainError('Payment applications cannot exceed the amount available to apply');
   }
-  return paymentAmount;
+  return applied;
+}
+
+/** Sums repeated applications to the same document. */
+function aggregate<K extends string>(
+  items: Array<Record<K, string> & { amount: DecimalValue }>,
+  key: K
+): Map<string, Decimal> {
+  const result = new Map<string, Decimal>();
+  for (const item of items) result.set(item[key], sumDecimals([result.get(item[key]), item.amount]));
+  return result;
+}
+
+/** Adds the applied and the unapplied (on-account) amount of a payment to its record. */
+export function withAllocation<T extends { amount: Decimal; reversedAt: Date | null; applications: Array<{ amount: Decimal }> }>(
+  payment: T
+) {
+  const appliedAmount = sumDecimals(payment.applications.map((application) => application.amount));
+  const unappliedAmount = payment.reversedAt ? toDecimal(0) : payment.amount.minus(appliedAmount);
+  return { ...payment, appliedAmount, unappliedAmount };
+}
+
+/** Customer or vendor names for a page of payments (payments reference them by entityId). */
+async function partnerNames(orgId: string, payments: Array<{ type: PaymentType; entityId: string }>) {
+  const ids = (type: PaymentType) => [
+    ...new Set(payments.filter((payment) => payment.type === type).map((payment) => payment.entityId)),
+  ];
+  const customerIds = ids('CUSTOMER_PAYMENT');
+  const vendorIds = ids('VENDOR_PAYMENT');
+  const [customers, vendors] = await Promise.all([
+    customerIds.length
+      ? db.salesCustomer.findMany({ where: { orgId, id: { in: customerIds } }, select: { id: true, name: true } })
+      : Promise.resolve([]),
+    vendorIds.length
+      ? db.purVendor.findMany({ where: { orgId, id: { in: vendorIds } }, select: { id: true, name: true } })
+      : Promise.resolve([]),
+  ]);
+  return new Map([...customers, ...vendors].map((partner) => [partner.id, partner.name]));
 }
 
 export class PaymentService {
@@ -59,6 +117,7 @@ export class PaymentService {
     const where: Prisma.FinPaymentWhereInput = {
       orgId,
       ...(options.type ? { type: options.type } : {}),
+      ...(options.entityId ? { entityId: options.entityId } : {}),
       ...(options.fromDate || options.toDate
         ? { date: { ...(options.fromDate ? { gte: options.fromDate } : {}), ...(options.toDate ? { lte: options.toDate } : {}) } }
         : {}),
@@ -73,34 +132,33 @@ export class PaymentService {
       }),
       db.finPayment.count({ where }),
     ]);
-    return { data, total, page: options.page, pageSize: options.pageSize, totalPages: Math.ceil(total / options.pageSize) };
+    const names = await partnerNames(orgId, data);
+    return {
+      data: data.map((payment) => ({
+        ...withAllocation(payment),
+        partnerName: names.get(payment.entityId) ?? null,
+      })),
+      total,
+      page: options.page,
+      pageSize: options.pageSize,
+      totalPages: Math.ceil(total / options.pageSize),
+    };
   }
 
   async getById(orgId: string, id: string) {
     const payment = await db.finPayment.findFirst({ where: { id, orgId }, include: paymentInclude });
     if (!payment) throw new DomainError('Payment not found', 'NOT_FOUND');
-    return payment;
+    const names = await partnerNames(orgId, [payment]);
+    return { ...withAllocation(payment), partnerName: names.get(payment.entityId) ?? null };
   }
 
   async createCustomer(orgId: string, input: CustomerPaymentInput, actorId: string) {
-    const amount = validateApplications(input.amount, input.applications);
+    const amount = assertMoneyAmount(input.amount, 'Payment amount');
+    const applications = input.applications ?? [];
+    const applied = validateApplications(amount, applications);
     return db.$transaction(async (tx) => {
       await assertCustomer(tx, orgId, input.customerId);
       const accountId = await this.resolveCashAccount(tx, orgId, input.accountId);
-      const applicationMap = this.aggregate(input.applications, 'invoiceId');
-      const invoices = await tx.salesInvoice.findMany({
-        where: { id: { in: [...applicationMap.keys()] }, orgId, customerId: input.customerId },
-        include: { arEntries: true },
-      });
-      if (invoices.length !== applicationMap.size) throw new DomainError('One or more invoices were not found', 'NOT_FOUND');
-      for (const invoice of invoices) {
-        const applied = applicationMap.get(invoice.id)!;
-        const balance = invoice.total.minus(invoice.paidAmount);
-        if (applied.greaterThan(balance)) throw new DomainError(`Application exceeds balance for ${invoice.invoiceNumber}`);
-        if (!['SENT', 'PARTIAL', 'OVERDUE'].includes(invoice.status)) {
-          throw new DomainError(`Invoice ${invoice.invoiceNumber} is not open`, 'CONFLICT');
-        }
-      }
       const payment = await tx.finPayment.create({
         data: {
           orgId,
@@ -113,28 +171,12 @@ export class PaymentService {
           date: input.date,
           notes: input.notes,
           createdBy: actorId,
-          applications: {
-            create: [...applicationMap.entries()].map(([invoiceId, amount]) => ({ invoiceId, amount })),
-          },
         },
       });
-      for (const invoice of invoices) {
-        const applied = applicationMap.get(invoice.id)!;
-        const paidAmount = invoice.paidAmount.plus(applied);
-        const paid = paidAmount.greaterThanOrEqualTo(invoice.total);
-        await tx.salesInvoice.update({
-          where: { id: invoice.id },
-          data: { paidAmount, status: paid ? 'PAID' : 'PARTIAL', paidAt: paid ? new Date() : null },
-        });
-        const updatedAr = await tx.finArEntry.updateMany({
-          where: { orgId, invoiceId: invoice.id, balance: { gte: applied } },
-          data: { balance: { decrement: applied } },
-        });
-        if (updatedAr.count !== 1) {
-          throw new DomainError(`Receivable balance changed for ${invoice.invoiceNumber}; retry the payment`, 'CONFLICT');
-        }
-      }
+      const applicationMap = aggregate(applications, 'invoiceId');
+      await this.applyToInvoices(tx, orgId, input.customerId, payment.id, applicationMap);
       const accounts = await getAccountsByCode(tx, orgId, ['1100']);
+      // The full amount leaves receivables; an unapplied remainder is a credit on the customer's account.
       await postJournal(tx, {
         orgId,
         createdBy: actorId,
@@ -153,31 +195,24 @@ export class PaymentService {
         entityType: 'FinPayment',
         entityId: payment.id,
         action: 'CREATE_CUSTOMER_PAYMENT',
-        newValues: { amount: amount.toNumber(), applicationCount: applicationMap.size },
+        newValues: {
+          amount: amount.toNumber(),
+          applied: applied.toNumber(),
+          unapplied: amount.minus(applied).toNumber(),
+          applicationCount: applicationMap.size,
+        },
       });
-      return tx.finPayment.findUniqueOrThrow({ where: { id: payment.id }, include: paymentInclude });
+      return withAllocation(await tx.finPayment.findUniqueOrThrow({ where: { id: payment.id }, include: paymentInclude }));
     }, transactionOptions);
   }
 
   async createVendor(orgId: string, input: VendorPaymentInput, actorId: string) {
-    const amount = validateApplications(input.amount, input.applications);
+    const amount = assertMoneyAmount(input.amount, 'Payment amount');
+    const applications = input.applications ?? [];
+    const applied = validateApplications(amount, applications);
     return db.$transaction(async (tx) => {
       await assertVendor(tx, orgId, input.vendorId);
       const accountId = await this.resolveCashAccount(tx, orgId, input.accountId);
-      const applicationMap = this.aggregate(input.applications, 'billId');
-      const bills = await tx.purBill.findMany({
-        where: { id: { in: [...applicationMap.keys()] }, orgId, vendorId: input.vendorId },
-        include: { apEntries: true },
-      });
-      if (bills.length !== applicationMap.size) throw new DomainError('One or more bills were not found', 'NOT_FOUND');
-      for (const bill of bills) {
-        const applied = applicationMap.get(bill.id)!;
-        const balance = bill.total.minus(bill.paidAmount);
-        if (applied.greaterThan(balance)) throw new DomainError(`Application exceeds balance for ${bill.billNumber}`);
-        if (!['RECEIVED', 'PARTIAL', 'OVERDUE'].includes(bill.status)) {
-          throw new DomainError(`Bill ${bill.billNumber} is not open`, 'CONFLICT');
-        }
-      }
       const payment = await tx.finPayment.create({
         data: {
           orgId,
@@ -190,28 +225,12 @@ export class PaymentService {
           date: input.date,
           notes: input.notes,
           createdBy: actorId,
-          applications: {
-            create: [...applicationMap.entries()].map(([billId, amount]) => ({ billId, amount })),
-          },
         },
       });
-      for (const bill of bills) {
-        const applied = applicationMap.get(bill.id)!;
-        const paidAmount = bill.paidAmount.plus(applied);
-        const paid = paidAmount.greaterThanOrEqualTo(bill.total);
-        await tx.purBill.update({
-          where: { id: bill.id },
-          data: { paidAmount, status: paid ? 'PAID' : 'PARTIAL', paidAt: paid ? new Date() : null },
-        });
-        const updatedAp = await tx.finApEntry.updateMany({
-          where: { orgId, billId: bill.id, balance: { gte: applied } },
-          data: { balance: { decrement: applied } },
-        });
-        if (updatedAp.count !== 1) {
-          throw new DomainError(`Payable balance changed for ${bill.billNumber}; retry the payment`, 'CONFLICT');
-        }
-      }
+      const applicationMap = aggregate(applications, 'billId');
+      await this.applyToBills(tx, orgId, input.vendorId, payment.id, applicationMap);
       const accounts = await getAccountsByCode(tx, orgId, ['2000']);
+      // The full amount reduces payables; an unapplied remainder is a prepayment to the vendor.
       await postJournal(tx, {
         orgId,
         createdBy: actorId,
@@ -230,9 +249,71 @@ export class PaymentService {
         entityType: 'FinPayment',
         entityId: payment.id,
         action: 'CREATE_VENDOR_PAYMENT',
-        newValues: { amount: amount.toNumber(), applicationCount: applicationMap.size },
+        newValues: {
+          amount: amount.toNumber(),
+          applied: applied.toNumber(),
+          unapplied: amount.minus(applied).toNumber(),
+          applicationCount: applicationMap.size,
+        },
       });
-      return tx.finPayment.findUniqueOrThrow({ where: { id: payment.id }, include: paymentInclude });
+      return withAllocation(await tx.finPayment.findUniqueOrThrow({ where: { id: payment.id }, include: paymentInclude }));
+    }, transactionOptions);
+  }
+
+  /**
+   * Applies the unapplied (on-account) part of an existing payment to open documents of the same
+   * customer or vendor. The cash journal already moved the full amount through AR or AP, so only
+   * the documents and their sub-ledger balances change.
+   */
+  async apply(
+    orgId: string,
+    paymentId: string,
+    applications: Array<{ invoiceId?: string; billId?: string; amount: DecimalValue }>,
+    actorId: string
+  ) {
+    if (applications.length === 0) throw new DomainError('Choose at least one document to apply the payment to');
+    return db.$transaction(async (tx) => {
+      const payment = await tx.finPayment.findFirst({ where: { id: paymentId, orgId }, include: paymentInclude });
+      if (!payment) throw new DomainError('Payment not found', 'NOT_FOUND');
+      if (payment.reversedAt) throw new DomainError('A reversed payment cannot be applied', 'CONFLICT');
+      const { unappliedAmount } = withAllocation(payment);
+      const applied = validateApplications(unappliedAmount, applications);
+      if (payment.type === 'CUSTOMER_PAYMENT') {
+        if (applications.some((application) => !application.invoiceId || application.billId)) {
+          throw new DomainError('A customer payment can only be applied to invoices');
+        }
+        await this.applyToInvoices(
+          tx,
+          orgId,
+          payment.entityId,
+          payment.id,
+          aggregate(applications as InvoiceApplicationInput[], 'invoiceId')
+        );
+      } else {
+        if (applications.some((application) => !application.billId || application.invoiceId)) {
+          throw new DomainError('A vendor payment can only be applied to bills');
+        }
+        await this.applyToBills(
+          tx,
+          orgId,
+          payment.entityId,
+          payment.id,
+          aggregate(applications as BillApplicationInput[], 'billId')
+        );
+      }
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'FinPayment',
+        entityId: payment.id,
+        action: 'APPLY',
+        newValues: {
+          applied: applied.toNumber(),
+          unappliedBefore: unappliedAmount.toNumber(),
+          unappliedAfter: unappliedAmount.minus(applied).toNumber(),
+        },
+      });
+      return withAllocation(await tx.finPayment.findUniqueOrThrow({ where: { id: payment.id }, include: paymentInclude }));
     }, transactionOptions);
   }
 
@@ -282,16 +363,92 @@ export class PaymentService {
         action: 'REVERSE',
         newValues: { reason },
       });
-      return updated;
+      return withAllocation(updated);
     }, transactionOptions);
   }
 
-  private aggregate<T extends Record<K, string> & { amount: DecimalValue }, K extends keyof T>(items: T[], key: K) {
-    const result = new Map<string, Decimal>();
-    for (const item of items) {
-      result.set(item[key], sumDecimals([result.get(item[key]), item.amount]));
+  private async applyToInvoices(
+    tx: TransactionClient,
+    orgId: string,
+    customerId: string,
+    paymentId: string,
+    applicationMap: Map<string, Decimal>
+  ) {
+    if (applicationMap.size === 0) return;
+    const invoices = await tx.salesInvoice.findMany({
+      where: { id: { in: [...applicationMap.keys()] }, orgId, customerId },
+      include: { arEntries: true },
+    });
+    if (invoices.length !== applicationMap.size) throw new DomainError('One or more invoices were not found', 'NOT_FOUND');
+    for (const invoice of invoices) {
+      const applied = applicationMap.get(invoice.id)!;
+      const balance = invoice.total.minus(invoice.paidAmount);
+      if (applied.greaterThan(balance)) throw new DomainError(`Application exceeds balance for ${invoice.invoiceNumber}`);
+      if (!OPEN_INVOICE_STATUSES.includes(invoice.status)) {
+        throw new DomainError(`Invoice ${invoice.invoiceNumber} is not open`, 'CONFLICT');
+      }
     }
-    return result;
+    await tx.finPaymentApplication.createMany({
+      data: [...applicationMap.entries()].map(([invoiceId, amount]) => ({ paymentId, invoiceId, amount })),
+    });
+    for (const invoice of invoices) {
+      const applied = applicationMap.get(invoice.id)!;
+      const paidAmount = invoice.paidAmount.plus(applied);
+      const paid = paidAmount.greaterThanOrEqualTo(invoice.total);
+      await tx.salesInvoice.update({
+        where: { id: invoice.id },
+        data: { paidAmount, status: paid ? 'PAID' : 'PARTIAL', paidAt: paid ? new Date() : null },
+      });
+      const updatedAr = await tx.finArEntry.updateMany({
+        where: { orgId, invoiceId: invoice.id, balance: { gte: applied } },
+        data: { balance: { decrement: applied } },
+      });
+      if (updatedAr.count !== 1) {
+        throw new DomainError(`Receivable balance changed for ${invoice.invoiceNumber}; retry the payment`, 'CONFLICT');
+      }
+    }
+  }
+
+  private async applyToBills(
+    tx: TransactionClient,
+    orgId: string,
+    vendorId: string,
+    paymentId: string,
+    applicationMap: Map<string, Decimal>
+  ) {
+    if (applicationMap.size === 0) return;
+    const bills = await tx.purBill.findMany({
+      where: { id: { in: [...applicationMap.keys()] }, orgId, vendorId },
+      include: { apEntries: true },
+    });
+    if (bills.length !== applicationMap.size) throw new DomainError('One or more bills were not found', 'NOT_FOUND');
+    for (const bill of bills) {
+      const applied = applicationMap.get(bill.id)!;
+      const balance = bill.total.minus(bill.paidAmount);
+      if (applied.greaterThan(balance)) throw new DomainError(`Application exceeds balance for ${bill.billNumber}`);
+      if (!OPEN_BILL_STATUSES.includes(bill.status)) {
+        throw new DomainError(`Bill ${bill.billNumber} is not open`, 'CONFLICT');
+      }
+    }
+    await tx.finPaymentApplication.createMany({
+      data: [...applicationMap.entries()].map(([billId, amount]) => ({ paymentId, billId, amount })),
+    });
+    for (const bill of bills) {
+      const applied = applicationMap.get(bill.id)!;
+      const paidAmount = bill.paidAmount.plus(applied);
+      const paid = paidAmount.greaterThanOrEqualTo(bill.total);
+      await tx.purBill.update({
+        where: { id: bill.id },
+        data: { paidAmount, status: paid ? 'PAID' : 'PARTIAL', paidAt: paid ? new Date() : null },
+      });
+      const updatedAp = await tx.finApEntry.updateMany({
+        where: { orgId, billId: bill.id, balance: { gte: applied } },
+        data: { balance: { decrement: applied } },
+      });
+      if (updatedAp.count !== 1) {
+        throw new DomainError(`Payable balance changed for ${bill.billNumber}; retry the payment`, 'CONFLICT');
+      }
+    }
   }
 
   private async resolveCashAccount(tx: TransactionClient, orgId: string, accountId?: string) {

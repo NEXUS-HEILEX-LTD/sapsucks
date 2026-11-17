@@ -636,6 +636,118 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect((await caller.sales.invoices.getById({ id: invoiceIds[1] })).status).toBe('PAID');
   });
 
+  it('splits payments across documents, holds the rest on account and applies it later', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-payments-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Payments Owner',
+      orgName: `Payments Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const warehouse = await caller.inventory.warehouses.create({ code: `PY-${runId.slice(0, 8)}`, name: 'Payments WH' });
+    const product = await caller.inventory.products.create({ sku: `PY-${runId}`, name: 'Payable Widget' });
+    const customer = await caller.sales.customers.create({ name: 'Paying Customer' });
+    const vendor = await caller.purchasing.vendors.create({ code: `PYV-${runId.slice(0, 8)}`, name: 'Paid Vendor' });
+    await caller.inventory.stock.adjust({ warehouseId: warehouse.id, productId: product.id, quantity: 10, type: 'IN' });
+    const dueDate = new Date(Date.now() + 20 * 86_400_000);
+    const issueInvoice = async (unitPrice: number) => {
+      const order = await caller.sales.orders.create({
+        customerId: customer.id,
+        warehouseId: warehouse.id,
+        lines: [{ productId: product.id, quantity: 1, unitPrice }],
+      });
+      await caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' });
+      await caller.sales.orders.updateStatus({ id: order.id, status: 'SHIPPED' });
+      const invoice = await caller.sales.invoices.createFromOrder({ orderId: order.id, dueDate });
+      await caller.sales.invoices.updateStatus({ id: invoice.id, status: 'SENT' });
+      return invoice;
+    };
+    const first = await issueInvoice(30);
+    const second = await issueInvoice(50);
+    const balanceOf = async (code: string) =>
+      (await caller.finance.reports.trialBalance({})).rows.find((row) => row.code === code)!.balance.toFixed(2);
+
+    const receipt = await caller.finance.payments.createCustomer({
+      customerId: customer.id,
+      amount: 100,
+      method: 'ACH',
+      date: new Date(),
+      applications: [
+        { invoiceId: first.id, amount: 30 },
+        { invoiceId: second.id, amount: 40 },
+      ],
+    });
+    expect(receipt.appliedAmount.toFixed(2)).toBe('70.00');
+    expect(receipt.unappliedAmount.toFixed(2)).toBe('30.00');
+    expect((await caller.sales.invoices.getById({ id: first.id })).status).toBe('PAID');
+    expect((await caller.sales.invoices.getById({ id: second.id })).status).toBe('PARTIAL');
+    // Receivables (1100) hold 80 invoiced less 100 received: a 20 credit, which is the
+    // 10 still open on the second invoice less the 30 held on account.
+    expect(await balanceOf('1100')).toBe('-20.00');
+
+    const applied = await caller.finance.payments.applyToDocuments({
+      id: receipt.id,
+      applications: [{ invoiceId: second.id, amount: 10 }],
+    });
+    expect(applied.unappliedAmount.toFixed(2)).toBe('20.00');
+    expect((await caller.sales.invoices.getById({ id: second.id })).status).toBe('PAID');
+    expect(await balanceOf('1100')).toBe('-20.00');
+    await expect(caller.finance.payments.applyToDocuments({
+      id: receipt.id,
+      applications: [{ invoiceId: second.id, amount: 0.01 }],
+    })).rejects.toThrow('Application exceeds balance');
+
+    // A vendor prepayment held fully on account, later applied to a bill.
+    const prepayment = await caller.finance.payments.createVendor({
+      vendorId: vendor.id,
+      amount: 25,
+      method: 'WIRE',
+      date: new Date(),
+    });
+    expect(prepayment.unappliedAmount.toFixed(2)).toBe('25.00');
+    const purchaseOrder = await caller.purchasing.purchaseOrders.create({
+      vendorId: vendor.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: product.id, quantity: 2, unitCost: 5 }],
+    });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'PENDING' });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: purchaseOrder.id, status: 'APPROVED' });
+    await caller.purchasing.receipts.create({
+      orderId: purchaseOrder.id,
+      lines: [{ orderLineId: purchaseOrder.lines[0].id, quantity: 2 }],
+    });
+    const bill = await caller.purchasing.bills.create({
+      vendorId: vendor.id,
+      orderId: purchaseOrder.id,
+      billNumber: `PY-${runId}`,
+      dueDate,
+      lines: [{ orderLineId: purchaseOrder.lines[0].id, quantity: 2, unitCost: 5 }],
+    });
+    await expect(caller.finance.payments.applyToDocuments({
+      id: prepayment.id,
+      applications: [{ invoiceId: first.id, amount: 1 }],
+    })).rejects.toThrow('can only be applied to bills');
+    const appliedPrepayment = await caller.finance.payments.applyToDocuments({
+      id: prepayment.id,
+      applications: [{ billId: bill.id, amount: 10 }],
+    });
+    expect(appliedPrepayment.unappliedAmount.toFixed(2)).toBe('15.00');
+    expect((await caller.purchasing.bills.getById({ id: bill.id })).status).toBe('PAID');
+    expect(await balanceOf('2000')).toBe('-15.00');
+
+    // Paging, and reversing the split customer payment re-opens every invoice it paid.
+    const secondPage = await caller.finance.payments.list({ page: 2, pageSize: 1 });
+    expect(secondPage).toMatchObject({ total: 2, totalPages: 2 });
+    expect(secondPage.data).toHaveLength(1);
+    await caller.finance.payments.reverse({ id: receipt.id, reason: 'Bank return' });
+    expect((await caller.sales.invoices.getById({ id: first.id })).status).toBe('SENT');
+    expect((await caller.sales.invoices.getById({ id: second.id })).status).toBe('SENT');
+    expect(await balanceOf('1100')).toBe('80.00');
+    expect((await caller.finance.payments.getById({ id: receipt.id })).unappliedAmount.toFixed(2)).toBe('0.00');
+  });
+
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

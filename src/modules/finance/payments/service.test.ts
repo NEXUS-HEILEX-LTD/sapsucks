@@ -16,6 +16,7 @@ const { tx } = vi.hoisted(() => ({
     salesInvoice: { findMany: vi.fn(), update: vi.fn(), findUniqueOrThrow: vi.fn() },
     purBill: { findMany: vi.fn(), update: vi.fn(), findUniqueOrThrow: vi.fn() },
     finPayment: { create: vi.fn(), findUniqueOrThrow: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
+    finPaymentApplication: { createMany: vi.fn() },
     finArEntry: { update: vi.fn(), updateMany: vi.fn() },
     finApEntry: { update: vi.fn(), updateMany: vi.fn() },
     finJournal: { findFirst: vi.fn() },
@@ -27,6 +28,8 @@ vi.mock('@/shared/db/client', () => ({
   db: {
     $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
     finPayment: { findMany: vi.fn(), count: vi.fn(), findFirst: vi.fn() },
+    salesCustomer: { findMany: vi.fn() },
+    purVendor: { findMany: vi.fn() },
   },
 }));
 vi.mock('@/shared/db/erp', () => erp);
@@ -35,6 +38,15 @@ vi.mock('@/modules/finance/posting', () => posting);
 import { db } from '@/shared/db/client';
 import { PaymentService } from './service';
 import { prismaDecimals } from '@/test/decimals';
+
+function paymentRecord(id: string, amount = 0, applied: number[] = []) {
+  return prismaDecimals({
+    id,
+    amount,
+    reversedAt: null,
+    applications: applied.map((value) => ({ amount: value })),
+  });
+}
 
 describe('PaymentService', () => {
   const orgId = 'org-a';
@@ -74,7 +86,7 @@ describe('PaymentService', () => {
       { id: 'invoice-2', invoiceNumber: 'INV-2', total: 0.2, paidAmount: 0, status: 'SENT', arEntries: [] },
     ]));
     tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
-    tx.finPayment.findUniqueOrThrow.mockResolvedValue({ id: 'payment-1' });
+    tx.finPayment.findUniqueOrThrow.mockResolvedValue(paymentRecord('payment-1'));
     tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
 
     // 0.1 + 0.2 is 0.30000000000000004 in binary floating point.
@@ -98,18 +110,152 @@ describe('PaymentService', () => {
     });
   });
 
-  it('rejects applications that do not equal the payment before starting database work', async () => {
+  it('rejects applications that exceed the payment before starting database work', async () => {
     await expect(
       service.createCustomer(
         orgId,
         {
           customerId: 'customer-1', amount: 100, method: 'ACH', date,
-          applications: [{ invoiceId: 'invoice-1', amount: 99 }],
+          applications: [{ invoiceId: 'invoice-1', amount: 60 }, { invoiceId: 'invoice-2', amount: 40.01 }],
         },
         actorId
       )
-    ).rejects.toThrow('Payment applications must equal');
+    ).rejects.toThrow('Payment applications cannot exceed the amount available to apply');
     expect(erp.assertCustomer).not.toHaveBeenCalled();
+  });
+
+  it('applies one payment across several invoices and holds the rest on account', async () => {
+    tx.salesInvoice.findMany.mockResolvedValue(prismaDecimals([
+      { id: 'invoice-1', invoiceNumber: 'INV-1', total: 30, paidAmount: 0, status: 'OVERDUE', arEntries: [] },
+      { id: 'invoice-2', invoiceNumber: 'INV-2', total: 50, paidAmount: 10, status: 'PARTIAL', arEntries: [] },
+    ]));
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
+    tx.finPayment.findUniqueOrThrow.mockResolvedValue(paymentRecord('payment-1', 100, [30, 40]));
+    tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
+
+    const result = await service.createCustomer(
+      orgId,
+      {
+        customerId: 'customer-1', amount: 100, method: 'ACH', date,
+        applications: [
+          { invoiceId: 'invoice-1', amount: 30 },
+          { invoiceId: 'invoice-2', amount: 40 },
+        ],
+      },
+      actorId
+    );
+
+    expect(tx.finPaymentApplication.createMany).toHaveBeenCalledWith({
+      data: [
+        { paymentId: 'payment-1', invoiceId: 'invoice-1', amount: 30 },
+        { paymentId: 'payment-1', invoiceId: 'invoice-2', amount: 40 },
+      ],
+    });
+    expect(tx.salesInvoice.update).toHaveBeenCalledWith({
+      where: { id: 'invoice-1' },
+      data: { paidAmount: 30, status: 'PAID', paidAt: expect.any(Date) },
+    });
+    expect(tx.salesInvoice.update).toHaveBeenCalledWith({
+      where: { id: 'invoice-2' },
+      data: { paidAmount: 50, status: 'PAID', paidAt: expect.any(Date) },
+    });
+    // The whole amount leaves receivables; 30 remains as a credit on account.
+    expect(posting.postJournal).toHaveBeenCalledWith(tx, expect.objectContaining({
+      lines: [
+        { accountId: 'cash', debit: 100, description: 'Cash received' },
+        { accountId: 'ar', credit: 100, description: 'Accounts receivable' },
+      ],
+    }));
+    expect(result).toMatchObject({ appliedAmount: 70, unappliedAmount: 30 });
+    expect(erp.writeAudit).toHaveBeenCalledWith(tx, expect.objectContaining({
+      newValues: expect.objectContaining({ applied: 70, unapplied: 30 }),
+    }));
+  });
+
+  it('records a payment fully on account when no document is chosen', async () => {
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-3' });
+    tx.finPayment.findUniqueOrThrow.mockResolvedValue(paymentRecord('payment-3', 25));
+
+    const result = await service.createVendor(
+      orgId,
+      { vendorId: 'vendor-1', amount: 25, method: 'WIRE', date },
+      actorId
+    );
+
+    expect(tx.purBill.findMany).not.toHaveBeenCalled();
+    expect(tx.finPaymentApplication.createMany).not.toHaveBeenCalled();
+    expect(posting.postJournal).toHaveBeenCalledWith(tx, expect.objectContaining({
+      lines: [
+        { accountId: 'ap', debit: 25, description: 'Accounts payable' },
+        { accountId: 'cash', credit: 25, description: 'Cash paid' },
+      ],
+    }));
+    expect(result).toMatchObject({ appliedAmount: 0, unappliedAmount: 25 });
+  });
+
+  describe('applying an on-account payment later', () => {
+    it('applies the unapplied remainder to open invoices without a new journal', async () => {
+      tx.finPayment.findFirst.mockResolvedValue({
+        ...paymentRecord('payment-1', 100, [30]),
+        type: 'CUSTOMER_PAYMENT',
+        entityId: 'customer-1',
+      });
+      tx.salesInvoice.findMany.mockResolvedValue(prismaDecimals([
+        { id: 'invoice-3', invoiceNumber: 'INV-3', total: 90, paidAmount: 0, status: 'SENT', arEntries: [] },
+      ]));
+      tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
+      tx.finPayment.findUniqueOrThrow.mockResolvedValue(paymentRecord('payment-1', 100, [30, 70]));
+
+      const result = await service.apply(orgId, 'payment-1', [{ invoiceId: 'invoice-3', amount: 70 }], actorId);
+
+      expect(tx.salesInvoice.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: { in: ['invoice-3'] }, orgId, customerId: 'customer-1' },
+      }));
+      expect(tx.salesInvoice.update).toHaveBeenCalledWith({
+        where: { id: 'invoice-3' },
+        data: { paidAmount: 70, status: 'PARTIAL', paidAt: null },
+      });
+      expect(posting.postJournal).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ unappliedAmount: 0 });
+      expect(erp.writeAudit).toHaveBeenCalledWith(tx, expect.objectContaining({
+        action: 'APPLY',
+        newValues: { applied: 70, unappliedBefore: 70, unappliedAfter: 0 },
+      }));
+    });
+
+    it('cannot apply more than the unapplied remainder', async () => {
+      tx.finPayment.findFirst.mockResolvedValue({
+        ...paymentRecord('payment-1', 100, [30]),
+        type: 'CUSTOMER_PAYMENT',
+        entityId: 'customer-1',
+      });
+
+      await expect(
+        service.apply(orgId, 'payment-1', [{ invoiceId: 'invoice-3', amount: 70.01 }], actorId)
+      ).rejects.toThrow('cannot exceed the amount available to apply');
+      expect(tx.salesInvoice.findMany).not.toHaveBeenCalled();
+    });
+
+    it('keeps reversed payments and the wrong document type out', async () => {
+      tx.finPayment.findFirst.mockResolvedValueOnce({
+        ...paymentRecord('payment-1', 100),
+        reversedAt: new Date(),
+        type: 'CUSTOMER_PAYMENT',
+        entityId: 'customer-1',
+      });
+      await expect(
+        service.apply(orgId, 'payment-1', [{ invoiceId: 'invoice-3', amount: 1 }], actorId)
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+      tx.finPayment.findFirst.mockResolvedValueOnce({
+        ...paymentRecord('payment-2', 100),
+        type: 'VENDOR_PAYMENT',
+        entityId: 'vendor-1',
+      });
+      await expect(
+        service.apply(orgId, 'payment-2', [{ invoiceId: 'invoice-3', amount: 1 }], actorId)
+      ).rejects.toThrow('can only be applied to bills');
+    });
   });
 
   it('aggregates invoice applications, enforces tenant ownership, and posts customer cash', async () => {
@@ -120,7 +266,7 @@ describe('PaymentService', () => {
       },
     ]));
     tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
-    tx.finPayment.findUniqueOrThrow.mockResolvedValue(prismaDecimals({ id: 'payment-1', amount: 80 }));
+    tx.finPayment.findUniqueOrThrow.mockResolvedValue(paymentRecord('payment-1', 80, [80]));
     tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
 
     const result = await service.createCustomer(
@@ -149,8 +295,10 @@ describe('PaymentService', () => {
         accountId: 'cash',
         amount: 80,
         createdBy: actorId,
-        applications: { create: [{ invoiceId: 'invoice-1', amount: 80 }] },
       }),
+    });
+    expect(tx.finPaymentApplication.createMany).toHaveBeenCalledWith({
+      data: [{ paymentId: 'payment-1', invoiceId: 'invoice-1', amount: 80 }],
     });
     expect(tx.salesInvoice.update).toHaveBeenCalledWith({
       where: { id: 'invoice-1' },
@@ -178,7 +326,7 @@ describe('PaymentService', () => {
       { id: 'invoice-1', invoiceNumber: 'INV-1', total: 20, paidAmount: 0, status: 'SENT', arEntries: [] },
     ]));
     tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
-    tx.finPayment.findUniqueOrThrow.mockResolvedValue({ id: 'payment-1' });
+    tx.finPayment.findUniqueOrThrow.mockResolvedValue(paymentRecord('payment-1'));
     tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
 
     await service.createCustomer(
@@ -205,6 +353,7 @@ describe('PaymentService', () => {
 
   it('rejects missing or cross-tenant invoice applications', async () => {
     tx.salesInvoice.findMany.mockResolvedValue([]);
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
 
     await expect(
       service.createCustomer(
@@ -216,10 +365,12 @@ describe('PaymentService', () => {
         actorId
       )
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    expect(tx.finPayment.create).not.toHaveBeenCalled();
+    expect(tx.finPaymentApplication.createMany).not.toHaveBeenCalled();
+    expect(posting.postJournal).not.toHaveBeenCalled();
   });
 
   it('rejects applying more than an invoice balance', async () => {
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
     tx.salesInvoice.findMany.mockResolvedValue(prismaDecimals([
       { id: 'invoice-1', invoiceNumber: 'INV-1', total: 100, paidAmount: 90, status: 'PARTIAL', arEntries: [] },
     ]));
@@ -241,7 +392,7 @@ describe('PaymentService', () => {
       { id: 'bill-1', billNumber: 'BILL-1', total: 75, paidAmount: 0, status: 'RECEIVED', apEntries: [] },
     ]));
     tx.finPayment.create.mockResolvedValue({ id: 'payment-2' });
-    tx.finPayment.findUniqueOrThrow.mockResolvedValue({ id: 'payment-2' });
+    tx.finPayment.findUniqueOrThrow.mockResolvedValue(paymentRecord('payment-2'));
     tx.finApEntry.updateMany.mockResolvedValue({ count: 1 });
 
     await service.createVendor(
@@ -281,7 +432,7 @@ describe('PaymentService', () => {
     }));
     tx.salesInvoice.findUniqueOrThrow.mockResolvedValue(prismaDecimals({ id: 'invoice-1', paidAmount: 50 }));
     tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1' });
-    tx.finPayment.update.mockResolvedValue(prismaDecimals({ id: 'payment-1', reversedAt: new Date() }));
+    tx.finPayment.update.mockResolvedValue({ ...paymentRecord('payment-1', 50, [50]), reversedAt: new Date() });
 
     await service.reverse(orgId, 'payment-1', 'Chargeback', actorId);
 
@@ -326,5 +477,27 @@ describe('PaymentService', () => {
     expect(db.finPayment.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'payment-from-org-b', orgId } })
     );
+  });
+
+  it('lists payments with their partner and on-account amounts', async () => {
+    vi.mocked(db.finPayment.findMany).mockResolvedValue(prismaDecimals([
+      { id: 'p-1', type: 'CUSTOMER_PAYMENT', entityId: 'customer-1', amount: 100, reversedAt: null, applications: [{ amount: 60 }] },
+      { id: 'p-2', type: 'VENDOR_PAYMENT', entityId: 'vendor-1', amount: 40, reversedAt: null, applications: [] },
+    ]) as never);
+    vi.mocked(db.finPayment.count).mockResolvedValue(2);
+    vi.mocked(db.salesCustomer.findMany).mockResolvedValue([{ id: 'customer-1', name: 'Northwind' }] as never);
+    vi.mocked(db.purVendor.findMany).mockResolvedValue([{ id: 'vendor-1', name: 'Acme Supply' }] as never);
+
+    const result = await service.list(orgId, { page: 2, pageSize: 2, entityId: undefined });
+
+    expect(db.finPayment.findMany).toHaveBeenCalledWith(expect.objectContaining({ skip: 2, take: 2 }));
+    expect(db.salesCustomer.findMany).toHaveBeenCalledWith({
+      where: { orgId, id: { in: ['customer-1'] } },
+      select: { id: true, name: true },
+    });
+    expect(result.data.map((row) => [row.partnerName, row.appliedAmount, row.unappliedAmount])).toEqual([
+      ['Northwind', 60, 40],
+      ['Acme Supply', 0, 40],
+    ]);
   });
 });

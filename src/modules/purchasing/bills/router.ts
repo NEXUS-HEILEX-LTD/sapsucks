@@ -59,6 +59,7 @@ export const billsRouter = createTRPCRouter({
         vendorId: z.string().optional(),
         search: searchSchema,
         ids: idsSchema,
+        sort: z.enum(['newest', 'dueDate']).optional(),
       })
     )
     .query(({ ctx, input }) => billService.list(ctx.user.orgId, input)),

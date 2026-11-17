@@ -18,6 +18,7 @@ export const paymentsRouter = createTRPCRouter({
       page: z.number().int().min(1).default(1),
       pageSize: z.number().int().min(1).max(100).default(20),
       type: z.enum(['CUSTOMER_PAYMENT', 'VENDOR_PAYMENT']).optional(),
+      entityId: z.string().optional(),
       fromDate: z.date().optional(),
       toDate: z.date().optional(),
     }))
@@ -29,16 +30,31 @@ export const paymentsRouter = createTRPCRouter({
     .input(z.object({
       ...base,
       customerId: z.string(),
-      applications: z.array(z.object({ invoiceId: z.string(), amount: z.number().positive() })).min(1),
+      // Applications may total less than the amount; the rest is held on account.
+      applications: z.array(z.object({ invoiceId: z.string(), amount: z.number().positive() })).max(100).default([]),
     }))
     .mutation(({ ctx, input }) => service.createCustomer(ctx.user.orgId, input, ctx.user.id)),
   createVendor: permissionProcedure('finance.payments.create')
     .input(z.object({
       ...base,
       vendorId: z.string(),
-      applications: z.array(z.object({ billId: z.string(), amount: z.number().positive() })).min(1),
+      // Applications may total less than the amount; the rest is held on account.
+      applications: z.array(z.object({ billId: z.string(), amount: z.number().positive() })).max(100).default([]),
     }))
     .mutation(({ ctx, input }) => service.createVendor(ctx.user.orgId, input, ctx.user.id)),
+  // `apply` is reserved by tRPC routers.
+  applyToDocuments: permissionProcedure('finance.payments.apply')
+    .input(z.object({
+      id: z.string(),
+      applications: z.array(z.object({
+        invoiceId: z.string().optional(),
+        billId: z.string().optional(),
+        amount: z.number().positive(),
+      }).refine((application) => Boolean(application.invoiceId) !== Boolean(application.billId), {
+        message: 'Apply each amount to exactly one invoice or bill',
+      })).min(1).max(100),
+    }))
+    .mutation(({ ctx, input }) => service.apply(ctx.user.orgId, input.id, input.applications, ctx.user.id)),
   reverse: permissionProcedure('finance.payments.reverse')
     .input(z.object({ id: z.string(), reason: z.string().min(1) }))
     .mutation(({ ctx, input }) => service.reverse(ctx.user.orgId, input.id, input.reason, ctx.user.id)),

@@ -41,6 +41,8 @@ interface ListBillOptions {
   vendorId?: string;
   search?: string;
   ids?: string[];
+  /** 'dueDate' lists the oldest due first, for allocating payments. */
+  sort?: 'newest' | 'dueDate';
 }
 
 const transactionOptions = {
@@ -295,7 +297,7 @@ export class BillService {
 
   async list(orgId: string, options: ListBillOptions) {
     await refreshAutomaticStatuses(orgId);
-    const { page, pageSize, status, statuses, vendorId, search, ids } = options;
+    const { page, pageSize, status, statuses, vendorId, search, ids, sort } = options;
     const where: Prisma.PurBillWhereInput = {
       orgId,
       ...(ids && ids.length > 0 ? { id: { in: ids } } : {}),
@@ -322,7 +324,9 @@ export class BillService {
           order: true,
           _count: { select: { lines: true, paymentApplications: true } },
         },
-        orderBy: { issueDate: 'desc' },
+        orderBy: sort === 'dueDate'
+          ? [{ dueDate: 'asc' }, { billNumber: 'asc' }]
+          : { issueDate: 'desc' },
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),

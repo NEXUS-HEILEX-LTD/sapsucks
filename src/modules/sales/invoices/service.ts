@@ -49,6 +49,8 @@ interface ListOptions {
   overdue?: boolean;
   search?: string;
   ids?: string[];
+  /** 'dueDate' lists the oldest due first, for allocating payments. */
+  sort?: 'newest' | 'dueDate';
 }
 
 const invoiceInclude = {
@@ -209,7 +211,9 @@ export class InvoiceService {
       db.salesInvoice.findMany({
         where,
         include: { customer: true, _count: { select: { lines: true, paymentApplications: true } } },
-        orderBy: { createdAt: 'desc' },
+        orderBy: options.sort === 'dueDate'
+          ? [{ dueDate: 'asc' }, { invoiceNumber: 'asc' }]
+          : { createdAt: 'desc' },
         skip: (options.page - 1) * options.pageSize,
         take: options.pageSize,
       }),

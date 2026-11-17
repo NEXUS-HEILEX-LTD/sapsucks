@@ -29,77 +29,51 @@ const sums = (debit: number, credit: number) => ({
 describe('ReportsService', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('calculates a tenant-scoped balanced trial balance with normal balances', async () => {
-    vi.mocked(db.finAccount.findMany).mockResolvedValue(prismaDecimals([
-      {
-        id: 'cash', code: '1000', name: 'Cash', type: 'ASSET',
-        journalLines: [{ debit: 125, credit: 25 }],
-      },
-      {
-        id: 'revenue', code: '4000', name: 'Revenue', type: 'REVENUE',
-        journalLines: [{ debit: 0, credit: 100 }],
-      },
-    ]) as never);
+  it('calculates a tenant-scoped balanced trial balance from per-account sums', async () => {
+    vi.mocked(db.finAccount.findMany).mockResolvedValue([
+      { id: 'cash', code: '1000', name: 'Cash', type: 'ASSET' },
+      { id: 'revenue', code: '4000', name: 'Revenue', type: 'REVENUE' },
+      { id: 'unused', code: '5100', name: 'Unused', type: 'EXPENSE' },
+    ] as never);
+    vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([
+      { accountId: 'cash', ...sums(125, 25) },
+      { accountId: 'revenue', ...sums(0, 100) },
+    ] as never);
     const fromDate = new Date('2026-01-01');
     const toDate = new Date('2026-12-31');
     const service = new ReportsService();
 
     const result = await service.trialBalance('org-a', { fromDate, toDate });
 
-    expect(db.finAccount.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { orgId: 'org-a' },
-        include: {
-          journalLines: {
-            where: {
-              journal: {
-                orgId: 'org-a',
-                status: { in: ['POSTED', 'REVERSED'] },
-                date: { gte: fromDate, lte: toDate },
-              },
-            },
-          },
-        },
-      })
-    );
+    expect(db.finAccount.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { orgId: 'org-a' } }));
+    expect(db.finJournalLine.groupBy).toHaveBeenCalledWith({
+      by: ['accountId'],
+      where: {
+        account: { orgId: 'org-a' },
+        journal: { orgId: 'org-a', status: { in: ['POSTED', 'REVERSED'] }, date: { gte: fromDate, lte: toDate } },
+      },
+      _sum: { debit: true, credit: true },
+    });
     expect(result.rows).toEqual([
       expect.objectContaining({ code: '1000', debit: 125, credit: 25, balance: 100 }),
       expect.objectContaining({ code: '4000', debit: 0, credit: 100, balance: 100 }),
+      expect.objectContaining({ code: '5100', debit: 0, credit: 0, balance: 0 }),
     ]);
     expect(result).toMatchObject({ totalDebit: 125, totalCredit: 125 });
   });
 
   it('nets a reversed journal and its posted reversal to zero in the trial balance', async () => {
-    vi.mocked(db.finAccount.findMany).mockResolvedValue(prismaDecimals([
-      {
-        id: 'cash',
-        code: '1000',
-        name: 'Cash',
-        type: 'ASSET',
-        journalLines: [
-          { debit: 100, credit: 0 },
-          { debit: 0, credit: 100 },
-        ],
-      },
-    ]) as never);
+    vi.mocked(db.finAccount.findMany).mockResolvedValue([
+      { id: 'cash', code: '1000', name: 'Cash', type: 'ASSET' },
+    ] as never);
+    vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([{ accountId: 'cash', ...sums(100, 100) }] as never);
     const service = new ReportsService();
 
     const result = await service.trialBalance('org-a', {});
 
-    expect(db.finAccount.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        include: {
-          journalLines: {
-            where: {
-              journal: {
-                orgId: 'org-a',
-                status: { in: ['POSTED', 'REVERSED'] },
-              },
-            },
-          },
-        },
-      })
-    );
+    expect(db.finJournalLine.groupBy).toHaveBeenCalledWith(expect.objectContaining({
+      where: { account: { orgId: 'org-a' }, journal: { orgId: 'org-a', status: { in: ['POSTED', 'REVERSED'] } } },
+    }));
     expect(result.rows[0]).toMatchObject({ debit: 100, credit: 100, balance: 0 });
     expect(result).toMatchObject({ totalDebit: 100, totalCredit: 100 });
   });
@@ -188,10 +162,14 @@ describe('ReportsService', () => {
       { subtotal: 100, taxAmount: 8, total: 108, paidAmount: 50, customer: {} },
       { subtotal: 20, taxAmount: 1.6, total: 21.6, paidAmount: 21.6, customer: {} },
     ]) as never);
-    vi.mocked(db.finJournalLine.findMany).mockResolvedValue(prismaDecimals([
-      { debit: 0, credit: 120, account: { code: '4000' } },
-      { debit: 0, credit: 9.6, account: { code: '2100' } },
-    ]) as never);
+    vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([
+      { accountId: 'revenue', ...sums(0, 120) },
+      { accountId: 'tax', ...sums(0, 9.6) },
+    ] as never);
+    vi.mocked(db.finAccount.findMany).mockResolvedValue([
+      { id: 'revenue', code: '4000' },
+      { id: 'tax', code: '2100' },
+    ] as never);
     const service = new ReportsService();
 
     const result = await service.salesSummary('org-a', {});
@@ -199,15 +177,27 @@ describe('ReportsService', () => {
     expect(db.salesInvoice.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { orgId: 'org-a', status: { not: 'DRAFT' } } })
     );
+    expect(db.finJournalLine.groupBy).toHaveBeenCalledWith({
+      by: ['accountId'],
+      where: {
+        account: { orgId: 'org-a', code: { in: ['4000', '2100'] } },
+        journal: { orgId: 'org-a', status: { in: ['POSTED', 'REVERSED'] } },
+      },
+      _sum: { debit: true, credit: true },
+    });
     expect(result).toMatchObject({ invoiceCount: 2, subtotal: 120, tax: 9.6, revenue: 120, paid: 71.6 });
   });
 
   it('reports a later-period invoice cancellation as negative revenue and tax', async () => {
     vi.mocked(db.salesInvoice.findMany).mockResolvedValue([]);
-    vi.mocked(db.finJournalLine.findMany).mockResolvedValue(prismaDecimals([
-      { debit: 100, credit: 0, account: { code: '4000' } },
-      { debit: 8, credit: 0, account: { code: '2100' } },
-    ]) as never);
+    vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([
+      { accountId: 'revenue', ...sums(100, 0) },
+      { accountId: 'tax', ...sums(8, 0) },
+    ] as never);
+    vi.mocked(db.finAccount.findMany).mockResolvedValue([
+      { id: 'revenue', code: '4000' },
+      { id: 'tax', code: '2100' },
+    ] as never);
     const service = new ReportsService();
 
     const result = await service.salesSummary('org-a', {
@@ -227,10 +217,9 @@ describe('ReportsService', () => {
 
     const result = await service.inventoryValuation('org-a');
 
-    expect(db.invStock.findMany).toHaveBeenCalledWith({
-      where: { orgId: 'org-a' },
-      include: { product: true, warehouse: true },
-    });
+    expect(db.invStock.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { orgId: 'org-a', quantity: { gt: 0 } },
+    }));
     expect(result.rows.map((row) => row.value)).toEqual([59.99, 20]);
     expect(result.totalValue).toEqual(79.99);
   });

@@ -5,7 +5,7 @@ vi.mock('@/shared/db/automatic-statuses', () => automaticStatuses);
 
 vi.mock('@/shared/db/client', () => ({
   db: {
-    salesInvoice: { findMany: vi.fn() },
+    salesInvoice: { findMany: vi.fn(), aggregate: vi.fn(), count: vi.fn() },
     salesOrder: { count: vi.fn() },
     salesQuote: { count: vi.fn() },
     salesCustomer: { count: vi.fn() },
@@ -25,6 +25,21 @@ import { db } from '@/shared/db/client';
 import { createCallerFactory, type Context } from '@/server/trpc/trpc';
 import { dashboardRouter } from './router';
 import { prismaDecimals } from '@/test/decimals';
+import { Prisma } from '@prisma/client';
+
+/** Answers the dashboard's raw SQL aggregates by recognizing each query. */
+function rawResults(results: { lowStock?: number; stockValue?: number | null; trend?: Array<{ month: string; value: number }> }) {
+  vi.mocked(db.$queryRaw).mockImplementation((async (query: { sql: string }) => {
+    if (query.sql.includes('"reorder_level"')) return [{ count: results.lowStock ?? 0 }];
+    if (query.sql.includes('SUM(stock."quantity" * product."cost")')) {
+      return [{ value: results.stockValue === null || results.stockValue === undefined ? null : new Prisma.Decimal(results.stockValue) }];
+    }
+    if (query.sql.includes('date_trunc')) {
+      return (results.trend ?? []).map((row) => ({ month: row.month, value: new Prisma.Decimal(row.value) }));
+    }
+    throw new Error(`Unexpected query: ${query.sql}`);
+  }) as never);
+}
 
 const createCaller = createCallerFactory(dashboardRouter);
 
@@ -45,7 +60,8 @@ function context(role: string, permissions: string[] = []): Context {
 describe('dashboardRouter.summary', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(db.salesInvoice.findMany).mockResolvedValue([]);
+    vi.mocked(db.salesInvoice.aggregate).mockResolvedValue({ _sum: { subtotal: null }, _count: { _all: 0 } } as never);
+    vi.mocked(db.salesInvoice.count).mockResolvedValue(0);
     vi.mocked(db.salesOrder.count).mockResolvedValue(0);
     vi.mocked(db.salesQuote.count).mockResolvedValue(0);
     vi.mocked(db.salesCustomer.count).mockResolvedValue(0);
@@ -55,10 +71,7 @@ describe('dashboardRouter.summary', () => {
     vi.mocked(db.finApEntry.aggregate).mockResolvedValue(prismaDecimals({ _sum: { balance: null } } as never));
     vi.mocked(db.finApEntry.count).mockResolvedValue(0);
     vi.mocked(db.purOrder.count).mockResolvedValue(3);
-    vi.mocked(db.$queryRaw).mockResolvedValue([{ count: 2 }] as never);
-    vi.mocked(db.invStock.findMany).mockResolvedValue(prismaDecimals([
-      { quantity: 5, product: { cost: 12 } },
-    ] as never));
+    rawResults({ lowStock: 2, stockValue: 60 });
   });
 
   it('does not query or return finance and sales metrics for warehouse users', async () => {
@@ -76,7 +89,8 @@ describe('dashboardRouter.summary', () => {
       lowStockCount: 2,
       pendingPurchaseOrders: 3,
     });
-    expect(db.salesInvoice.findMany).not.toHaveBeenCalled();
+    expect(db.salesInvoice.aggregate).not.toHaveBeenCalled();
+    expect(db.salesInvoice.count).not.toHaveBeenCalled();
     expect(db.salesOrder.count).not.toHaveBeenCalled();
     expect(db.finPayment.aggregate).not.toHaveBeenCalled();
     expect(db.finArEntry.aggregate).not.toHaveBeenCalled();
@@ -88,10 +102,12 @@ describe('dashboardRouter.summary', () => {
   });
 
   it('returns tenant-scoped metrics to an administrator', async () => {
-    vi.mocked(db.salesInvoice.findMany).mockResolvedValue(prismaDecimals([
-      { issueDate: new Date('2026-08-02T00:00:00.000Z'), subtotal: 75.55, status: 'SENT' },
-      { issueDate: new Date('2026-08-12T00:00:00.000Z'), subtotal: 24.45, status: 'OVERDUE' },
-    ] as never));
+    vi.mocked(db.salesInvoice.aggregate).mockResolvedValue({
+      _sum: { subtotal: new Prisma.Decimal(100) },
+      _count: { _all: 2 },
+    } as never);
+    vi.mocked(db.salesInvoice.count).mockResolvedValue(1);
+    rawResults({ lowStock: 2, stockValue: 60, trend: [{ month: '2026-08', value: 100 }] });
     vi.mocked(db.salesOrder.count).mockResolvedValueOnce(7).mockResolvedValueOnce(2);
     vi.mocked(db.salesQuote.count).mockResolvedValue(1);
     vi.mocked(db.salesCustomer.count).mockResolvedValue(5);
@@ -122,9 +138,17 @@ describe('dashboardRouter.summary', () => {
       overdueInvoices: 1,
       revenueTrend: [{ month: '2026-08', value: 100 }],
     });
-    expect(db.salesInvoice.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ orgId: 'org-1' }),
-    }));
+    expect(db.salesInvoice.aggregate).toHaveBeenCalledWith({
+      where: {
+        orgId: 'org-1',
+        status: { notIn: ['DRAFT', 'CANCELLED'] },
+        issueDate: { gte: new Date('2026-08-01T00:00:00.000Z'), lte: new Date('2026-08-31T23:59:59.000Z') },
+      },
+      _sum: { subtotal: true },
+      _count: { _all: true },
+    });
+    // Overdue invoices are counted across all periods.
+    expect(db.salesInvoice.count).toHaveBeenCalledWith({ where: { orgId: 'org-1', status: 'OVERDUE' } });
     expect(db.finPayment.aggregate).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ orgId: 'org-1' }),
     }));
@@ -139,7 +163,9 @@ describe('dashboardRouter.summary', () => {
   it('counts low stock against product reorder levels', async () => {
     await createCaller(context('WAREHOUSE')).summary({});
 
-    const query = vi.mocked(db.$queryRaw).mock.calls[0][0] as unknown as { sql: string; values: unknown[] };
+    const query = vi.mocked(db.$queryRaw).mock.calls
+      .map(([call]) => call as unknown as { sql: string; values: unknown[] })
+      .find((call) => call.sql.includes('"reorder_level"'))!;
     expect(query.sql).toContain('"reorder_level" IS NOT NULL');
     expect(query.sql).toContain('COALESCE(stock."available", 0) <= product."reorder_level"');
     expect(query.values).toEqual(['org-1', 'org-1']);

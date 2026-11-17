@@ -1,13 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { businessDateFor } from '@/shared/db/erp';
-import {
-  ageBalance,
-  balanceAsOf,
-  daysPastDue,
-  emptyAgingBuckets,
-  type AgingBuckets,
-} from '@/modules/finance/receivables/service';
+import { ageOpenItems, daysPastDue, openItemsAsOf } from '@/modules/finance/receivables/service';
 
 interface ListOptions {
   page: number;
@@ -46,32 +40,15 @@ export class PayablesService {
   }
 
   async aging(orgId: string, asOf = new Date()) {
-    const entries = await db.finApEntry.findMany({
-      where: { orgId, bill: { issueDate: { lte: asOf } } },
-      include: {
-        vendor: true,
-        bill: {
-          include: {
-            paymentApplications: { include: { payment: true } },
-          },
-        },
-      },
-      orderBy: { dueDate: 'asc' },
+    const items = await openItemsAsOf('payables', orgId, asOf);
+    const vendors = await db.purVendor.findMany({
+      where: { orgId, id: { in: [...new Set(items.map((item) => item.partnerId))] } },
     });
-    const buckets = emptyAgingBuckets();
-    const byVendor = new Map<string, { vendor: typeof entries[number]['vendor']; buckets: AgingBuckets }>();
-    for (const entry of entries) {
-      const cancelledByCutoff = entry.bill.status === 'CANCELLED' && entry.bill.updatedAt <= asOf;
-      const balance = balanceAsOf(entry.amount, entry.bill.paymentApplications, asOf, cancelledByCutoff);
-      if (balance.lessThanOrEqualTo(0)) continue;
-      ageBalance(entry.dueDate, balance, asOf, buckets);
-      const group = byVendor.get(entry.vendorId) ?? {
-        vendor: entry.vendor,
-        buckets: emptyAgingBuckets(),
-      };
-      ageBalance(entry.dueDate, balance, asOf, group.buckets);
-      byVendor.set(entry.vendorId, group);
-    }
-    return { asOf, buckets, vendors: [...byVendor.values()] };
+    const { buckets, groups } = ageOpenItems(items, vendors, asOf);
+    return {
+      asOf,
+      buckets,
+      vendors: groups.map((group) => ({ vendor: group.partner, buckets: group.buckets })),
+    };
   }
 }

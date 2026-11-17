@@ -4,11 +4,14 @@ vi.mock('@/shared/db/client', () => ({
   db: {
     organization: { findUnique: vi.fn(async () => ({ settings: { timezone: 'UTC' } })) },
     finArEntry: { findMany: vi.fn(), count: vi.fn() },
+    salesCustomer: { findMany: vi.fn() },
+    $queryRaw: vi.fn(),
   },
 }));
 
 import { db } from '@/shared/db/client';
-import { ageBalance, emptyAgingBuckets, ReceivablesService } from './service';
+import { Prisma } from '@prisma/client';
+import { ageBalance, ageOpenItems, emptyAgingBuckets, openItemsAsOf, ReceivablesService } from './service';
 
 describe('receivables aging', () => {
   const asOf = new Date('2026-08-31T00:00:00.000Z');
@@ -57,91 +60,62 @@ describe('receivables aging', () => {
     expect(result.totalPages).toBe(2);
   });
 
-  it('returns exact consolidated and per-customer aging totals', async () => {
-    vi.mocked(db.finArEntry.findMany).mockResolvedValue([
-      {
-        id: 'ar-1', customerId: 'customer-1', amount: 10.01, balance: 0,
-        dueDate: new Date('2026-08-31T00:00:00.000Z'), customer: { id: 'customer-1' },
-        invoice: { status: 'SENT', updatedAt: asOf, paymentApplications: [] },
-      },
-      {
-        id: 'ar-2', customerId: 'customer-1', amount: 20, balance: 20,
-        dueDate: new Date('2026-07-01T00:00:00.000Z'), customer: { id: 'customer-1' },
-        invoice: { status: 'SENT', updatedAt: asOf, paymentApplications: [] },
-      },
+  it('ages open items consolidated and per customer', async () => {
+    vi.mocked(db.$queryRaw).mockResolvedValue([
+      { partnerId: 'customer-1', dueDate: new Date('2026-08-31T00:00:00.000Z'), balance: new Prisma.Decimal('10.01') },
+      { partnerId: 'customer-1', dueDate: new Date('2026-07-01T00:00:00.000Z'), balance: new Prisma.Decimal(20) },
+      { partnerId: 'customer-2', dueDate: new Date('2026-08-20T00:00:00.000Z'), balance: new Prisma.Decimal(5) },
     ] as never);
-    const service = new ReceivablesService();
+    vi.mocked(db.salesCustomer.findMany).mockResolvedValue([
+      { id: 'customer-1', name: 'One' },
+      { id: 'customer-2', name: 'Two' },
+    ] as never);
 
-    const result = await service.aging('org-a', asOf);
+    const result = await new ReceivablesService().aging('org-a', asOf);
 
-    expect(db.finArEntry.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { orgId: 'org-a', invoice: { issueDate: { lte: asOf } } },
-      })
-    );
+    expect(db.salesCustomer.findMany).toHaveBeenCalledWith({
+      where: { orgId: 'org-a', id: { in: ['customer-1', 'customer-2'] } },
+    });
     expect(result.buckets).toEqual({
       current: 10.01,
-      days1To30: 0,
+      days1To30: 5,
       days31To60: 0,
       days61To90: 20,
       over90: 0,
-      total: 30.01,
+      total: 35.01,
     });
-    expect(result.customers).toHaveLength(1);
-    expect(result.customers[0].buckets.total.toFixed(2)).toBe('30.01');
+    expect(result.customers.map((group) => [group.customer.id, group.buckets.total.toFixed(2)])).toEqual([
+      ['customer-1', '30.01'],
+      ['customer-2', '5.00'],
+    ]);
   });
 
-  it('reconstructs the balance at the cutoff instead of using today\'s mutable balance', async () => {
-    vi.mocked(db.finArEntry.findMany).mockResolvedValue([{
-      id: 'ar-1', customerId: 'customer-1', amount: 100, balance: 0,
-      dueDate: new Date('2026-08-15T00:00:00.000Z'), customer: { id: 'customer-1' },
-      invoice: {
-        status: 'PAID', updatedAt: new Date('2026-09-02T00:00:00.000Z'),
-        paymentApplications: [{
-          amount: 100,
-          createdAt: new Date('2026-08-01T00:00:00.000Z'),
-          payment: { date: new Date('2026-09-01T00:00:00.000Z'), reversedAt: null },
-        }],
-      },
-    }] as never);
+  it('computes open balances at the cutoff in the database', async () => {
+    vi.mocked(db.$queryRaw).mockResolvedValue([] as never);
 
-    const result = await new ReceivablesService().aging('org-a', asOf);
+    await openItemsAsOf('receivables', 'org-a', asOf);
 
-    expect(result.buckets.total).toEqual(100);
+    const query = vi.mocked(db.$queryRaw).mock.calls[0][0] as unknown as { sql: string; values: unknown[] };
+    // Payments count when dated by the cutoff and not reversed by then; cancellations after the
+    // cutoff do not remove the invoice from earlier periods; only open items come back.
+    expect(query.sql).toContain('payment."date" <= CAST(');
+    expect(query.sql).toContain('payment."reversed_at" IS NULL OR payment."reversed_at" >');
+    expect(query.sql).toContain('NOT (document."status" = \'CANCELLED\' AND document."updated_at" <=');
+    expect(query.sql).toContain('document."issue_date" <=');
+    expect(query.sql).toContain('"fin_ar_entries"');
+    expect(query.sql).toMatch(/HAVING[\s\S]*> 0/);
+    expect(query.values).toContain('org-a');
+    expect(query.values).toContain(asOf.toISOString());
   });
 
-  it('uses the payment date rather than application insertion time at the cutoff', async () => {
-    vi.mocked(db.finArEntry.findMany).mockResolvedValue([{
-      id: 'ar-1', customerId: 'customer-1', amount: 100, balance: 0,
-      dueDate: new Date('2026-08-15T00:00:00.000Z'), customer: { id: 'customer-1' },
-      invoice: {
-        status: 'PAID', updatedAt: asOf,
-        paymentApplications: [{
-          amount: 40,
-          createdAt: new Date('2026-09-10T00:00:00.000Z'),
-          payment: { date: new Date('2026-08-20T00:00:00.000Z'), reversedAt: null },
-        }],
-      },
-    }] as never);
+  it('skips items whose partner is not in the tenant', () => {
+    const { groups, buckets } = ageOpenItems(
+      [{ partnerId: 'other-tenant', dueDate: asOf, balance: new Prisma.Decimal(9) }],
+      [],
+      asOf
+    );
 
-    const result = await new ReceivablesService().aging('org-a', asOf);
-
-    expect(result.buckets.total).toEqual(60);
-  });
-
-  it('keeps a cancelled invoice in periods before cancellation and removes it afterward', async () => {
-    vi.mocked(db.finArEntry.findMany).mockResolvedValue([{
-      id: 'ar-1', customerId: 'customer-1', amount: 80, balance: 0,
-      dueDate: new Date('2026-08-15T00:00:00.000Z'), customer: { id: 'customer-1' },
-      invoice: {
-        status: 'CANCELLED',
-        updatedAt: new Date('2026-09-01T12:00:00.000Z'),
-        paymentApplications: [],
-      },
-    }] as never);
-    const service = new ReceivablesService();
-
-    expect((await service.aging('org-a', asOf)).buckets.total).toEqual(80);
-    expect((await service.aging('org-a', new Date('2026-09-02T00:00:00.000Z'))).buckets.total).toEqual(0);
+    expect(groups).toEqual([]);
+    expect(buckets.total.isZero()).toBe(true);
   });
 });

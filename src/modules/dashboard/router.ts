@@ -3,9 +3,35 @@ import { z } from 'zod';
 import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { getEffectivePermissions, hasPermission } from '@/core/permissions';
 import { db } from '@/shared/db/client';
-import { roundMoney, sumDecimals, toDecimal, type Decimal } from '@/shared/money';
+import { roundMoney, toDecimal, type Decimal } from '@/shared/money';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 import { businessDateFor } from '@/shared/db/erp';
+
+/** On-hand quantity at moving-average cost across all warehouses, in cents. */
+async function inventoryValue(orgId: string): Promise<Decimal> {
+  const [row] = await db.$queryRaw<Array<{ value: Prisma.Decimal | null }>>(Prisma.sql`
+    SELECT SUM(stock."quantity" * product."cost") AS "value"
+    FROM "inv_stock" AS stock
+    JOIN "inv_products" AS product ON product."id" = stock."product_id"
+    WHERE stock."org_id" = ${orgId}
+  `);
+  return roundMoney(row?.value ?? 0);
+}
+
+/** Net sales of issued invoices per issue month (YYYY-MM), oldest first. */
+async function monthlyNetSales(orgId: string, fromDate?: Date, toDate?: Date) {
+  const rows = await db.$queryRaw<Array<{ month: string; value: Prisma.Decimal }>>(Prisma.sql`
+    SELECT to_char(date_trunc('month', "issue_date"), 'YYYY-MM') AS "month", SUM("subtotal") AS "value"
+    FROM "sales_invoices"
+    WHERE "org_id" = ${orgId}
+      AND "status" NOT IN ('DRAFT', 'CANCELLED')
+      ${fromDate ? Prisma.sql`AND "issue_date" >= CAST(${fromDate.toISOString()} AS timestamptz) AT TIME ZONE 'UTC'` : Prisma.empty}
+      ${toDate ? Prisma.sql`AND "issue_date" <= CAST(${toDate.toISOString()} AS timestamptz) AT TIME ZONE 'UTC'` : Prisma.empty}
+    GROUP BY 1
+    ORDER BY 1
+  `);
+  return rows.map((row) => ({ month: row.month, value: toDecimal(row.value) }));
+}
 
 /**
  * Active products with a reorder level whose available quantity across all warehouses (on hand
@@ -54,8 +80,15 @@ export const dashboardRouter = createTRPCRouter({
       const date = input.fromDate || input.toDate
         ? { ...(input.fromDate ? { gte: input.fromDate } : {}), ...(input.toDate ? { lte: input.toDate } : {}) }
         : undefined;
+      const issuedInvoices: Prisma.SalesInvoiceWhereInput = {
+        orgId,
+        status: { notIn: ['DRAFT', 'CANCELLED'] },
+        ...(date ? { issueDate: date } : {}),
+      };
       const [
-        invoices,
+        invoiceTotals,
+        revenueTrend,
+        overdueInvoices,
         orderCount,
         openOrderCount,
         quotesAwaitingResponse,
@@ -68,13 +101,15 @@ export const dashboardRouter = createTRPCRouter({
         billsDueSoon,
         pendingPurchaseOrders,
         lowStock,
-        stock,
+        stockValue,
       ] = await Promise.all([
-        canReadInvoices ? db.salesInvoice.findMany({
-          where: { orgId, status: { notIn: ['DRAFT', 'CANCELLED'] }, ...(date ? { issueDate: date } : {}) },
-          select: { issueDate: true, subtotal: true, status: true },
-          orderBy: { issueDate: 'asc' },
-        }) : Promise.resolve([]),
+        canReadInvoices
+          ? db.salesInvoice.aggregate({ where: issuedInvoices, _sum: { subtotal: true }, _count: { _all: true } })
+          : Promise.resolve({ _sum: { subtotal: null }, _count: { _all: 0 } }),
+        canReadInvoices ? monthlyNetSales(orgId, input.fromDate, input.toDate) : Promise.resolve([]),
+        canReadInvoices
+          ? db.salesInvoice.count({ where: { orgId, status: 'OVERDUE' } })
+          : Promise.resolve(0),
         canReadOrders
           ? db.salesOrder.count({ where: { orgId, ...(date ? { createdAt: date } : {}) } })
           : Promise.resolve(0),
@@ -115,19 +150,12 @@ export const dashboardRouter = createTRPCRouter({
           ? db.purOrder.count({ where: { orgId, status: { in: ['PENDING', 'APPROVED', 'SENT', 'PARTIAL'] } } })
           : Promise.resolve(0),
         canReadStock ? countLowStockProducts(orgId) : Promise.resolve(0),
-        canReadStock
-          ? db.invStock.findMany({ where: { orgId }, include: { product: { select: { cost: true } } } })
-          : Promise.resolve([]),
+        canReadStock ? inventoryValue(orgId) : Promise.resolve(toDecimal(0)),
       ]);
-      const monthly = new Map<string, Decimal>();
-      for (const invoice of invoices) {
-        const key = invoice.issueDate.toISOString().slice(0, 7);
-        monthly.set(key, sumDecimals([monthly.get(key), invoice.subtotal]));
-      }
       return {
-        netSales: canReadInvoices ? sumDecimals(invoices.map((invoice) => invoice.subtotal)) : null,
+        netSales: canReadInvoices ? toDecimal(invoiceTotals._sum.subtotal) : null,
         cashCollected: canReadPayments ? toDecimal(customerPayments._sum.amount) : null,
-        invoiceCount: canReadInvoices ? invoices.length : null,
+        invoiceCount: canReadInvoices ? invoiceTotals._count._all : null,
         orderCount: canReadOrders ? orderCount : null,
         openOrderCount: canReadOrders ? openOrderCount : null,
         ordersToFulfill: canReadOrders ? openOrderCount : null,
@@ -138,17 +166,12 @@ export const dashboardRouter = createTRPCRouter({
         overdueReceivables: canReadReceivables ? toDecimal(overdueAr._sum.balance) : null,
         openPayables: canReadPayables ? toDecimal(openAp._sum.balance) : null,
         billsDueSoon: canReadPayables ? billsDueSoon : null,
-        inventoryValue: canReadStock
-          ? roundMoney(sumDecimals(stock.map((item) => item.quantity.times(item.product.cost))))
-          : null,
+        inventoryValue: canReadStock ? stockValue : null,
         lowStockCount: canReadStock ? lowStock : null,
         pendingPurchaseOrders: canReadPurchaseOrders ? pendingPurchaseOrders : null,
-        overdueInvoices: canReadInvoices
-          ? invoices.filter((invoice) => invoice.status === 'OVERDUE').length
-          : null,
-        revenueTrend: canReadInvoices
-          ? [...monthly.entries()].map(([month, value]) => ({ month, value }))
-          : null,
+        // All invoices overdue now, not only those issued in the selected period.
+        overdueInvoices: canReadInvoices ? overdueInvoices : null,
+        revenueTrend: canReadInvoices ? revenueTrend : null,
       };
     }),
   activity: permissionProcedure('audit.read')

@@ -1,7 +1,7 @@
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { businessDateFor } from '@/shared/db/erp';
-import { sumDecimals, toDecimal, type Decimal, type DecimalValue } from '@/shared/money';
+import { toDecimal, type Decimal, type DecimalValue } from '@/shared/money';
 
 interface ListOptions {
   page: number;
@@ -52,24 +52,75 @@ export function ageBalance(dueDate: Date, balance: DecimalValue, asOf: Date, buc
   buckets.total = buckets.total.plus(amount);
 }
 
+interface OpenItem {
+  partnerId: string;
+  dueDate: Date;
+  balance: Prisma.Decimal;
+}
+
+const LEDGERS = {
+  receivables: {
+    entries: Prisma.raw('"fin_ar_entries"'),
+    documents: Prisma.raw('"sales_invoices"'),
+    documentKey: Prisma.raw('"invoice_id"'),
+    partnerKey: Prisma.raw('"customer_id"'),
+  },
+  payables: {
+    entries: Prisma.raw('"fin_ap_entries"'),
+    documents: Prisma.raw('"pur_bills"'),
+    documentKey: Prisma.raw('"bill_id"'),
+    partnerKey: Prisma.raw('"vendor_id"'),
+  },
+} as const;
+
 /**
- * Open balance of a receivable or payable at a cutoff: the original amount less every
- * payment application dated on or before the cutoff and not reversed by then.
+ * Open receivable or payable items at a cutoff, computed in the database: documents issued by the
+ * cutoff and not cancelled by then, less the payment applications whose payment is dated on or
+ * before the cutoff and was not reversed by then. Only items with a balance are returned, so
+ * settled history is never loaded.
  */
-export function balanceAsOf(
-  amount: DecimalValue,
-  applications: Array<{ amount: DecimalValue; payment: { date: Date; reversedAt: Date | null } }>,
-  asOf: Date,
-  cancelledByCutoff: boolean
-): Decimal {
-  if (cancelledByCutoff) return toDecimal(0);
-  const applied = sumDecimals(
-    applications
-      .filter(({ payment }) => payment.date <= asOf && (!payment.reversedAt || payment.reversedAt > asOf))
-      .map((application) => application.amount)
-  );
-  const balance = toDecimal(amount).minus(applied);
-  return balance.isNegative() ? toDecimal(0) : balance;
+export async function openItemsAsOf(
+  ledger: keyof typeof LEDGERS,
+  orgId: string,
+  asOf: Date
+): Promise<OpenItem[]> {
+  const tables = LEDGERS[ledger];
+  // Timestamp columns hold UTC; compare against the cutoff in UTC whatever the session time zone.
+  const cutoff = Prisma.sql`(CAST(${asOf.toISOString()} AS timestamptz) AT TIME ZONE 'UTC')`;
+  const applied = Prisma.sql`COALESCE(SUM(application."amount") FILTER (
+    WHERE payment."date" <= CAST(${cutoff} AS date)
+      AND (payment."reversed_at" IS NULL OR payment."reversed_at" > ${cutoff})
+  ), 0)`;
+  return db.$queryRaw<OpenItem[]>(Prisma.sql`
+    SELECT entry.${tables.partnerKey} AS "partnerId", entry."due_date" AS "dueDate",
+      entry."amount" - ${applied} AS "balance"
+    FROM ${tables.entries} AS entry
+    JOIN ${tables.documents} AS document ON document."id" = entry.${tables.documentKey}
+    LEFT JOIN "fin_payment_applications" AS application ON application.${tables.documentKey} = entry.${tables.documentKey}
+    LEFT JOIN "fin_payments" AS payment ON payment."id" = application."payment_id"
+    WHERE entry."org_id" = ${orgId}
+      AND document."issue_date" <= ${cutoff}
+      AND NOT (document."status" = 'CANCELLED' AND document."updated_at" <= ${cutoff})
+    GROUP BY entry."id", entry.${tables.partnerKey}, entry."due_date", entry."amount"
+    HAVING entry."amount" - ${applied} > 0
+    ORDER BY entry."due_date"
+  `);
+}
+
+/** Ages open items into consolidated and per-partner buckets. */
+export function ageOpenItems<P extends { id: string }>(items: OpenItem[], partners: P[], asOf: Date) {
+  const buckets = emptyAgingBuckets();
+  const partnerById = new Map(partners.map((partner) => [partner.id, partner]));
+  const byPartner = new Map<string, { partner: P; buckets: AgingBuckets }>();
+  for (const item of items) {
+    const partner = partnerById.get(item.partnerId);
+    if (!partner) continue;
+    ageBalance(item.dueDate, item.balance, asOf, buckets);
+    const group = byPartner.get(item.partnerId) ?? { partner, buckets: emptyAgingBuckets() };
+    ageBalance(item.dueDate, item.balance, asOf, group.buckets);
+    byPartner.set(item.partnerId, group);
+  }
+  return { buckets, groups: [...byPartner.values()] };
 }
 
 export class ReceivablesService {
@@ -102,32 +153,15 @@ export class ReceivablesService {
   }
 
   async aging(orgId: string, asOf = new Date()) {
-    const entries = await db.finArEntry.findMany({
-      where: { orgId, invoice: { issueDate: { lte: asOf } } },
-      include: {
-        customer: true,
-        invoice: {
-          include: {
-            paymentApplications: { include: { payment: true } },
-          },
-        },
-      },
-      orderBy: { dueDate: 'asc' },
+    const items = await openItemsAsOf('receivables', orgId, asOf);
+    const customers = await db.salesCustomer.findMany({
+      where: { orgId, id: { in: [...new Set(items.map((item) => item.partnerId))] } },
     });
-    const buckets = emptyAgingBuckets();
-    const byCustomer = new Map<string, { customer: typeof entries[number]['customer']; buckets: AgingBuckets }>();
-    for (const entry of entries) {
-      const cancelledByCutoff = entry.invoice.status === 'CANCELLED' && entry.invoice.updatedAt <= asOf;
-      const balance = balanceAsOf(entry.amount, entry.invoice.paymentApplications, asOf, cancelledByCutoff);
-      if (balance.lessThanOrEqualTo(0)) continue;
-      ageBalance(entry.dueDate, balance, asOf, buckets);
-      const group = byCustomer.get(entry.customerId) ?? {
-        customer: entry.customer,
-        buckets: emptyAgingBuckets(),
-      };
-      ageBalance(entry.dueDate, balance, asOf, group.buckets);
-      byCustomer.set(entry.customerId, group);
-    }
-    return { asOf, buckets, customers: [...byCustomer.values()] };
+    const { buckets, groups } = ageOpenItems(items, customers, asOf);
+    return {
+      asOf,
+      buckets,
+      customers: groups.map((group) => ({ customer: group.partner, buckets: group.buckets })),
+    };
   }
 }

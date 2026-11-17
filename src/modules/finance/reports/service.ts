@@ -55,28 +55,28 @@ export function cashFlowActivity(account: { code: string; type: AccountType }): 
 const RECONCILED_ACCOUNTS = ['1100', '1200', '2000'] as const;
 
 export class ReportsService {
+  /**
+   * Debit, credit and normal balance of every account (including inactive ones, whose history must
+   * stay visible) for posted and reversed journals in the range. The sums are aggregated in the
+   * database per account rather than by loading every journal line.
+   */
   async trialBalance(orgId: string, range: DateRange) {
-    const accounts = await db.finAccount.findMany({
-      // Historical activity must remain visible after an account is deactivated.
-      where: { orgId },
-      orderBy: { code: 'asc' },
-      include: {
-        journalLines: {
-          where: {
-            journal: {
-              orgId,
-              status: { in: ['POSTED', 'REVERSED'] },
-              ...(range.fromDate || range.toDate
-                ? { date: { ...(range.fromDate ? { gte: range.fromDate } : {}), ...(range.toDate ? { lte: range.toDate } : {}) } }
-                : {}),
-            },
-          },
-        },
-      },
-    });
+    const [accounts, sums] = await Promise.all([
+      db.finAccount.findMany({
+        where: { orgId },
+        orderBy: { code: 'asc' },
+        select: { id: true, code: true, name: true, type: true },
+      }),
+      db.finJournalLine.groupBy({
+        by: ['accountId'],
+        where: { account: { orgId }, journal: { orgId, status: { in: LEDGER_STATUSES }, ...dateFilter(range) } },
+        _sum: { debit: true, credit: true },
+      }),
+    ]);
+    const sumsByAccount = new Map(sums.map((group) => [group.accountId, group._sum]));
     const rows = accounts.map((account) => {
-      const debit = sumDecimals(account.journalLines.map((line) => line.debit));
-      const credit = sumDecimals(account.journalLines.map((line) => line.credit));
+      const debit = toDecimal(sumsByAccount.get(account.id)?.debit);
+      const credit = toDecimal(sumsByAccount.get(account.id)?.credit);
       return { id: account.id, code: account.code, name: account.name, type: account.type, debit, credit, balance: normalBalance(account.type, debit, credit) };
     });
     return {
@@ -91,16 +91,7 @@ export class ReportsService {
     const account = await db.finAccount.findFirst({ where: { id: accountId, orgId } });
     if (!account) return null;
     const lines = await db.finJournalLine.findMany({
-      where: {
-        accountId,
-        journal: {
-          orgId,
-          status: { in: ['POSTED', 'REVERSED'] },
-          ...(range.fromDate || range.toDate
-            ? { date: { ...(range.fromDate ? { gte: range.fromDate } : {}), ...(range.toDate ? { lte: range.toDate } : {}) } }
-            : {}),
-        },
-      },
+      where: { accountId, journal: { orgId, status: { in: LEDGER_STATUSES }, ...dateFilter(range) } },
       include: { journal: true },
       orderBy: [{ journal: { date: 'asc' } }, { lineNumber: 'asc' }],
     });
@@ -342,29 +333,44 @@ export class ReportsService {
             ? { issueDate: { ...(range.fromDate ? { gte: range.fromDate } : {}), ...(range.toDate ? { lte: range.toDate } : {}) } }
             : {}),
         },
-        include: { customer: true },
+        select: {
+          id: true,
+          invoiceNumber: true,
+          issueDate: true,
+          dueDate: true,
+          status: true,
+          subtotal: true,
+          taxAmount: true,
+          total: true,
+          paidAmount: true,
+          currency: true,
+          customer: { select: { id: true, name: true } },
+        },
         orderBy: { issueDate: 'asc' },
       }),
-      db.finJournalLine.findMany({
+      // Revenue and tax come from the period's ledger activity, summed in the database.
+      db.finJournalLine.groupBy({
+        by: ['accountId'],
         where: {
           account: { orgId, code: { in: ['4000', '2100'] } },
-          journal: {
-            orgId,
-            status: { in: ['POSTED', 'REVERSED'] },
-            ...(range.fromDate || range.toDate
-              ? { date: { ...(range.fromDate ? { gte: range.fromDate } : {}), ...(range.toDate ? { lte: range.toDate } : {}) } }
-              : {}),
-          },
+          journal: { orgId, status: { in: LEDGER_STATUSES }, ...dateFilter(range) },
         },
-        select: { debit: true, credit: true, account: { select: { code: true } } },
+        _sum: { debit: true, credit: true },
       }),
     ]);
-    const revenue = sumDecimals(ledgerLines
-      .filter((line) => line.account.code === '4000')
-      .map((line) => line.credit.minus(line.debit)));
-    const tax = sumDecimals(ledgerLines
-      .filter((line) => line.account.code === '2100')
-      .map((line) => line.credit.minus(line.debit)));
+    const salesAccounts = ledgerLines.length
+      ? await db.finAccount.findMany({
+          where: { orgId, id: { in: ledgerLines.map((group) => group.accountId) } },
+          select: { id: true, code: true },
+        })
+      : [];
+    const creditBalance = (code: string) => {
+      const account = salesAccounts.find((candidate) => candidate.code === code);
+      const sums = ledgerLines.find((group) => group.accountId === account?.id)?._sum;
+      return toDecimal(sums?.credit).minus(toDecimal(sums?.debit));
+    };
+    const revenue = creditBalance('4000');
+    const tax = creditBalance('2100');
     return {
       range,
       invoiceCount: invoices.length,
@@ -376,8 +382,20 @@ export class ReportsService {
     };
   }
 
+  /** On-hand stock rows (zero quantities omitted) valued at moving-average cost. */
   async inventoryValuation(orgId: string) {
-    const stock = await db.invStock.findMany({ where: { orgId }, include: { product: true, warehouse: true } });
+    const stock = await db.invStock.findMany({
+      where: { orgId, quantity: { gt: 0 } },
+      select: {
+        id: true,
+        quantity: true,
+        reserved: true,
+        available: true,
+        product: { select: { id: true, sku: true, name: true, cost: true } },
+        warehouse: { select: { id: true, code: true, name: true } },
+      },
+      orderBy: [{ product: { name: 'asc' } }, { warehouse: { name: 'asc' } }],
+    });
     const rows = stock.map((row) => ({
       ...row,
       value: roundMoney(row.quantity.times(row.product.cost)),

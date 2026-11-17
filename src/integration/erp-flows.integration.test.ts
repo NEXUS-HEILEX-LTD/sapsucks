@@ -872,6 +872,20 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(cashFlow.netCashFlow.toFixed(2)).toBe('1270.00');
     expect(cashFlow.closingCash.minus(cashFlow.openingCash).toFixed(2)).toBe('1270.00');
 
+    const dashboard = await caller.dashboard.summary({
+      fromDate: today,
+      toDate: new Date(today.getTime() + 86_400_000 - 1),
+    });
+    // Invoice B was cancelled; only invoice A (100 net) counts.
+    expect(dashboard.netSales?.toFixed(2)).toBe('100.00');
+    expect(dashboard.invoiceCount).toBe(1);
+    expect(dashboard.revenueTrend?.map((row) => [row.month, row.value.toFixed(2)]))
+      .toEqual([[today.toISOString().slice(0, 7), '100.00']]);
+    expect(dashboard.inventoryValue?.toFixed(2)).toBe('90.00');
+    const outsideRange = await caller.dashboard.summary({ toDate: new Date(today.getTime() - 1) });
+    expect(outsideRange.invoiceCount).toBe(0);
+    expect(outsideRange.revenueTrend).toEqual([]);
+
     const tax = await caller.finance.reports.taxSummary({ fromDate: today });
     expect(tax.outputTax.toFixed(2)).toBe('9.60');
     expect(tax.inputTax.toFixed(2)).toBe('1.60');
@@ -1171,6 +1185,80 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     const promoted = await owner.admin.users.update({ id: accountant.id, role: 'OWNER' });
     expect(promoted.role).toBe('OWNER');
     expect((await owner.admin.users.list({})).filter((user) => user.role === 'OWNER')).toHaveLength(2);
+  });
+
+  it('ages receivables at a past cutoff from payment dates, reversals and cancellations', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-aging-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Aging Owner',
+      orgName: `Aging Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const day = 86_400_000;
+    const today = new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z');
+    const cutoff = new Date(today.getTime() - 1); // end of yesterday
+    const warehouse = await caller.inventory.warehouses.create({ code: `AG-${runId.slice(0, 8)}`, name: 'Aging WH' });
+    const product = await caller.inventory.products.create({ sku: `AG-${runId}`, name: 'Aged' });
+    const customer = await caller.sales.customers.create({ name: 'Aging Customer' });
+    await caller.inventory.stock.adjust({ warehouseId: warehouse.id, productId: product.id, quantity: 3, type: 'IN' });
+    const issue = async (unitPrice: number) => {
+      const order = await caller.sales.orders.create({
+        customerId: customer.id,
+        warehouseId: warehouse.id,
+        lines: [{ productId: product.id, quantity: 1, unitPrice }],
+      });
+      await caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' });
+      await caller.sales.orders.updateStatus({ id: order.id, status: 'SHIPPED' });
+      const invoice = await caller.sales.invoices.createFromOrder({
+        orderId: order.id,
+        dueDate: new Date(today.getTime() + 30 * day),
+      });
+      await caller.sales.invoices.updateStatus({ id: invoice.id, status: 'SENT' });
+      return invoice;
+    };
+    const backdate = async (invoiceId: string, issuedDaysAgo: number, dueInDays: number) => {
+      const dueDate = new Date(today.getTime() + dueInDays * day);
+      await db.salesInvoice.update({
+        where: { id: invoiceId },
+        data: { issueDate: new Date(today.getTime() - issuedDaysAgo * day), dueDate },
+      });
+      await db.finArEntry.update({ where: { invoiceId }, data: { dueDate } });
+    };
+    const pay = (invoiceId: string, amount: number, date: Date) => caller.finance.payments.createCustomer({
+      customerId: customer.id,
+      amount,
+      method: 'ACH',
+      date,
+      applications: [{ invoiceId, amount }],
+    });
+
+    const aged = await issue(100);
+    await backdate(aged.id, 20, -6);
+    await pay(aged.id, 30, new Date(today.getTime() - 10 * day));
+    await pay(aged.id, 20, new Date(today.getTime() + 5 * day)); // dated after the cutoff
+    const reversedLater = await pay(aged.id, 10, new Date(today.getTime() - 2 * day));
+    await caller.finance.payments.reverse({ id: reversedLater.id, reason: 'Returned after the cutoff' });
+    const cancelledLater = await issue(50);
+    await backdate(cancelledLater.id, 3, 10);
+    await caller.sales.invoices.updateStatus({ id: cancelledLater.id, status: 'CANCELLED' });
+    await issue(7); // issued today, after the cutoff
+
+    const atCutoff = await caller.finance.receivables.aging({ asOf: cutoff });
+    // 100 - 30 - 10 (the reversal happened after the cutoff) = 60, overdue 6 days; 50 still current.
+    expect(atCutoff.buckets.days1To30.toFixed(2)).toBe('60.00');
+    expect(atCutoff.buckets.current.toFixed(2)).toBe('50.00');
+    expect(atCutoff.buckets.total.toFixed(2)).toBe('110.00');
+    expect(atCutoff.customers).toHaveLength(1);
+
+    const now = await caller.finance.receivables.aging({});
+    // Now: 100 - 30 = 70 (the future-dated payment is not effective yet), the cancelled invoice is
+    // gone, and today's invoice of 7 is current.
+    expect(now.buckets.total.toFixed(2)).toBe('77.00');
+    expect((await caller.finance.reports.arAging({ asOf: cutoff })).buckets.total.toFixed(2)).toBe('110.00');
+    expect((await caller.finance.payables.aging({})).buckets.total.isZero()).toBe(true);
   });
 
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {

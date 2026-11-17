@@ -87,23 +87,33 @@ export class ReportsService {
     };
   }
 
+  /**
+   * The lines of one account in the range, in posting order, with a running balance that starts
+   * from the account's balance before the range.
+   */
   async generalLedger(orgId: string, accountId: string, range: DateRange) {
     const account = await db.finAccount.findFirst({ where: { id: accountId, orgId } });
     if (!account) return null;
-    const lines = await db.finJournalLine.findMany({
-      where: { accountId, journal: { orgId, status: { in: LEDGER_STATUSES }, ...dateFilter(range) } },
-      include: { journal: true },
-      orderBy: [{ journal: { date: 'asc' } }, { lineNumber: 'asc' }],
-    });
-    let runningBalance = toDecimal(0);
-    return {
-      account,
-      range,
-      rows: lines.map((line) => {
-        runningBalance = runningBalance.plus(normalBalance(account.type, line.debit, line.credit));
-        return { ...line, runningBalance };
+    const [lines, before] = await Promise.all([
+      db.finJournalLine.findMany({
+        where: { accountId, journal: { orgId, status: { in: LEDGER_STATUSES }, ...dateFilter(range) } },
+        include: { journal: true },
+        orderBy: [{ journal: { date: 'asc' } }, { journal: { createdAt: 'asc' } }, { lineNumber: 'asc' }],
       }),
-    };
+      range.fromDate
+        ? db.finJournalLine.aggregate({
+            where: { accountId, journal: { orgId, status: { in: LEDGER_STATUSES }, date: { lt: range.fromDate } } },
+            _sum: { debit: true, credit: true },
+          })
+        : Promise.resolve({ _sum: { debit: null, credit: null } }),
+    ]);
+    const openingBalance = normalBalance(account.type, toDecimal(before._sum.debit), toDecimal(before._sum.credit));
+    let runningBalance = openingBalance;
+    const rows = lines.map((line) => {
+      runningBalance = runningBalance.plus(normalBalance(account.type, line.debit, line.credit));
+      return { ...line, runningBalance };
+    });
+    return { account, range, openingBalance, closingBalance: runningBalance, rows };
   }
 
   /**

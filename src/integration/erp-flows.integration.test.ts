@@ -1049,6 +1049,11 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     await sale(new Date(today.getTime() - 40 * 86_400_000), 100);
     await sale(today, 50);
 
+    const ledger = await caller.finance.reports.generalLedger({ accountId: account('1000'), fromDate: today });
+    // 100 from the earlier sale is the opening balance of today's cash ledger.
+    expect(ledger?.openingBalance.toFixed(2)).toBe('100.00');
+    expect(ledger?.rows.at(-1)?.runningBalance.toFixed(2)).toBe('150.00');
+
     const balanceSheet = await caller.finance.reports.balanceSheet({
       asOf: new Date(today.getTime() + 86_400_000 - 1),
     });

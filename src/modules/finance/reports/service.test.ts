@@ -78,6 +78,29 @@ describe('ReportsService', () => {
     expect(result).toMatchObject({ totalDebit: 100, totalCredit: 100 });
   });
 
+  it('starts the general-ledger running balance from the balance before the period', async () => {
+    vi.mocked(db.finAccount.findFirst).mockResolvedValue({ id: 'cash', type: 'ASSET' } as never);
+    vi.mocked(db.finJournalLine.findMany).mockResolvedValue(prismaDecimals([
+      { id: 'line-1', debit: 50, credit: 0, journal: {} },
+      { id: 'line-2', debit: 0, credit: 20, journal: {} },
+    ]) as never);
+    vi.mocked(db.finJournalLine.aggregate).mockResolvedValue(sums(300, 100) as never);
+    const fromDate = new Date('2026-11-01T00:00:00Z');
+
+    const result = await new ReportsService().generalLedger('org-a', 'cash', { fromDate });
+
+    expect(db.finJournalLine.aggregate).toHaveBeenCalledWith({
+      where: {
+        accountId: 'cash',
+        journal: { orgId: 'org-a', status: { in: ['POSTED', 'REVERSED'] }, date: { lt: fromDate } },
+      },
+      _sum: { debit: true, credit: true },
+    });
+    expect(result?.openingBalance).toEqual(200);
+    expect(result?.rows.map((row) => row.runningBalance)).toEqual([250, 230]);
+    expect(result?.closingBalance).toEqual(230);
+  });
+
   it('returns null instead of leaking a general ledger account from another tenant', async () => {
     vi.mocked(db.finAccount.findFirst).mockResolvedValue(null);
     const service = new ReportsService();

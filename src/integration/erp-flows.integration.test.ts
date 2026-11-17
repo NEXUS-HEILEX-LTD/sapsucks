@@ -1362,6 +1362,40 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect((await caller.finance.payables.aging({})).buckets.total.isZero()).toBe(true);
   });
 
+  it('keeps a product active until its delivered goods are invoiced', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-uninvoiced-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Uninvoiced Owner',
+      orgName: `Uninvoiced Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const warehouse = await caller.inventory.warehouses.create({ code: `UI-${runId.slice(0, 8)}`, name: 'Uninvoiced WH' });
+    const product = await caller.inventory.products.create({ sku: `UI-${runId}`, name: 'Delivered Widget' });
+    const customer = await caller.sales.customers.create({ name: 'Uninvoiced Customer' });
+    await caller.inventory.stock.adjust({ warehouseId: warehouse.id, productId: product.id, quantity: 1, type: 'IN' });
+    const order = await caller.sales.orders.create({
+      customerId: customer.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: product.id, quantity: 1, unitPrice: 20 }],
+    });
+    await caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' });
+    await caller.sales.orders.updateStatus({ id: order.id, status: 'SHIPPED' });
+    await caller.sales.orders.updateStatus({ id: order.id, status: 'DELIVERED' });
+
+    // No stock or reservations remain, but the delivered goods are not invoiced yet.
+    await expect(caller.inventory.products.update({ id: product.id, isActive: false }))
+      .rejects.toMatchObject({ code: 'CONFLICT', message: expect.stringContaining(order.orderNumber) });
+    await expect(caller.inventory.products.delete({ id: product.id })).rejects.toMatchObject({ code: 'CONFLICT' });
+    const invoice = await caller.sales.invoices.createFromOrder({ orderId: order.id, dueDate: new Date('2099-01-01T00:00:00.000Z') });
+    expect(invoice.total.toFixed(2)).toBe('20.00');
+    await caller.sales.invoices.updateStatus({ id: invoice.id, status: 'SENT' });
+    // Once invoiced, the product can be retired.
+    await caller.inventory.products.update({ id: product.id, isActive: false });
+  });
+
   it('keeps configured defaults when other settings are saved, even while one is inactive', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

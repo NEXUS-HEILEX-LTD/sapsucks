@@ -29,7 +29,14 @@ describe('assertProductCanBeRetired', () => {
     expect(tx.salesOrderLine.findFirst).toHaveBeenCalledWith({
       where: {
         productId: 'product-1',
-        order: { orgId: 'org-1', status: { in: ['DRAFT', 'CONFIRMED', 'PROCESSING', 'SHIPPED'] } },
+        // Shipped or delivered orders still need the product until they are invoiced.
+        order: {
+          orgId: 'org-1',
+          OR: [
+            { status: { in: ['DRAFT', 'CONFIRMED', 'PROCESSING'] } },
+            { status: { in: ['SHIPPED', 'DELIVERED'] }, invoices: { none: { status: { not: 'CANCELLED' } } } },
+          ],
+        },
       },
       select: { order: { select: { orderNumber: true } } },
     });

@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import type { TransactionClient } from '@/shared/db/erp';
 import { DomainError } from '@/shared/domain';
 
@@ -6,6 +7,20 @@ export const OPEN_QUOTE_STATUSES = ['DRAFT', 'SENT', 'ACCEPTED'] as const;
 export const OPEN_SALES_ORDER_STATUSES = ['DRAFT', 'CONFIRMED', 'PROCESSING', 'SHIPPED'] as const;
 export const OPEN_INVOICE_STATUSES = ['DRAFT'] as const;
 export const OPEN_PURCHASE_ORDER_STATUSES = ['DRAFT', 'PENDING', 'APPROVED', 'SENT', 'PARTIAL'] as const;
+
+/**
+ * Sales orders that still need their products: orders not yet shipped, and shipped or delivered
+ * orders without an active invoice (invoicing them requires active products).
+ */
+export function salesOrdersNeedingProducts(orgId: string): Prisma.SalesOrderWhereInput {
+  return {
+    orgId,
+    OR: [
+      { status: { in: ['DRAFT', 'CONFIRMED', 'PROCESSING'] } },
+      { status: { in: ['SHIPPED', 'DELIVERED'] }, invoices: { none: { status: { not: 'CANCELLED' } } } },
+    ],
+  };
+}
 
 function blockedMessage(subject: string, action: string, reasons: string[]): string {
   return `${subject} cannot be ${action} while it has ${reasons.join(', ')}. ` +
@@ -31,7 +46,7 @@ export async function assertProductCanBeRetired(
       select: { quote: { select: { quoteNumber: true } } },
     }),
     tx.salesOrderLine.findFirst({
-      where: { productId, order: { orgId, status: { in: [...OPEN_SALES_ORDER_STATUSES] } } },
+      where: { productId, order: salesOrdersNeedingProducts(orgId) },
       select: { order: { select: { orderNumber: true } } },
     }),
     tx.salesInvoiceLine.findFirst({

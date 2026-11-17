@@ -7,6 +7,7 @@ import { writeAudit } from '@/shared/db/erp';
 import { passwordStrengthError } from '@/core/auth/password';
 import { AdminUserService, isSupportedPermission } from './user-service';
 import { isValidTimeZone } from '@/shared/business-date';
+import { configuredDefault, syncDefaultFlags, type DefaultKey } from '@/shared/db/organization-defaults';
 
 function isSupportedLocale(locale: string): boolean {
   try {
@@ -138,7 +139,15 @@ const organizationRouter = createTRPCRouter({
               throw new DomainError('Organization slug is already in use', 'CONFLICT');
             }
           }
-          if (input.settings?.defaultWarehouseId) {
+          // Organization settings are the single source of truth for the default warehouse and
+          // price list. Only a default that changes is validated and written: resending the
+          // configured value (even one that is currently inactive) leaves it alone.
+          const changedDefaults = (['defaultWarehouseId', 'defaultPriceListId'] as const).filter((key) => {
+            const requested = input.settings?.[key];
+            return requested !== undefined && (requested || null) !== configuredDefault(existing.settings, key);
+          });
+          const changes = (key: DefaultKey) => changedDefaults.includes(key);
+          if (changes('defaultWarehouseId') && input.settings?.defaultWarehouseId) {
             const warehouse = await tx.invWarehouse.findFirst({
               where: {
                 id: input.settings.defaultWarehouseId,
@@ -149,7 +158,7 @@ const organizationRouter = createTRPCRouter({
             });
             if (!warehouse) throw new DomainError('Default warehouse not found', 'NOT_FOUND');
           }
-          if (input.settings?.defaultPriceListId) {
+          if (changes('defaultPriceListId') && input.settings?.defaultPriceListId) {
             const list = await tx.salesPriceList.findFirst({
               where: {
                 id: input.settings.defaultPriceListId,
@@ -213,6 +222,13 @@ const organizationRouter = createTRPCRouter({
             ? {
                 ...currentSettings,
                 ...input.settings,
+                // An unchanged default keeps its configured value.
+                defaultWarehouseId: changes('defaultWarehouseId')
+                  ? input.settings.defaultWarehouseId || null
+                  : currentSettings.defaultWarehouseId,
+                defaultPriceListId: changes('defaultPriceListId')
+                  ? input.settings.defaultPriceListId || null
+                  : currentSettings.defaultPriceListId,
                 ...(input.settings.documentPrefixes
                   ? {
                       documentPrefixes: {
@@ -223,34 +239,9 @@ const organizationRouter = createTRPCRouter({
                   : {}),
               }
             : undefined;
-          // The warehouse and price-list default flags follow the configured defaults.
-          const defaultWarehouseId = input.settings?.defaultWarehouseId;
-          if (defaultWarehouseId !== undefined) {
-            await tx.invWarehouse.updateMany({
-              where: {
-                orgId: ctx.user.orgId,
-                isDefault: true,
-                ...(defaultWarehouseId ? { id: { not: defaultWarehouseId } } : {}),
-              },
-              data: { isDefault: false },
-            });
-            if (defaultWarehouseId) {
-              await tx.invWarehouse.update({ where: { id: defaultWarehouseId }, data: { isDefault: true } });
-            }
-          }
-          const defaultPriceListId = input.settings?.defaultPriceListId;
-          if (defaultPriceListId !== undefined) {
-            await tx.salesPriceList.updateMany({
-              where: {
-                orgId: ctx.user.orgId,
-                isDefault: true,
-                ...(defaultPriceListId ? { id: { not: defaultPriceListId } } : {}),
-              },
-              data: { isDefault: false },
-            });
-            if (defaultPriceListId) {
-              await tx.salesPriceList.update({ where: { id: defaultPriceListId }, data: { isDefault: true } });
-            }
+          // The isDefault flags follow a changed default.
+          for (const key of changedDefaults) {
+            await syncDefaultFlags(tx, ctx.user.orgId, key, input.settings?.[key] || null);
           }
           const updated = await tx.organization.update({
             where: { id: ctx.user.orgId },

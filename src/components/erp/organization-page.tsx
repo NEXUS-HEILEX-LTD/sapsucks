@@ -3,7 +3,6 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
-import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { hasPermission } from '@/core/permissions';
 import { LookupSelect } from './lookup-select';
 import { ErrorState, PageHeader, PrimaryButton, SecondaryButton } from './page-primitives';
@@ -24,7 +23,6 @@ const timezones = [
 
 export function OrganizationPage() {
   const { user } = useAuth();
-  const preferences = useOrganizationPreferences();
   const getProcedure = resolvePath(trpc, 'admin.organization.get') as any;
   const updateProcedure = resolvePath(trpc, 'admin.organization.update') as any;
   const organization = getProcedure.useQuery(undefined, { retry: false });
@@ -64,11 +62,12 @@ export function OrganizationPage() {
       invoicePrefix: String(settings.documentPrefixes?.invoice ?? 'INV'),
       purchaseOrderPrefix: String(settings.documentPrefixes?.purchaseOrder ?? 'PO'),
       taxRate: String(settings.taxRate ?? 0),
-      // The effective defaults (a flagged warehouse or price list counts when none is configured).
-      defaultWarehouseId: String(preferences.defaultWarehouseId ?? ''),
-      defaultPriceListId: String(preferences.defaultPriceListId ?? ''),
+      // The configured defaults, which settings own: saving resends them unchanged even while the
+      // record is inactive, so other settings can be saved without clearing them.
+      defaultWarehouseId: String(settings.defaultWarehouseId ?? ''),
+      defaultPriceListId: String(settings.defaultPriceListId ?? ''),
     });
-  }, [organization.data, preferences.defaultWarehouseId, preferences.defaultPriceListId]);
+  }, [organization.data]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();

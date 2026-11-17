@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { db } from '@/shared/db/client';
@@ -1358,6 +1360,91 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(now.buckets.total.toFixed(2)).toBe('77.00');
     expect((await caller.finance.reports.arAging({ asOf: cutoff })).buckets.total.toFixed(2)).toBe('110.00');
     expect((await caller.finance.payables.aging({})).buckets.total.isZero()).toBe(true);
+  });
+
+  it('keeps configured defaults when other settings are saved, even while one is inactive', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-defaults-kept-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Defaults Owner',
+      orgName: `Defaults Kept Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const warehouse = await caller.inventory.warehouses.create({ code: `DK-${runId.slice(0, 8)}`, name: 'Kept WH' });
+    const list = await caller.sales.pricing.priceLists.create({ name: 'Promo' });
+    await caller.admin.organization.update({ settings: { defaultWarehouseId: warehouse.id, defaultPriceListId: list.id } });
+    // The list is inactive for a while (as data saved earlier can be).
+    await db.salesPriceList.update({ where: { id: list.id }, data: { isActive: false } });
+
+    // The settings page resends the configured defaults along with an unrelated change.
+    await caller.admin.organization.update({
+      settings: { taxRate: 5, defaultWarehouseId: warehouse.id, defaultPriceListId: list.id },
+    });
+    expect((await caller.admin.organization.get()).settings).toMatchObject({
+      taxRate: 5,
+      defaultWarehouseId: warehouse.id,
+      defaultPriceListId: list.id,
+    });
+    expect((await db.salesPriceList.findUniqueOrThrow({ where: { id: list.id } })).isDefault).toBe(true);
+    await db.salesPriceList.update({ where: { id: list.id }, data: { isActive: true } });
+    expect(await caller.auth.preferences()).toMatchObject({ defaultPriceListId: list.id, defaultWarehouseId: warehouse.id });
+
+    // A changed default is still validated, and an explicit clear still clears.
+    await expect(caller.admin.organization.update({ settings: { defaultPriceListId: randomUUID() } }))
+      .rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await caller.admin.organization.update({ settings: { defaultPriceListId: null } });
+    expect((await caller.auth.preferences()).defaultPriceListId).toBeNull();
+    expect((await db.salesPriceList.findUniqueOrThrow({ where: { id: list.id } })).isDefault).toBe(false);
+  });
+
+  it('aligns default flags with settings once, adopting flag-only defaults', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-defaults-aligned-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Aligned Owner',
+      orgName: `Defaults Aligned Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const deleted = await caller.inventory.warehouses.create({ code: `AD-${runId.slice(0, 8)}`, name: 'Deleted WH' });
+    const flagged = await caller.inventory.warehouses.create({ code: `AF-${runId.slice(0, 8)}`, name: 'Flagged WH' });
+    const configuredList = await caller.sales.pricing.priceLists.create({ name: 'Configured' });
+    const flaggedList = await caller.sales.pricing.priceLists.create({ name: 'Flagged' });
+    // Data from before settings owned the defaults: settings name a deleted warehouse while
+    // another is flagged; settings name one list while another carries the flag.
+    await db.organization.update({
+      where: { id: orgId },
+      data: { settings: { currency: 'USD', defaultWarehouseId: deleted.id, defaultPriceListId: configuredList.id } },
+    });
+    await db.invWarehouse.update({ where: { id: deleted.id }, data: { deletedAt: new Date(), isDefault: false } });
+    await db.invWarehouse.update({ where: { id: flagged.id }, data: { isDefault: true } });
+    await db.salesPriceList.update({ where: { id: flaggedList.id }, data: { isDefault: true } });
+
+    const migration = readFileSync(
+      join(process.cwd(), 'prisma/migrations/20261118090000_settings_own_default_flags/migration.sql'),
+      'utf8'
+    );
+    const statements = migration
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n')
+      .split(';')
+      .map((statement) => statement.trim())
+      .filter(Boolean);
+    for (const statement of statements) await db.$executeRawUnsafe(statement);
+
+    const settings = (await db.organization.findUniqueOrThrow({ where: { id: orgId } })).settings as Record<string, unknown>;
+    // The deleted warehouse gives way to the flagged one; the configured list keeps precedence.
+    expect(settings).toMatchObject({ defaultWarehouseId: flagged.id, defaultPriceListId: configuredList.id });
+    const flags = async () => ({
+      warehouses: (await db.invWarehouse.findMany({ where: { orgId, isDefault: true } })).map((row) => row.id),
+      lists: (await db.salesPriceList.findMany({ where: { orgId, isDefault: true } })).map((row) => row.id),
+    });
+    expect(await flags()).toEqual({ warehouses: [flagged.id], lists: [configuredList.id] });
   });
 
   it('reconciles inventory with the posted stock values and revalues cent drift', async () => {

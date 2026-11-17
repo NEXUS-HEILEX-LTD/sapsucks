@@ -39,11 +39,21 @@ export function createTrpcProxy(calls: TrpcCalls): unknown {
           };
         };
       }
-      if (property === 'useUtils') return () => ({ invalidate: async () => undefined });
+      if (property === 'useUtils') return () => utilsProxy();
       return make([...path, property]);
     },
   });
   return make([]);
+}
+
+/** useUtils(): every path resolves, and invalidate/refetch/reset resolve immediately. */
+function utilsProxy(): unknown {
+  return new Proxy(() => undefined, {
+    get(_target, property: string) {
+      if (property === 'invalidate' || property === 'refetch' || property === 'reset') return async () => undefined;
+      return utilsProxy();
+    },
+  });
 }
 
 export function queryResult(data: unknown) {

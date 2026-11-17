@@ -5,6 +5,8 @@ import { assertBaseCurrency, assertProducts, writeAudit } from '@/shared/db/erp'
 import { idsFilter, pageArgs, pageResult, type PagedListOptions } from '@/shared/listing';
 import { pricingContext, resolveListPrice } from './resolution';
 import {
+  applyDefaultCheckbox,
+  assertNotConfiguredDefault,
   defaultPriceListIdFor,
   organizationSettings,
   setOrganizationDefault,
@@ -40,20 +42,18 @@ export class PricingService {
     }
     return db.$transaction(async (tx) => {
       const currency = await assertBaseCurrency(tx, orgId, input.currency);
-      if (input.isDefault) {
-        await tx.salesPriceList.updateMany({ where: { orgId, isDefault: true }, data: { isDefault: false } });
-      }
-      const priceList = await tx.salesPriceList.create({
+      const created = await tx.salesPriceList.create({
         data: {
           orgId,
           name: input.name.trim(),
           currency,
-          isDefault: input.isDefault ?? false,
           validFrom: input.validFrom,
           validTo: input.validTo,
         },
       });
-      if (priceList.isDefault) await setOrganizationDefault(tx, orgId, 'defaultPriceListId', priceList.id);
+      // Organization settings own the default; the flags follow them.
+      if (input.isDefault) await setOrganizationDefault(tx, orgId, 'defaultPriceListId', created.id);
+      const priceList = await tx.salesPriceList.findUniqueOrThrow({ where: { id: created.id } });
       await writeAudit(tx, {
         orgId,
         userId: actorId,
@@ -120,21 +120,13 @@ export class PricingService {
       const from = input.validFrom === undefined ? existing.validFrom : input.validFrom;
       const to = input.validTo === undefined ? existing.validTo : input.validTo;
       if (from && to && from > to) throw new DomainError('Valid-from date must precede valid-to date');
-      if (input.isDefault) {
-        await tx.salesPriceList.updateMany({
-          where: { orgId, isDefault: true, id: { not: id } },
-          data: { isDefault: false },
-        });
-      }
-      const updated = await tx.salesPriceList.update({
+      const { isDefault, ...fields } = input;
+      await tx.salesPriceList.update({
         where: { id },
-        data: { ...input, currency: input.currency === undefined ? undefined : input.currency.trim().toUpperCase() },
+        data: { ...fields, currency: fields.currency === undefined ? undefined : fields.currency.trim().toUpperCase() },
       });
-      if (input.isDefault === true) {
-        await setOrganizationDefault(tx, orgId, 'defaultPriceListId', id);
-      } else if (input.isDefault === false && existing.isDefault) {
-        await setOrganizationDefault(tx, orgId, 'defaultPriceListId', null);
-      }
+      await applyDefaultCheckbox(tx, orgId, 'defaultPriceListId', existing, isDefault);
+      const updated = await tx.salesPriceList.findUniqueOrThrow({ where: { id } });
       await writeAudit(tx, {
         orgId,
         userId: actorId,
@@ -150,7 +142,8 @@ export class PricingService {
     return db.$transaction(async (tx) => {
       const existing = await tx.salesPriceList.findFirst({ where: { id, orgId } });
       if (!existing) throw new DomainError('Price list not found', 'NOT_FOUND');
-      if (existing.isDefault) throw new DomainError('The default price list cannot be deleted', 'CONFLICT');
+      // Settings, not the flag, say which list is the default.
+      await assertNotConfiguredDefault(tx, orgId, 'defaultPriceListId', id, 'The default price list cannot be deleted');
       await tx.salesPriceList.delete({ where: { id } });
       await writeAudit(tx, {
         orgId,

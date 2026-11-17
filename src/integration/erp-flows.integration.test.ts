@@ -1433,6 +1433,50 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect((await db.salesPriceList.findUniqueOrThrow({ where: { id: list.id } })).isDefault).toBe(false);
   });
 
+  it('never moves or clears the configured default through another record\'s checkbox', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-defaults-stale-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Stale Defaults Owner',
+      orgName: `Stale Defaults Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const defaults = async () => {
+      const preferences = await caller.auth.preferences();
+      return [preferences.defaultWarehouseId, preferences.defaultPriceListId];
+    };
+    const configured = await caller.inventory.warehouses.create({ code: `SC-${runId.slice(0, 8)}`, name: 'Configured', isDefault: true });
+    const stale = await caller.inventory.warehouses.create({ code: `SS-${runId.slice(0, 8)}`, name: 'Stale' });
+    const list = await caller.sales.pricing.priceLists.create({ name: 'Configured list', isDefault: true });
+    const otherList = await caller.sales.pricing.priceLists.create({ name: 'Other list' });
+    // Flags out of step with settings, as data from before settings owned the defaults can be.
+    await db.invWarehouse.update({ where: { id: stale.id }, data: { isDefault: true } });
+    await db.salesPriceList.update({ where: { id: otherList.id }, data: { isDefault: true } });
+
+    // Renaming the stale record sends its checkbox as shown (ticked): nothing moves.
+    await caller.inventory.warehouses.update({ id: stale.id, name: 'Stale renamed', isDefault: true });
+    await caller.sales.pricing.priceLists.update({ id: otherList.id, name: 'Other renamed', isDefault: true });
+    expect(await defaults()).toEqual([configured.id, list.id]);
+    // Unticking it realigns the flags with settings and keeps the configured defaults.
+    await caller.inventory.warehouses.update({ id: stale.id, isDefault: false });
+    await caller.sales.pricing.priceLists.update({ id: otherList.id, isDefault: false });
+    expect(await defaults()).toEqual([configured.id, list.id]);
+    expect((await db.invWarehouse.findMany({ where: { orgId, isDefault: true } })).map((row) => row.id)).toEqual([configured.id]);
+    expect((await db.salesPriceList.findMany({ where: { orgId, isDefault: true } })).map((row) => row.id)).toEqual([list.id]);
+
+    // Deleting a flagged record that is not configured leaves the defaults alone.
+    await db.invWarehouse.update({ where: { id: stale.id }, data: { isDefault: true } });
+    await caller.inventory.warehouses.delete({ id: stale.id });
+    expect(await defaults()).toEqual([configured.id, list.id]);
+    // The configured records cannot be deleted, whatever their flags say.
+    await db.salesPriceList.update({ where: { id: list.id }, data: { isDefault: false } });
+    await expect(caller.inventory.warehouses.delete({ id: configured.id })).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(caller.sales.pricing.priceLists.delete({ id: list.id })).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
   it('aligns default flags with settings once, adopting flag-only defaults', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

@@ -13,6 +13,7 @@ vi.mock('@/shared/db/client', () => {
       count: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
     },
     auditLog: { create: vi.fn() },
     organization: { findUnique: vi.fn(async () => ({ settings: {} })), update: vi.fn() },
@@ -44,7 +45,14 @@ describe('WarehouseService', () => {
     service = new WarehouseService();
     vi.clearAllMocks();
     vi.mocked(db.invWarehouse.findFirst).mockResolvedValue(existingWarehouse as never);
+    vi.mocked(db.organization.findUnique).mockResolvedValue({ settings: {} } as never);
     retirement.assertWarehouseCanBeRetired.mockResolvedValue(undefined);
+    // The service reads the record back after writing it (its default flag follows settings).
+    vi.mocked(db.invWarehouse.findUniqueOrThrow).mockImplementation((async () => {
+      const updated = vi.mocked(db.invWarehouse.update).mock.results.at(-1)?.value;
+      const created = vi.mocked(db.invWarehouse.create).mock.results.at(-1)?.value;
+      return updated ?? created;
+    }) as never);
   });
 
   describe('create', () => {
@@ -78,7 +86,6 @@ describe('WarehouseService', () => {
           name: 'Main Warehouse',
           code: 'WH-MAIN',
           address: undefined,
-          isDefault: undefined,
         },
       });
     });
@@ -112,7 +119,7 @@ describe('WarehouseService', () => {
       expect(result.address).toEqual(address);
     });
 
-    it('clears other defaults when creating default warehouse', async () => {
+    it('makes a warehouse created as the default the configured default', async () => {
       const input = {
         name: 'New Default',
         code: 'WH-DEF',
@@ -129,9 +136,17 @@ describe('WarehouseService', () => {
 
       await service.create(orgId, input);
 
+      expect(db.organization.update).toHaveBeenCalledWith({
+        where: { id: orgId },
+        data: { settings: { defaultWarehouseId: 'wh-3' } },
+      });
       expect(db.invWarehouse.updateMany).toHaveBeenCalledWith({
-        where: { orgId, isDefault: true },
+        where: { orgId, isDefault: true, id: { not: 'wh-3' } },
         data: { isDefault: false },
+      });
+      expect(db.invWarehouse.updateMany).toHaveBeenCalledWith({
+        where: { orgId, id: 'wh-3', isDefault: false },
+        data: { isDefault: true },
       });
     });
   });
@@ -320,6 +335,41 @@ describe('WarehouseService', () => {
         where: { orgId, isDefault: true, id: { not: 'wh-1' } },
         data: { isDefault: false },
       });
+      // The flag itself is not written from the form; it follows settings.
+      expect(db.invWarehouse.update).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.not.objectContaining({ isDefault: expect.anything() }),
+      }));
+    });
+
+    it('never moves or clears the configured default for an unchanged or stale checkbox', async () => {
+      vi.mocked(db.organization.findUnique).mockResolvedValue({ settings: { defaultWarehouseId: 'wh-9' } } as never);
+      vi.mocked(db.invWarehouse.findFirst).mockResolvedValue({ ...existingWarehouse, isDefault: true } as never);
+      vi.mocked(db.invWarehouse.update).mockResolvedValue({ ...existingWarehouse, isDefault: true } as never);
+
+      // Renaming a record whose flag was out of step sends the checkbox as it was.
+      await service.update(orgId, 'wh-1', { name: 'Renamed', isDefault: true });
+      expect(db.organization.update).not.toHaveBeenCalled();
+
+      // Unticking it realigns the flags with settings without clearing the configured default.
+      await service.update(orgId, 'wh-1', { isDefault: false });
+      expect(db.organization.update).not.toHaveBeenCalled();
+      expect(db.invWarehouse.updateMany).toHaveBeenCalledWith({
+        where: { orgId, id: 'wh-9', isDefault: false },
+        data: { isDefault: true },
+      });
+    });
+
+    it('clears the default when its own checkbox is unticked', async () => {
+      vi.mocked(db.organization.findUnique).mockResolvedValue({ settings: { defaultWarehouseId: 'wh-1' } } as never);
+      vi.mocked(db.invWarehouse.findFirst).mockResolvedValue({ ...existingWarehouse, isDefault: true } as never);
+      vi.mocked(db.invWarehouse.update).mockResolvedValue({ ...existingWarehouse } as never);
+
+      await service.update(orgId, 'wh-1', { isDefault: false });
+
+      expect(db.organization.update).toHaveBeenCalledWith({
+        where: { id: orgId },
+        data: { settings: { defaultWarehouseId: null } },
+      });
     });
   });
 
@@ -426,5 +476,12 @@ describe('WarehouseService', () => {
         data: { deletedAt: null },
       });
     });
+  });
+
+  it('refuses to delete the configured default warehouse', async () => {
+    vi.mocked(db.organization.findUnique).mockResolvedValue({ settings: { defaultWarehouseId: 'wh-1' } } as never);
+
+    await expect(service.delete(orgId, 'wh-1')).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(db.invWarehouse.update).not.toHaveBeenCalled();
   });
 });

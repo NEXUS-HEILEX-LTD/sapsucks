@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { settingsObject } from '@/shared/business-date';
 import { roundUnit, type Decimal } from '@/shared/money';
+import { DomainError } from '@/shared/errors';
 
 type Client = Prisma.TransactionClient;
 
@@ -106,4 +107,44 @@ export async function setOrganizationDefault(
     });
   }
   await syncDefaultFlags(tx, orgId, key, id);
+}
+
+/**
+ * Applies a warehouse or price-list form's "Default" checkbox to Organization settings. Only a
+ * change the user made counts: ticking a record that was not the default makes it the default;
+ * unticking the default record that settings name clears the default. An unchanged (or stale)
+ * checkbox never moves or clears the configured default.
+ */
+export async function applyDefaultCheckbox(
+  tx: Client,
+  orgId: string,
+  key: DefaultKey,
+  record: { id: string; isDefault: boolean },
+  requested: boolean | undefined
+): Promise<void> {
+  if (requested === undefined || requested === record.isDefault) return;
+  if (requested) {
+    await setOrganizationDefault(tx, orgId, key, record.id);
+    return;
+  }
+  const configured = configuredDefault(await organizationSettings(tx, orgId), key);
+  if (configured === record.id) {
+    await setOrganizationDefault(tx, orgId, key, null);
+  } else {
+    // The record's flag was out of step with settings: realign the flags, keep the default.
+    await syncDefaultFlags(tx, orgId, key, configured);
+  }
+}
+
+/** Refuses an action that would leave settings naming a record that no longer exists. */
+export async function assertNotConfiguredDefault(
+  tx: Client,
+  orgId: string,
+  key: DefaultKey,
+  id: string,
+  message: string
+): Promise<void> {
+  if (configuredDefault(await organizationSettings(tx, orgId), key) === id) {
+    throw new DomainError(message, 'CONFLICT');
+  }
 }

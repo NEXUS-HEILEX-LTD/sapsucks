@@ -9,6 +9,7 @@ const { tx } = vi.hoisted(() => ({
       updateMany: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
     },
     salesPrice: { findFirst: vi.fn(), upsert: vi.fn(), delete: vi.fn() },
     organization: { findUnique: vi.fn(async () => ({ settings: {} })), update: vi.fn() },
@@ -40,17 +41,22 @@ describe('PricingService', () => {
     helpers.assertBaseCurrency.mockResolvedValue('USD');
   });
 
-  it('atomically clears the old default before creating a new default list', async () => {
-    tx.salesPriceList.create.mockResolvedValue({ id: 'list-1', name: 'Standard', isDefault: true });
+  it('makes a list created as the default the configured default, flags following settings', async () => {
+    tx.salesPriceList.create.mockResolvedValue({ id: 'list-1', name: 'Standard', isDefault: false });
+    tx.salesPriceList.findUniqueOrThrow.mockResolvedValue({ id: 'list-1', name: 'Standard', isDefault: true });
 
     await service.createPriceList(orgId, { name: '  Standard  ', isDefault: true }, actorId);
 
+    expect(tx.organization.update).toHaveBeenCalledWith({
+      where: { id: orgId },
+      data: { settings: { defaultPriceListId: 'list-1' } },
+    });
     expect(tx.salesPriceList.updateMany).toHaveBeenCalledWith({
-      where: { orgId, isDefault: true },
+      where: { orgId, isDefault: true, id: { not: 'list-1' } },
       data: { isDefault: false },
     });
     expect(tx.salesPriceList.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ orgId, name: 'Standard', currency: 'USD', isDefault: true }),
+      data: expect.objectContaining({ orgId, name: 'Standard', currency: 'USD' }),
     });
     expect(helpers.writeAudit).toHaveBeenCalledWith(
       tx,
@@ -160,8 +166,9 @@ describe('PricingService', () => {
     });
   });
 
-  it('prevents deleting a default price list', async () => {
-    tx.salesPriceList.findFirst.mockResolvedValue({ id: 'list-1', isDefault: true });
+  it('prevents deleting the price list settings name as the default, whatever its flag', async () => {
+    tx.salesPriceList.findFirst.mockResolvedValue({ id: 'list-1', isDefault: false });
+    tx.organization.findUnique.mockResolvedValueOnce({ settings: { defaultPriceListId: 'list-1' } });
 
     await expect(service.deletePriceList(orgId, 'list-1', actorId)).rejects.toMatchObject({
       code: 'CONFLICT',

@@ -4,6 +4,8 @@ import { writeAudit } from '@/shared/db/erp';
 import { DomainError } from '@/shared/domain';
 import { idsFilter, pageArgs, pageResult, type PagedListOptions } from '@/shared/listing';
 import {
+  applyDefaultCheckbox,
+  assertNotConfiguredDefault,
   defaultWarehouseIdFor,
   organizationSettings,
   setOrganizationDefault,
@@ -48,24 +50,17 @@ function auditSnapshot(warehouse: InvWarehouse): Prisma.InputJsonObject {
 export class WarehouseService {
   async create(orgId: string, input: CreateWarehouseInput, actorId?: string) {
     return db.$transaction(async (tx) => {
-      // Clear other defaults if this will be the new default
-      if (input.isDefault) {
-        await tx.invWarehouse.updateMany({
-          where: { orgId, isDefault: true },
-          data: { isDefault: false },
-        });
-      }
-
-      const warehouse = await tx.invWarehouse.create({
+      const created = await tx.invWarehouse.create({
         data: {
           orgId,
           name: input.name,
           code: input.code,
           address: input.address,
-          isDefault: input.isDefault,
         },
       });
-      if (input.isDefault) await setOrganizationDefault(tx, orgId, 'defaultWarehouseId', warehouse.id);
+      // Organization settings own the default; the flags follow them.
+      if (input.isDefault) await setOrganizationDefault(tx, orgId, 'defaultWarehouseId', created.id);
+      const warehouse = await tx.invWarehouse.findUniqueOrThrow({ where: { id: created.id } });
       await writeAudit(tx, {
         orgId,
         userId: actorId,
@@ -131,28 +126,16 @@ export class WarehouseService {
         await assertWarehouseCanBeRetired(tx, orgId, id, 'deactivated');
       }
 
-      // Clear other defaults if setting this as default
-      if (input.isDefault) {
-        await tx.invWarehouse.updateMany({
-          where: { orgId, isDefault: true, id: { not: id } },
-          data: { isDefault: false },
-        });
-      }
-
-      const warehouse = await tx.invWarehouse.update({
+      await tx.invWarehouse.update({
         where: { id, orgId },
         data: {
           name: input.name,
           address: input.address === null ? Prisma.JsonNull : input.address,
-          isDefault: input.isDefault,
           isActive: input.isActive,
         },
       });
-      if (input.isDefault === true) {
-        await setOrganizationDefault(tx, orgId, 'defaultWarehouseId', id);
-      } else if (input.isDefault === false && existing.isDefault) {
-        await setOrganizationDefault(tx, orgId, 'defaultWarehouseId', null);
-      }
+      await applyDefaultCheckbox(tx, orgId, 'defaultWarehouseId', existing, input.isDefault);
+      const warehouse = await tx.invWarehouse.findUniqueOrThrow({ where: { id } });
       await writeAudit(tx, {
         orgId,
         userId: actorId,
@@ -171,11 +154,17 @@ export class WarehouseService {
       const existing = await tx.invWarehouse.findFirst({ where: { id, orgId, deletedAt: null } });
       if (!existing) throw new DomainError('Warehouse not found', 'NOT_FOUND');
       await assertWarehouseCanBeRetired(tx, orgId, id, 'deleted');
+      await assertNotConfiguredDefault(
+        tx,
+        orgId,
+        'defaultWarehouseId',
+        id,
+        'This is the default warehouse; choose another default warehouse before deleting it'
+      );
       const warehouse = await tx.invWarehouse.update({
         where: { id, orgId },
         data: { deletedAt: new Date(), isDefault: false },
       });
-      if (existing.isDefault) await setOrganizationDefault(tx, orgId, 'defaultWarehouseId', null);
       await writeAudit(tx, {
         orgId,
         userId: actorId,

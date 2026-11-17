@@ -64,6 +64,7 @@ export function normalizePostingLines(input: PostingLine[]) {
  */
 export const SYSTEM_REFERENCE_TYPES: ReadonlySet<string> = new Set([
   'FIN_PAYMENT',
+  'FIN_PAYMENT_REFUND',
   'INVENTORY_ADJUSTMENT',
   'INVENTORY_REVALUATION',
   'JOURNAL_REVERSAL',

@@ -18,6 +18,7 @@ const { tx } = vi.hoisted(() => ({
     purBill: { findMany: vi.fn(), update: vi.fn(), findUniqueOrThrow: vi.fn() },
     finPayment: { create: vi.fn(), findUniqueOrThrow: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
     finPaymentApplication: { createMany: vi.fn() },
+    finPaymentRefund: { count: vi.fn(async () => 0), create: vi.fn(async () => ({ id: 'refund-1' })) },
     finArEntry: { update: vi.fn(), updateMany: vi.fn() },
     finApEntry: { update: vi.fn(), updateMany: vi.fn() },
     finJournal: { findFirst: vi.fn() },
@@ -505,5 +506,59 @@ describe('PaymentService', () => {
       ['Northwind', 60, 40],
       ['Acme Supply', 0, 40],
     ]);
+  });
+
+  describe('refund', () => {
+    const onAccount = (type: 'CUSTOMER_PAYMENT' | 'VENDOR_PAYMENT') => ({
+      ...paymentRecord('payment-1', 100, [80]),
+      type,
+      entityId: 'partner-1',
+      accountId: 'cash',
+      reference: 'BANK-9',
+      date,
+      refunds: [],
+    });
+
+    it('pays a customer back from receivables what is left on account', async () => {
+      tx.finPayment.findFirst.mockResolvedValue(onAccount('CUSTOMER_PAYMENT'));
+      tx.finPayment.findUniqueOrThrow.mockResolvedValue({ ...onAccount('CUSTOMER_PAYMENT'), refunds: prismaDecimals([{ amount: 20 }]) });
+
+      const result = await service.refund(orgId, 'payment-1', { amount: 20, method: 'Check' }, actorId);
+
+      expect(tx.finPaymentRefund.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ orgId, paymentId: 'payment-1', amount: 20, method: 'Check', createdBy: actorId }),
+      });
+      expect(posting.postJournal).toHaveBeenCalledWith(tx, expect.objectContaining({
+        referenceType: 'FIN_PAYMENT_REFUND',
+        referenceId: 'refund-1',
+        lines: [
+          { accountId: 'ar', debit: 20, description: 'Customer credit refunded' },
+          { accountId: 'cash', credit: 20, description: 'Refund paid' },
+        ],
+      }));
+      expect(result).toMatchObject({ refundedAmount: 20, unappliedAmount: 0 });
+    });
+
+    it('takes back a vendor prepayment into cash against payables', async () => {
+      tx.finPayment.findFirst.mockResolvedValue(onAccount('VENDOR_PAYMENT'));
+      tx.finPayment.findUniqueOrThrow.mockResolvedValue(onAccount('VENDOR_PAYMENT'));
+
+      await service.refund(orgId, 'payment-1', { amount: 5, method: 'ACH' }, actorId);
+
+      expect(posting.postJournal).toHaveBeenCalledWith(tx, expect.objectContaining({
+        lines: [
+          { accountId: 'cash', debit: 5, description: 'Prepayment returned' },
+          { accountId: 'ap', credit: 5, description: 'Vendor prepayment refunded' },
+        ],
+      }));
+    });
+
+    it('never refunds more than is on account', async () => {
+      tx.finPayment.findFirst.mockResolvedValue(onAccount('CUSTOMER_PAYMENT'));
+
+      await expect(service.refund(orgId, 'payment-1', { amount: 20.01, method: 'Check' }, actorId))
+        .rejects.toThrow('exceeds the unapplied amount of 20.00');
+      expect(tx.finPaymentRefund.create).not.toHaveBeenCalled();
+    });
   });
 });

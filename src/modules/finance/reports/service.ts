@@ -256,7 +256,18 @@ export class ReportsService {
       where: { orgId, code: { in: [...RECONCILED_ACCOUNTS] } },
       select: { id: true, code: true, name: true, type: true },
     });
-    const [ledger, openReceivables, openPayables, receipts, receiptApplications, vendorPayments, vendorApplications, valuation] =
+    const [
+      ledger,
+      openReceivables,
+      openPayables,
+      receipts,
+      receiptApplications,
+      vendorPayments,
+      vendorApplications,
+      valuation,
+      customerRefunds,
+      vendorRefunds,
+    ] =
       await Promise.all([
         db.finJournalLine.groupBy({
           by: ['accountId'],
@@ -279,6 +290,14 @@ export class ReportsService {
           _sum: { amount: true },
         }),
         inventoryValuation(db, orgId),
+        db.finPaymentRefund.aggregate({
+          where: { orgId, payment: { type: 'CUSTOMER_PAYMENT', reversedAt: null } },
+          _sum: { amount: true },
+        }),
+        db.finPaymentRefund.aggregate({
+          where: { orgId, payment: { type: 'VENDOR_PAYMENT', reversedAt: null } },
+          _sum: { amount: true },
+        }),
       ]);
     const ledgerBalance = (code: string) => {
       const account = accounts.find((candidate) => candidate.code === code);
@@ -287,8 +306,13 @@ export class ReportsService {
         ? normalBalance(account.type, toDecimal(sums?.debit), toDecimal(sums?.credit))
         : toDecimal(0);
     };
-    const unappliedReceipts = toDecimal(receipts._sum.amount).minus(toDecimal(receiptApplications._sum.amount));
-    const unappliedVendorPayments = toDecimal(vendorPayments._sum.amount).minus(toDecimal(vendorApplications._sum.amount));
+    // Unapplied amounts are what is still on account: not applied to documents and not refunded.
+    const unappliedReceipts = toDecimal(receipts._sum.amount)
+      .minus(toDecimal(receiptApplications._sum.amount))
+      .minus(toDecimal(customerRefunds._sum.amount));
+    const unappliedVendorPayments = toDecimal(vendorPayments._sum.amount)
+      .minus(toDecimal(vendorApplications._sum.amount))
+      .minus(toDecimal(vendorRefunds._sum.amount));
     const subledgers: Record<(typeof RECONCILED_ACCOUNTS)[number], { label: string; balance: Decimal }> = {
       '1100': {
         label: 'Open invoice balances less unapplied customer payments',

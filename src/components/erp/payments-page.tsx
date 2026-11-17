@@ -171,11 +171,13 @@ export function PaymentsPage() {
   const vendorProcedure = resolvePath(trpc, 'finance.payments.createVendor') as any;
   const applyProcedure = resolvePath(trpc, 'finance.payments.applyToDocuments') as any;
   const reverseProcedure = resolvePath(trpc, 'finance.payments.reverse') as any;
+  const refundProcedure = resolvePath(trpc, 'finance.payments.refund') as any;
   const payments = listProcedure.useQuery({ page, pageSize: PAGE_SIZE, type: type || undefined }, { retry: false });
   const customerPayment = customerProcedure.useMutation({ retry: false });
   const vendorPayment = vendorProcedure.useMutation({ retry: false });
   const applyPayment = applyProcedure.useMutation({ retry: false });
   const reversePayment = reverseProcedure.useMutation({ retry: false });
+  const refundPayment = refundProcedure.useMutation({ retry: false });
   const rows = normalizeRows(payments.data).map((row) => ({ ...row, currency }));
   const pages = totalPages(payments.data, 1);
   const pending = customerPayment.isPending || vendorPayment.isPending || applyPayment.isPending;
@@ -239,6 +241,29 @@ export function PaymentsPage() {
     }
   };
 
+  // Pays back what is still on account: to the customer, or from a prepaid vendor.
+  const refund = async (row: Record<string, any>) => {
+    const available = toCents(row.unappliedAmount) / 100;
+    const requested = window.prompt(
+      `Refund how much of the ${formatMoney(row.unappliedAmount, currency)} on account?`,
+      available.toFixed(2)
+    );
+    if (!requested?.trim()) return;
+    const amount = Number(requested);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      window.alert('Enter a positive amount.');
+      return;
+    }
+    const method = window.prompt('Refund method (for example ACH or check)?', String(row.method ?? ''));
+    if (!method?.trim()) return;
+    try {
+      await refundPayment.mutateAsync({ id: String(row.id), amount, method: method.trim() });
+      await payments.refetch();
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'The refund could not be recorded.');
+    }
+  };
+
   const reverse = async (row: Record<string, any>) => {
     const reason = window.prompt('Reason for reversing this payment?');
     if (!reason?.trim()) return;
@@ -293,6 +318,9 @@ export function PaymentsPage() {
                 <>
                   {canApply && !row.reversedAt && toCents(row.unappliedAmount) > 0 ? (
                     <button type="button" className="erp-table-action text-emerald-700" onClick={() => openApply(row)}>Apply</button>
+                  ) : null}
+                  {canCreate && !row.reversedAt && toCents(row.unappliedAmount) > 0 ? (
+                    <button type="button" className="erp-table-action text-amber-700" disabled={refundPayment.isPending} onClick={() => refund(row)}>Refund</button>
                   ) : null}
                   {canReverse && !row.reversedAt ? (
                     <button type="button" className="erp-table-action text-rose-700" disabled={reversePayment.isPending} onClick={() => reverse(row)}>Reverse</button>

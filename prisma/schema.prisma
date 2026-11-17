@@ -51,6 +51,7 @@ model Organization {
   arEntries        FinArEntry[]
   apEntries        FinApEntry[]
   payments         FinPayment[]
+  paymentRefunds   FinPaymentRefund[]
   sequences        DocumentSequence[]
 
   @@map("organizations")
@@ -72,14 +73,15 @@ model User {
   deletedAt          DateTime? @map("deleted_at")
 
   // Relations
-  org                Organization    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  org                Organization       @relation(fields: [orgId], references: [id], onDelete: Cascade)
   auditLogs          AuditLog[]
   refreshTokens      RefreshToken[]
-  createdAdjustments InvAdjustment[] @relation("AdjustmentCreatedBy")
-  receivedReceipts   PurReceipt[]    @relation("ReceiptReceivedBy")
-  reversedReceipts   PurReceipt[]    @relation("ReceiptReversedBy")
-  createdJournals    FinJournal[]    @relation("JournalCreatedBy")
-  createdPayments    FinPayment[]    @relation("PaymentCreatedBy")
+  createdAdjustments InvAdjustment[]    @relation("AdjustmentCreatedBy")
+  receivedReceipts   PurReceipt[]       @relation("ReceiptReceivedBy")
+  reversedReceipts   PurReceipt[]       @relation("ReceiptReversedBy")
+  createdJournals    FinJournal[]       @relation("JournalCreatedBy")
+  createdPayments    FinPayment[]       @relation("PaymentCreatedBy")
+  createdRefunds     FinPaymentRefund[] @relation("PaymentRefundCreatedBy")
 
   @@index([orgId, email])
   @@map("users")
@@ -867,10 +869,33 @@ model FinPayment {
   account      FinAccount?             @relation(fields: [accountId], references: [id])
   creator      User                    @relation("PaymentCreatedBy", fields: [createdBy], references: [id])
   applications FinPaymentApplication[]
+  refunds      FinPaymentRefund[]
 
   @@index([orgId, type, entityId])
   @@index([orgId, date])
   @@map("fin_payments")
+}
+
+/// Money returned from the unapplied (on-account) part of a payment: to a customer who paid too
+/// much, or by a vendor who was prepaid.
+model FinPaymentRefund {
+  id        String   @id @default(cuid())
+  orgId     String   @map("org_id")
+  paymentId String   @map("payment_id")
+  amount    Decimal  @db.Decimal(19, 4)
+  date      DateTime @db.Date
+  method    String
+  reference String?
+  createdBy String   @map("created_by")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  org     Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  payment FinPayment   @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  creator User         @relation("PaymentRefundCreatedBy", fields: [createdBy], references: [id])
+
+  @@index([paymentId])
+  @@index([orgId, date])
+  @@map("fin_payment_refunds")
 }
 
 model FinPaymentApplication {

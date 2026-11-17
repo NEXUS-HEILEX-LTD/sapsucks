@@ -12,6 +12,7 @@ vi.mock('@/shared/db/client', () => ({
     finApEntry: { aggregate: vi.fn() },
     finPayment: { aggregate: vi.fn() },
     finPaymentApplication: { aggregate: vi.fn() },
+    finPaymentRefund: { aggregate: vi.fn(async () => ({ _sum: { amount: null } })) },
     $queryRaw: vi.fn(),
     organization: { findUnique: vi.fn(async () => ({ settings: { fiscalYearStartMonth: 4, timezone: 'UTC' } })) },
   },

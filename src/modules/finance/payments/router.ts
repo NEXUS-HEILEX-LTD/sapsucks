@@ -55,6 +55,16 @@ export const paymentsRouter = createTRPCRouter({
       })).min(1).max(100),
     }))
     .mutation(({ ctx, input }) => service.apply(ctx.user.orgId, input.id, input.applications, ctx.user.id)),
+  // Pays back the unapplied (on-account) part of a payment.
+  refund: permissionProcedure('finance.payments.create')
+    .input(z.object({
+      id: z.string(),
+      amount: z.number().positive(),
+      method: z.string().trim().min(1),
+      reference: z.string().trim().min(1).optional(),
+      date: z.date().optional(),
+    }))
+    .mutation(({ ctx, input }) => service.refund(ctx.user.orgId, input.id, input, ctx.user.id)),
   reverse: permissionProcedure('finance.payments.reverse')
     .input(z.object({ id: z.string(), reason: z.string().min(1) }))
     .mutation(({ ctx, input }) => service.reverse(ctx.user.orgId, input.id, input.reason, ctx.user.id)),

@@ -4,6 +4,7 @@ import { DomainError } from '@/shared/domain';
 import { assertMoneyAmount, sumDecimals, toDecimal, type Decimal, type DecimalValue } from '@/shared/money';
 import { assertCustomer, assertVendor, businessDateFor, type TransactionClient, writeAudit } from '@/shared/db/erp';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
+import { calendarDay } from '@/shared/business-date';
 
 interface BasePaymentInput {
   accountId?: string;
@@ -52,7 +53,16 @@ const paymentInclude = {
     include: { invoice: { include: { customer: true } }, bill: { include: { vendor: true } } },
     orderBy: { createdAt: 'asc' as const },
   },
+  refunds: { orderBy: { createdAt: 'asc' as const } },
 };
+
+export interface RefundInput {
+  amount: DecimalValue;
+  method: string;
+  reference?: string;
+  /** Defaults to the organization's current day. */
+  date?: Date;
+}
 
 const transactionOptions = {
   isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
@@ -86,12 +96,18 @@ function aggregate<K extends string>(
 }
 
 /** Adds the applied and the unapplied (on-account) amount of a payment to its record. */
-export function withAllocation<T extends { amount: Decimal; reversedAt: Date | null; applications: Array<{ amount: Decimal }> }>(
-  payment: T
-) {
+export function withAllocation<T extends {
+  amount: Decimal;
+  reversedAt: Date | null;
+  applications: Array<{ amount: Decimal }>;
+  refunds?: Array<{ amount: Decimal }>;
+}>(payment: T) {
   const appliedAmount = sumDecimals(payment.applications.map((application) => application.amount));
-  const unappliedAmount = payment.reversedAt ? toDecimal(0) : payment.amount.minus(appliedAmount);
-  return { ...payment, appliedAmount, unappliedAmount };
+  const refundedAmount = sumDecimals((payment.refunds ?? []).map((refund) => refund.amount));
+  const unappliedAmount = payment.reversedAt
+    ? toDecimal(0)
+    : payment.amount.minus(appliedAmount).minus(refundedAmount);
+  return { ...payment, appliedAmount, refundedAmount, unappliedAmount };
 }
 
 /** Customer or vendor names for a page of payments (payments reference them by entityId). */
@@ -322,6 +338,71 @@ export class PaymentService {
     }, transactionOptions);
   }
 
+  /**
+   * Refunds part or all of a payment's unapplied (on-account) amount: money paid back to a customer
+   * who paid too much (Dr receivables 1100, Cr cash) or returned by a prepaid vendor (Dr cash,
+   * Cr payables 2000). Manual journals cannot post to 1100 or 2000, so this settles those balances.
+   */
+  async refund(orgId: string, paymentId: string, input: RefundInput, actorId: string) {
+    const amount = assertMoneyAmount(input.amount, 'Refund amount');
+    return db.$transaction(async (tx) => {
+      const payment = await tx.finPayment.findFirst({ where: { id: paymentId, orgId }, include: paymentInclude });
+      if (!payment) throw new DomainError('Payment not found', 'NOT_FOUND');
+      if (payment.reversedAt) throw new DomainError('A reversed payment cannot be refunded', 'CONFLICT');
+      const { unappliedAmount } = withAllocation(payment);
+      if (amount.greaterThan(unappliedAmount)) {
+        throw new DomainError(`The refund exceeds the unapplied amount of ${unappliedAmount.toFixed(2)}`);
+      }
+      const date = input.date ? calendarDay(input.date) : await businessDateFor(tx, orgId);
+      const refund = await tx.finPaymentRefund.create({
+        data: {
+          orgId,
+          paymentId: payment.id,
+          amount,
+          date,
+          method: input.method,
+          reference: input.reference,
+          createdBy: actorId,
+        },
+      });
+      const cashAccountId = payment.accountId ?? (await this.resolveCashAccount(tx, orgId));
+      const customer = payment.type === 'CUSTOMER_PAYMENT';
+      const controlCode = customer ? '1100' : '2000';
+      const controlAccountId = (await getAccountsByCode(tx, orgId, [controlCode])).get(controlCode)!.id;
+      await postJournal(tx, {
+        orgId,
+        createdBy: actorId,
+        date,
+        description: `Refund of ${customer ? 'customer' : 'vendor'} payment ${payment.reference ?? payment.id}`,
+        referenceType: 'FIN_PAYMENT_REFUND',
+        referenceId: refund.id,
+        lines: customer
+          ? [
+              { accountId: controlAccountId, debit: amount, description: 'Customer credit refunded' },
+              { accountId: cashAccountId, credit: amount, description: 'Refund paid' },
+            ]
+          : [
+              { accountId: cashAccountId, debit: amount, description: 'Prepayment returned' },
+              { accountId: controlAccountId, credit: amount, description: 'Vendor prepayment refunded' },
+            ],
+      });
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'FinPayment',
+        entityId: payment.id,
+        action: 'REFUND',
+        newValues: {
+          refundId: refund.id,
+          amount: amount.toNumber(),
+          unappliedBefore: unappliedAmount.toNumber(),
+          unappliedAfter: unappliedAmount.minus(amount).toNumber(),
+        },
+      });
+      return withAllocation(await tx.finPayment.findUniqueOrThrow({ where: { id: payment.id }, include: paymentInclude }));
+    }, transactionOptions);
+  }
+
   async reverse(orgId: string, id: string, reason: string, actorId: string) {
     return db.$transaction(async (tx) => {
       const payment = await tx.finPayment.findFirst({
@@ -330,6 +411,9 @@ export class PaymentService {
       });
       if (!payment) throw new DomainError('Payment not found', 'NOT_FOUND');
       if (payment.reversedAt) throw new DomainError('Payment is already reversed', 'CONFLICT');
+      if ((await tx.finPaymentRefund.count({ where: { paymentId: payment.id } })) > 0) {
+        throw new DomainError('A payment with refunds cannot be reversed', 'CONFLICT');
+      }
       for (const application of payment.applications) {
         const amount = application.amount;
         if (application.invoiceId) {

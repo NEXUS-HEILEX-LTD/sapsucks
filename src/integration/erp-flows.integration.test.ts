@@ -1844,6 +1844,84 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(application.appliedOn.getTime()).toBeGreaterThan(new Date('2026-11-15T00:00:00.000Z').getTime());
   });
 
+  it('refunds on-account balances through payments, never manual journals', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-refund-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Refund Owner',
+      orgName: `Refund Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const warehouse = await caller.inventory.warehouses.create({ code: `RF-${runId.slice(0, 8)}`, name: 'Refund WH' });
+    const product = await caller.inventory.products.create({ sku: `RF-${runId}`, name: 'Refund Widget' });
+    const customer = await caller.sales.customers.create({ name: 'Overpaying Customer' });
+    const vendor = await caller.purchasing.vendors.create({ code: `RFV-${runId.slice(0, 8)}`, name: 'Prepaid Vendor' });
+    await caller.inventory.stock.adjust({ warehouseId: warehouse.id, productId: product.id, quantity: 1, type: 'IN' });
+    const order = await caller.sales.orders.create({
+      customerId: customer.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: product.id, quantity: 1, unitPrice: 100 }],
+    });
+    await caller.sales.orders.updateStatus({ id: order.id, status: 'CONFIRMED' });
+    await caller.sales.orders.updateStatus({ id: order.id, status: 'SHIPPED' });
+    const invoice = await caller.sales.invoices.createFromOrder({ orderId: order.id, dueDate: new Date('2099-01-01T00:00:00.000Z') });
+    await caller.sales.invoices.updateStatus({ id: invoice.id, status: 'SENT' });
+    const accounts = await db.finAccount.findMany({ where: { orgId } });
+    const account = (code: string) => accounts.find((candidate) => candidate.code === code)!.id;
+
+    // The customer pays 150 for a 100 invoice: 50 stays on account.
+    const overpayment = await caller.finance.payments.createCustomer({
+      customerId: customer.id,
+      amount: 150,
+      method: 'ACH',
+      date: new Date('2026-11-02T00:00:00.000Z'),
+      applications: [{ invoiceId: invoice.id, amount: 100 }],
+    });
+    // A vendor is prepaid 30 with nothing to apply it to.
+    const prepayment = await caller.finance.payments.createVendor({
+      vendorId: vendor.id,
+      amount: 30,
+      method: 'ACH',
+      date: new Date('2026-11-02T00:00:00.000Z'),
+      applications: [],
+    });
+    // Manual journals still may not touch receivables or payables.
+    await expect(caller.finance.journalEntries.create({
+      date: new Date('2026-11-03T00:00:00.000Z'),
+      description: 'Refund by hand',
+      lines: [
+        { accountId: account('1100'), debit: 50, credit: 0 },
+        { accountId: account('1000'), debit: 0, credit: 50 },
+      ],
+    })).rejects.toThrow('is a control account');
+
+    const refunded = await caller.finance.payments.refund({ id: overpayment.id, amount: 50, method: 'Check' });
+    expect(refunded.unappliedAmount.isZero()).toBe(true);
+    expect(refunded.refundedAmount.toFixed(2)).toBe('50.00');
+    await expect(caller.finance.payments.refund({ id: overpayment.id, amount: 0.01, method: 'Check' }))
+      .rejects.toThrow('exceeds the unapplied amount');
+    await caller.finance.payments.refund({ id: prepayment.id, amount: 30, method: 'ACH' });
+    await expect(caller.finance.payments.reverse({ id: overpayment.id, reason: 'Mistake' }))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+
+    const refundLines = await db.finJournalLine.findMany({
+      where: { journal: { orgId, referenceType: 'FIN_PAYMENT_REFUND' } },
+      include: { account: true },
+    });
+    expect(refundLines.map((line) => [line.account.code, line.debit.toFixed(2), line.credit.toFixed(2)]).sort()).toEqual([
+      ['1000', '0.00', '50.00'],
+      ['1000', '30.00', '0.00'],
+      ['1100', '50.00', '0.00'],
+      ['2000', '0.00', '30.00'],
+    ]);
+    const reconciliation = await caller.finance.reports.reconciliation();
+    expect(reconciliation.rows.filter((row) => row.code !== '1200').map((row) => [row.code, row.ledgerBalance.toFixed(2), row.status]))
+      .toEqual([['1100', '0.00', 'BALANCED'], ['2000', '0.00', 'BALANCED']]);
+  });
+
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

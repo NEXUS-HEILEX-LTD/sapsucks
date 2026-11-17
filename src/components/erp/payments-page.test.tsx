@@ -133,4 +133,19 @@ describe('PaymentsPage', () => {
       applications: [{ invoiceId: 'invoice-1', amount: 20 }],
     });
   });
+
+  it('refunds what is left on account', async () => {
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValueOnce('20.00').mockReturnValueOnce('Check');
+    render(<PaymentsPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refund' }));
+
+    await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalledWith('finance.payments.refund', {
+      id: 'payment-9',
+      amount: 20,
+      method: 'Check',
+    }));
+    expect(prompt.mock.calls[0][1]).toBe('20.00');
+    prompt.mockRestore();
+  });
 });

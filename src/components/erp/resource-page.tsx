@@ -94,22 +94,30 @@ function setDeep(target: Record<string, any>, path: string, value: unknown) {
   });
 }
 
-function parsedValue(field: FieldConfig, raw: string | number | boolean): unknown {
+function parsedValue(field: FieldConfig, raw: string | number | boolean, editing = false): unknown {
   if (field.kind === 'boolean') return Boolean(raw);
   if (field.kind === 'list') {
     return String(raw ?? '').split(/[\s,]+/).map((item) => item.trim()).filter(Boolean);
   }
-  if (raw === '' || raw === undefined) return field.nullable ? null : undefined;
+  // An emptied field is left out when creating; when editing, a nullable one is sent as null so
+  // the saved value is cleared rather than kept.
+  if (raw === '' || raw === undefined) return editing && field.nullable ? null : undefined;
   if (field.kind === 'number') return Number(raw);
   // Date fields are calendar dates, sent as UTC midnight of the chosen day.
   if (field.kind === 'date') return calendarDate(String(raw));
   return raw;
 }
 
-function buildPayload(fields: FieldConfig[], values: FormValues, lines?: LineValues[], lineFields?: FieldConfig[]) {
+function buildPayload(
+  fields: FieldConfig[],
+  values: FormValues,
+  lines?: LineValues[],
+  lineFields?: FieldConfig[],
+  editing = false
+) {
   const payload: Record<string, unknown> = {};
   fields.forEach((field) => {
-    const value = parsedValue(field, values[field.name]);
+    const value = parsedValue(field, values[field.name], editing);
     if (value !== undefined) setDeep(payload, field.name, value);
   });
 
@@ -557,7 +565,7 @@ function EditorPanel({
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setMessage('');
-    const payload = buildPayload(visibleFields, values, lines, config.lineConfig?.fields);
+    const payload = buildPayload(visibleFields, values, lines, config.lineConfig?.fields, Boolean(editing));
     if (editing) payload.id = editing.id;
 
     try {

@@ -112,7 +112,7 @@ export const invoicesRouter = createTRPCRouter({
         id: z.string(),
         dueDate: z.date().optional(),
         taxRate: z.number().min(0).max(100).optional(),
-        notes: z.string().optional(),
+        notes: z.string().nullable().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {

@@ -39,7 +39,8 @@ export interface CreateInvoiceInput {
 interface UpdateInvoiceInput {
   dueDate?: Date;
   taxRate?: number;
-  notes?: string;
+  /** null clears the notes. */
+  notes?: string | null;
 }
 
 interface ListOptions {

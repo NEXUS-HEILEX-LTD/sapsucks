@@ -48,7 +48,8 @@ export interface CreateOrderInput {
 interface UpdateOrderInput {
   customerId?: string;
   warehouseId?: string | null;
-  notes?: string;
+  /** null clears the notes. */
+  notes?: string | null;
   taxRate?: number;
   /** Replaces every line of the draft when provided. */
   lines?: OrderLineInput[];

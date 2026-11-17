@@ -1504,6 +1504,30 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     }
   });
 
+  it('clears optional fields of drafts when they are emptied', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-clear-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Clearing Owner',
+      orgName: `Clearing Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const caller = createCaller(requestContext(registration.user));
+    const product = await caller.inventory.products.create({ sku: `CL-${runId}`, name: 'Cleared Widget' });
+    const customer = await caller.sales.customers.create({ name: 'Clearing Customer' });
+    const quote = await caller.sales.quotes.create({
+      customerId: customer.id,
+      validUntil: new Date('2099-01-01T00:00:00.000Z'),
+      notes: 'Call first',
+      lines: [{ productId: product.id, quantity: 1, unitPrice: 4 }],
+    });
+
+    const cleared = await caller.sales.quotes.update({ id: quote.id, notes: null, validUntil: null });
+
+    expect(cleared).toMatchObject({ notes: null, validUntil: null });
+  });
+
   it('keeps a product active until its delivered goods are invoiced', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

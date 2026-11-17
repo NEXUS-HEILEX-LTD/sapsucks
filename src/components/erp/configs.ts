@@ -89,9 +89,9 @@ export const resourceConfigs = {
     statusOptions: quoteStatuses,
     fields: [
       { name: 'customerId', label: 'Customer', kind: 'lookup', lookupPath: 'sales.customers.list', lookupLabel: 'name', required: true, fullWidth: true },
-      { name: 'validUntil', label: 'Valid until', kind: 'date' },
+      { name: 'validUntil', label: 'Valid until', kind: 'date', nullable: true },
       { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0, preferenceDefault: 'taxRate' },
-      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true },
+      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, nullable: true },
     ],
     lineConfig: { label: 'Quote lines', fields: productLineFields(), priceDefaults: { customerField: 'customerId', priceField: 'unitPrice' } },
     columns: [
@@ -125,7 +125,7 @@ export const resourceConfigs = {
       { name: 'customerId', label: 'Customer', kind: 'lookup', lookupPath: 'sales.customers.list', lookupLabel: 'name', required: true, fullWidth: true },
       { name: 'warehouseId', label: 'Fulfillment warehouse', kind: 'lookup', lookupPath: 'inventory.warehouses.list', lookupLabel: 'name', lookupSecondary: 'code', required: true, preferenceDefault: 'defaultWarehouseId' },
       { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0, preferenceDefault: 'taxRate' },
-      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true },
+      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, nullable: true },
     ],
     lineConfig: { label: 'Order lines', fields: productLineFields(), priceDefaults: { customerField: 'customerId', priceField: 'unitPrice' } },
     columns: [
@@ -161,7 +161,7 @@ export const resourceConfigs = {
       { name: 'orderId', label: 'Shipped sales order', kind: 'lookup', lookupPath: 'sales.orders.list', lookupLabel: 'orderNumber', lookupSecondary: 'customer.name', lookupInput: { statuses: ['SHIPPED', 'DELIVERED'] }, required: true, fullWidth: true, createOnly: true },
       { name: 'dueDate', label: 'Due date', kind: 'date', required: true },
       { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, updateOnly: true },
-      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, updateOnly: true },
+      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, updateOnly: true, nullable: true },
     ],
     columns: [
       { key: 'invoiceNumber', label: 'Invoice' },
@@ -337,9 +337,9 @@ export const resourceConfigs = {
     fields: [
       { name: 'vendorId', label: 'Vendor', kind: 'lookup', lookupPath: 'purchasing.vendors.list', lookupLabel: 'name', lookupSecondary: 'code', required: true },
       { name: 'warehouseId', label: 'Deliver to', kind: 'lookup', lookupPath: 'inventory.warehouses.list', lookupLabel: 'name', lookupSecondary: 'code', required: true, preferenceDefault: 'defaultWarehouseId' },
-      { name: 'expectedDate', label: 'Expected date', kind: 'date' },
+      { name: 'expectedDate', label: 'Expected date', kind: 'date', nullable: true },
       { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0 },
-      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true },
+      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, nullable: true },
     ],
     lineConfig: { label: 'Purchase lines', fields: productLineFields('Unit cost') },
     columns: [
@@ -478,8 +478,8 @@ export const resourceConfigs = {
     fields: [
       { name: 'date', label: 'Entry date', kind: 'date', required: true },
       { name: 'description', label: 'Description', required: true },
-      { name: 'referenceType', label: 'Reference type' },
-      { name: 'referenceId', label: 'Reference ID' },
+      { name: 'referenceType', label: 'Reference type', nullable: true },
+      { name: 'referenceId', label: 'Reference ID', nullable: true },
     ],
     lineConfig: { label: 'Journal lines', fields: [
       { name: 'accountId', label: 'Account', kind: 'lookup', lookupPath: 'finance.accounts.list', lookupLabel: 'name', lookupSecondary: 'code', required: true, fullWidth: true },

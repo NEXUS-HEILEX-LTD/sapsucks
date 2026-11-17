@@ -181,10 +181,36 @@ describe('draft editing', () => {
     expect(trpcCalls.mutate).toHaveBeenCalledWith('sales.quotes.update', {
       id: 'quote-1',
       customerId: 'customer-1',
+      validUntil: null,
       taxRate: 10,
       notes: 'Draft',
       lines: [{ productId: 'product-1', quantity: 3, unitPrice: 10, discount: 0 }],
     });
+  });
+
+  it('clears an optional field emptied while editing a draft', async () => {
+    const { container } = render(<ResourcePage config={resourceConfigs.quotes} />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'View' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit quote' }));
+
+    pick(container, '#resource-notes', '');
+    fireEvent.submit(container.querySelector('form')!);
+
+    await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalled());
+    expect(trpcCalls.mutate).toHaveBeenCalledWith('sales.quotes.update', expect.objectContaining({ id: 'quote-1', notes: null }));
+  });
+
+  it('leaves emptied optional fields out when creating', async () => {
+    const { container } = render(<ResourcePage config={resourceConfigs.quotes} />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'New quote' })[0]);
+    pick(container, '#resource-customerId', 'customer-1');
+    pick(container, '#line-0-productId', 'product-1');
+    fireEvent.submit(container.querySelector('form')!);
+
+    await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalled());
+    const payload = trpcCalls.mutate.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload).not.toHaveProperty('notes');
+    expect(payload).not.toHaveProperty('validUntil');
   });
 
   it('offers no edit for a quote that has been sent', () => {

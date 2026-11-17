@@ -34,7 +34,8 @@ interface UpdateQuoteInput {
   customerId?: string;
   validUntil?: Date | null;
   taxRate?: number;
-  notes?: string;
+  /** null clears the notes. */
+  notes?: string | null;
   /** Replaces every line of the draft when provided. */
   lines?: QuoteLineInput[];
 }

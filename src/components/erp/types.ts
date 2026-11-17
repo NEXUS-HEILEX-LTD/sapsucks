@@ -9,11 +9,15 @@ export type FieldKind =
   | 'select'
   | 'boolean'
   | 'lookup'
-  | 'purchaseOrderLine';
+  | 'purchaseOrderLine'
+  /** A list of values, one per line (or comma separated), sent as a string array. */
+  | 'list';
 
 export interface SelectOption {
   label: string;
   value: string;
+  /** Offered only to owners. */
+  ownerOnly?: boolean;
 }
 
 export interface FieldConfig {
@@ -54,7 +58,7 @@ export interface ColumnConfig {
   key: string;
   label: string;
   /** 'date' is a calendar date; 'instantDate' is the day of a timestamp in the organization's zone. */
-  format?: 'text' | 'money' | 'date' | 'instantDate' | 'datetime' | 'status' | 'boolean' | 'quantity';
+  format?: 'text' | 'money' | 'date' | 'instantDate' | 'datetime' | 'status' | 'boolean' | 'quantity' | 'list';
   secondaryKey?: string;
   align?: 'left' | 'right';
 }

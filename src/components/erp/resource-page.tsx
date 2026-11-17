@@ -75,6 +75,7 @@ function defaultValues(fields: FieldConfig[], preferences: PreferenceDefaults = 
 
 function valueForEdit(row: Record<string, any>, field: FieldConfig): string | number | boolean {
   const value = valueAt(row, field.name);
+  if (field.kind === 'list') return Array.isArray(value) ? value.join('\n') : '';
   if (field.kind === 'date' && value) {
     const date = new Date(String(value));
     if (!Number.isNaN(date.getTime())) return date.toISOString().slice(0, 10);
@@ -95,6 +96,9 @@ function setDeep(target: Record<string, any>, path: string, value: unknown) {
 
 function parsedValue(field: FieldConfig, raw: string | number | boolean): unknown {
   if (field.kind === 'boolean') return Boolean(raw);
+  if (field.kind === 'list') {
+    return String(raw ?? '').split(/[\s,]+/).map((item) => item.trim()).filter(Boolean);
+  }
   if (raw === '' || raw === undefined) return field.nullable ? null : undefined;
   if (field.kind === 'number') return Number(raw);
   // Date fields are calendar dates, sent as UTC midnight of the chosen day.
@@ -256,11 +260,11 @@ function FormField({
         context={context}
       />
     );
-  } else if (field.kind === 'textarea') {
+  } else if (field.kind === 'textarea' || field.kind === 'list') {
     control = (
       <textarea
         {...common}
-        rows={3}
+        rows={field.kind === 'list' ? 4 : 3}
         placeholder={field.placeholder}
         value={String(value)}
         onChange={(event) => onChange(event.target.value)}
@@ -504,7 +508,12 @@ function EditorPanel({
   }));
   const [lines, setLines] = useState<LineValues[]>(() => config.lineConfig ? [defaultValues(config.lineConfig.fields)] : []);
   const [message, setMessage] = useState('');
-  const visibleFields = config.fields.filter((field) => editing ? !field.createOnly : !field.updateOnly);
+  const { user } = useAuth();
+  const visibleFields = config.fields
+    .filter((field) => editing ? !field.createOnly : !field.updateOnly)
+    .map((field) => field.options?.some((option) => option.ownerOnly)
+      ? { ...field, options: field.options.filter((option) => !option.ownerOnly || user?.role === 'OWNER') }
+      : field);
   const createProcedure = resolvePath(trpc, config.createProcedure ?? 'auth.logoutAll') as any;
   const updateProcedure = resolvePath(trpc, config.updateProcedure ?? 'auth.logoutAll') as any;
   const createMutation = createProcedure.useMutation({ retry: false });

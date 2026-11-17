@@ -579,12 +579,17 @@ export const resourceConfigs = {
       { name: 'name', label: 'Full name', required: true },
       { name: 'email', label: 'Email', kind: 'email', required: true, createOnly: true },
       { name: 'password', label: 'Temporary password', kind: 'password', required: true, createOnly: true, min: 12, help: 'Use uppercase, lowercase, number, and symbol characters. The user must replace it at first sign-in.' },
-      { name: 'role', label: 'Role', kind: 'select', required: true, options: ['ADMIN', 'SALES_MANAGER', 'SALES_REP', 'WAREHOUSE', 'ACCOUNTANT', 'VIEWER'].map((value) => ({ label: value.replaceAll('_', ' '), value })) },
+      { name: 'role', label: 'Role', kind: 'select', required: true, options: [
+        { label: 'OWNER', value: 'OWNER', ownerOnly: true },
+        ...['ADMIN', 'SALES_MANAGER', 'SALES_REP', 'WAREHOUSE', 'ACCOUNTANT', 'VIEWER'].map((value) => ({ label: value.replaceAll('_', ' '), value })),
+      ], help: 'Only an owner can make someone an owner. An organization always keeps at least one active owner.' },
+      { name: 'permissions', label: 'Additional permissions', kind: 'list', fullWidth: true, placeholder: 'finance.reports.read\ninventory.stock.transfer', help: 'Granted on top of the role, one per line: module.action (sales.read), module.entity.action (finance.payments.create) or module.* / module.entity.*. Only owners can grant wildcards, and nobody can grant a permission they do not hold. Changing access signs the user out.' },
       { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true, updateOnly: true },
     ],
     columns: [
       { key: 'name', label: 'User', secondaryKey: 'email' },
       { key: 'role', label: 'Role', format: 'status' },
+      { key: 'permissions', label: 'Additional permissions', format: 'list' },
       { key: 'isActive', label: 'Status', format: 'boolean' },
       { key: 'mustChangePassword', label: 'Change required', format: 'boolean' },
       { key: 'lastLoginAt', label: 'Last login', format: 'datetime' },

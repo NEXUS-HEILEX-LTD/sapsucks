@@ -121,6 +121,9 @@ function CellValue({ row, column }: { row: Record<string, any>; column: ColumnCo
     case 'instantDate':
       display = formatInstantDate(value);
       break;
+    case 'list':
+      display = Array.isArray(value) && value.length ? value.join(', ') : '—';
+      break;
     case 'datetime':
       display = formatDate(value, true);
       break;

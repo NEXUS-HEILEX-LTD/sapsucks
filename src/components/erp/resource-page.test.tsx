@@ -14,8 +14,9 @@ vi.mock('@/lib/trpc/client', async () => ({
   trpc: (await import('@/test/trpc-mock')).createTrpcProxy(trpcCalls),
 }));
 
+const authState = vi.hoisted(() => ({ user: { id: 'user-1', role: 'OWNER', permissions: ['*'] } }));
 vi.mock('@/hooks/useAuth', () => ({
-  useAuth: () => ({ user: { id: 'user-1', role: 'OWNER', permissions: ['*'] } }),
+  useAuth: () => authState,
 }));
 
 import { resourceConfigs } from './configs';
@@ -73,6 +74,10 @@ function respond(path: string, input: Record<string, unknown> | undefined, optio
       return result(quotes.find((quote) => quote.id === input?.id));
     case 'sales.customers.list':
       return result(page([{ id: 'customer-1', name: 'Northwind' }]));
+    case 'admin.users.list':
+      return result([
+        { id: 'user-2', name: 'Avery Accountant', email: 'avery@example.com', role: 'ACCOUNTANT', permissions: ['sales.read', 'inventory.stock.read'], isActive: true },
+      ]);
     case 'sales.pricing.prices.resolve':
       return result(input?.productId === 'product-1'
         ? { unitPrice: input?.quantity === 10 ? '7.5' : '8', source: 'CUSTOMER', priceListName: 'Wholesale' }
@@ -278,5 +283,63 @@ describe('organization defaults in forms', () => {
 
     expect((container.querySelector('#resource-warehouseId') as HTMLSelectElement).value).toBe('wh-1');
     expect((container.querySelector('#resource-taxRate') as HTMLInputElement).value).toBe('0');
+  });
+});
+
+describe('users page access controls', () => {
+  beforeEach(() => {
+    trpcCalls.query.mockReset().mockImplementation(respond);
+    trpcCalls.mutate.mockReset().mockResolvedValue({});
+    authState.user = { id: 'user-1', role: 'OWNER', permissions: ['*'] };
+  });
+
+  function roleOptions(container: HTMLElement) {
+    return [...(container.querySelector('#resource-role') as HTMLSelectElement).options].map((option) => option.value);
+  }
+
+  it('lets an owner grant owner status and edit additional permissions', async () => {
+    const { container } = render(<ResourcePage config={resourceConfigs.users} />);
+    expect(screen.getByText('sales.read, inventory.stock.read')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit user' }));
+
+    expect(roleOptions(container)).toContain('OWNER');
+    const permissions = container.querySelector('#resource-permissions') as HTMLTextAreaElement;
+    expect(permissions.value).toBe('sales.read\ninventory.stock.read');
+    pick(container, '#resource-role', 'OWNER');
+    pick(container, '#resource-permissions', 'sales.read\n finance.reports.read, ');
+    fireEvent.submit(container.querySelector('form')!);
+
+    await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalled());
+    expect(trpcCalls.mutate).toHaveBeenCalledWith('admin.users.update', {
+      id: 'user-2',
+      name: 'Avery Accountant',
+      role: 'OWNER',
+      permissions: ['sales.read', 'finance.reports.read'],
+      isActive: true,
+    });
+  });
+
+  it('does not offer the owner role to an administrator', () => {
+    authState.user = { id: 'admin-1', role: 'ADMIN', permissions: ['users.*'] };
+    const { container } = render(<ResourcePage config={resourceConfigs.users} />);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'New user' })[0]);
+
+    expect(roleOptions(container)).not.toContain('OWNER');
+    expect(roleOptions(container)).toContain('VIEWER');
+  });
+
+  it('sends an empty permission list as no additional permissions', async () => {
+    const { container } = render(<ResourcePage config={resourceConfigs.users} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit user' }));
+
+    pick(container, '#resource-permissions', '');
+    fireEvent.submit(container.querySelector('form')!);
+
+    await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalled());
+    expect(trpcCalls.mutate).toHaveBeenCalledWith('admin.users.update', expect.objectContaining({ permissions: [] }));
   });
 });

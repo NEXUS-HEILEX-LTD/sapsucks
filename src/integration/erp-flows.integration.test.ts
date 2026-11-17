@@ -1124,6 +1124,55 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(settings.defaultWarehouseId).toBe(flagged.id);
   });
 
+  it('lets owners grant permissions and owner status, but not administrators', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-users-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Users Owner',
+      orgName: `Users Tenant ${runId}`,
+    });
+    createdOrganizationIds.add(registration.user.orgId);
+    const owner = createCaller(requestContext(registration.user));
+    const accountant = await owner.admin.users.create({
+      email: `accountant-${runId}@integration.example`,
+      name: 'Accountant',
+      password: 'Integration-Accountant-Password-2026!',
+      role: 'ACCOUNTANT',
+      permissions: [],
+    });
+    const admin = await owner.admin.users.create({
+      email: `admin-${runId}@integration.example`,
+      name: 'Admin',
+      password: 'Integration-Admin-Password-2026!',
+      role: 'ADMIN',
+      permissions: [],
+    });
+
+    const updated = await owner.admin.users.update({
+      id: accountant.id,
+      permissions: ['inventory.stock.read', 'sales.reports.read'],
+    });
+    expect(updated.permissions).toEqual(['inventory.stock.read', 'sales.reports.read']);
+
+    const adminCaller = createCaller(requestContext({
+      id: admin.id,
+      email: admin.email,
+      name: admin.name,
+      orgId: registration.user.orgId,
+      role: 'ADMIN',
+      permissions: ['users.*'],
+      mustChangePassword: false,
+    }));
+    await expect(adminCaller.admin.users.update({ id: accountant.id, role: 'OWNER' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+
+    const promoted = await owner.admin.users.update({ id: accountant.id, role: 'OWNER' });
+    expect(promoted.role).toBe('OWNER');
+    expect((await owner.admin.users.list({})).filter((user) => user.role === 'OWNER')).toHaveLength(2);
+  });
+
   it('bills and fully pays sub-cent purchase costs with matching ledger totals', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

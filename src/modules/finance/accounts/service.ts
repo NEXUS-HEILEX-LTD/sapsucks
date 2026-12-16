@@ -1,4 +1,4 @@
-import type { AccountType, Prisma } from '@prisma/client';
+import { Prisma, type AccountType } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
 import { writeAudit } from '@/shared/db/erp';
@@ -143,6 +143,8 @@ export class AccountService {
   }
 
   async update(orgId: string, id: string, input: UpdateAccountInput, actorId?: string) {
+    // Serializable: two concurrent parent changes (A under B, B under A) would each pass the
+    // ancestor walk at READ COMMITTED and together form a cycle; now only one can commit.
     return db.$transaction(async (tx) => {
       const existing = await tx.finAccount.findFirst({ where: { id, orgId } });
       if (!existing) throw new DomainError('Account not found', 'NOT_FOUND');
@@ -173,6 +175,6 @@ export class AccountService {
         action: 'UPDATE',
       });
       return account;
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
 }

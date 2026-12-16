@@ -184,6 +184,19 @@ describe('AccountService', () => {
     expect(tx.finAccount.update).not.toHaveBeenCalled();
   });
 
+  it('changes a parent in a serializable transaction, so concurrent changes cannot form a cycle', async () => {
+    // A under B here while someone else puts B under A: at READ COMMITTED both ancestor walks
+    // pass; serializable isolation lets only one of them commit.
+    tx.finAccount.findFirst
+      .mockResolvedValueOnce({ id: 'account-a', type: 'ASSET', isSystem: false })
+      .mockResolvedValueOnce({ id: 'account-b', type: 'ASSET', parentId: null });
+    tx.finAccount.update.mockResolvedValue({ id: 'account-a', parentId: 'account-b' });
+
+    await service.update(orgId, 'account-a', { parentId: 'account-b' }, actorId);
+
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
+    expect(tx.finAccount.update).toHaveBeenCalledWith({ where: { id: 'account-a' }, data: { parentId: 'account-b' } });
+  });
   it('updates a tenant-owned account and records an audit event', async () => {
     tx.finAccount.findFirst.mockResolvedValue({ id: 'account-1', type: 'ASSET', isSystem: false });
     tx.finAccount.update.mockResolvedValue({ id: 'account-1', name: 'Operating Cash' });

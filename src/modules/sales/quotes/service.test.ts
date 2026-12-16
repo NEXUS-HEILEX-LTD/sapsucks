@@ -270,6 +270,26 @@ describe('QuoteService', () => {
     );
   });
 
+
+  it('edits drafts and changes statuses in serializable transactions', async () => {
+    tx.salesQuote.findFirst.mockResolvedValue({
+      id: 'quote-1', status: 'DRAFT', customerId: 'customer-1',
+      taxRate: new Prisma.Decimal(10), subtotal: new Prisma.Decimal(100), total: new Prisma.Decimal(110),
+    });
+    tx.salesQuote.findUniqueOrThrow.mockResolvedValue({ id: 'quote-1', customerId: 'customer-1', total: new Prisma.Decimal(120) });
+    tx.salesQuote.update.mockResolvedValue({ id: 'quote-1', status: 'SENT' });
+
+    // Edits compute totals from the row they read, and a status change rewrites the status it read:
+    // at READ COMMITTED concurrent ones mixed totals, or a Reject overwrote an Accept.
+    await service.updateLines(orgId, 'quote-1', [{ productId: 'product-1', quantity: 2, unitPrice: 100 }], actorId);
+    await service.update(orgId, 'quote-1', { taxRate: 20 }, actorId);
+    await service.updateStatus(orgId, 'quote-1', 'SENT', actorId);
+
+    expect(db.$transaction).toHaveBeenCalledTimes(3);
+    for (const [, options] of vi.mocked(db.$transaction).mock.calls) {
+      expect(options).toEqual({ isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    }
+  });
   it('expires quotes before listing them and before a status change', async () => {
     vi.mocked(db.salesQuote.findMany).mockResolvedValue([]);
     vi.mocked(db.salesQuote.count).mockResolvedValue(0);

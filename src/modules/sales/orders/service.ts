@@ -89,7 +89,9 @@ const transactionOptions = {
 /**
  * Writes an edited draft's header only while the order is still a draft: it may have been
  * confirmed (and its lines reserved) since it was read. The write also locks the row, so the order
- * cannot be confirmed while its lines are replaced.
+ * cannot be confirmed while its lines are replaced. Callers compute the totals from the row they
+ * read, so they run serializable: a concurrent edit of the same draft then fails (retryably)
+ * instead of mixing its totals with theirs.
  */
 async function claimDraftOrder(
   tx: Prisma.TransactionClient,
@@ -596,7 +598,7 @@ export class OrderService {
         action: 'UPDATE_LINES',
       });
       return updated;
-    });
+    }, transactionOptions);
   }
 
   async update(orgId: string, id: string, input: UpdateOrderInput, actorId?: string) {
@@ -657,7 +659,7 @@ export class OrderService {
         newValues: { customerId: updated.customerId, total: updated.total.toNumber() },
       });
       return updated;
-    });
+    }, transactionOptions);
   }
 
   private async reserveOrder(

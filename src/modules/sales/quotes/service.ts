@@ -1,4 +1,4 @@
-import type { Prisma, QuoteStatus } from '@prisma/client';
+import { Prisma, type QuoteStatus } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { assertDocumentLines, calculateDocumentTotals, DomainError, retaxDocument } from '@/shared/domain';
 import type { DecimalValue } from '@/shared/money';
@@ -61,6 +61,14 @@ const transitions: Record<QuoteStatus, QuoteStatus[]> = {
   EXPIRED: [],
   CONVERTED: [],
 };
+
+/**
+ * Quote writes compute what they store from the row they read (totals, the status transition),
+ * so a concurrent write to the same quote must fail (retryably) rather than mix with theirs.
+ */
+const transactionOptions = {
+  isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+} as const;
 
 /**
  * Writes an edited draft's header only while the quote is still a draft: it may have been sent,
@@ -199,7 +207,7 @@ export class QuoteService {
         newValues: { status },
       });
       return updated;
-    });
+    }, transactionOptions);
   }
 
   async updateLines(orgId: string, id: string, lines: QuoteLineInput[], actorId?: string) {
@@ -232,7 +240,7 @@ export class QuoteService {
         newValues: { lineCount: lines.length, total: totals.total.toNumber() },
       });
       return updated;
-    });
+    }, transactionOptions);
   }
 
   async update(orgId: string, id: string, input: UpdateQuoteInput, actorId?: string) {
@@ -286,6 +294,6 @@ export class QuoteService {
         newValues: { customerId: updated.customerId, total: updated.total.toNumber() },
       });
       return updated;
-    });
+    }, transactionOptions);
   }
 }

@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const helpers = vi.hoisted(() => ({
@@ -751,5 +752,22 @@ describe('OrderService', () => {
     await expect(service.update(orgId, 'order-1', { notes: 'late' }, actorId)).rejects.toMatchObject({
       code: 'CONFLICT',
     });
+  });
+
+  it('edits drafts in serializable transactions, so concurrent partial edits cannot mix their totals', async () => {
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'order-1', status: 'DRAFT', customerId: 'customer-1', quoteId: null, taxRate: 10, subtotal: 100, total: 110,
+    }));
+    tx.salesOrder.updateMany.mockResolvedValue({ count: 1 });
+    tx.salesOrder.findUniqueOrThrow.mockResolvedValue(prismaDecimals({ id: 'order-1', customerId: 'customer-1', total: 120 }));
+
+    // Each edit computes totals from the row it read; at READ COMMITTED these two could store
+    // subtotal 200 (new lines) with tax rate 20 and total 120 (retaxed old subtotal).
+    await service.updateLines(orgId, 'order-1', [{ productId: 'product-1', quantity: 2, unitPrice: 100 }], actorId);
+    await service.update(orgId, 'order-1', { taxRate: 20 }, actorId);
+
+    const serializable = { isolationLevel: Prisma.TransactionIsolationLevel.Serializable };
+    expect(db.$transaction).toHaveBeenNthCalledWith(1, expect.any(Function), serializable);
+    expect(db.$transaction).toHaveBeenNthCalledWith(2, expect.any(Function), serializable);
   });
 });

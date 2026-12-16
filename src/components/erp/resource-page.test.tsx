@@ -3,7 +3,7 @@
  */
 import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const trpcCalls = vi.hoisted(() => ({
   query: vi.fn(),
@@ -21,6 +21,7 @@ vi.mock('@/hooks/useAuth', () => ({
 
 import { resourceConfigs } from './configs';
 import { ResourcePage } from './resource-page';
+import { configureFormatting } from './utils';
 
 const purchaseOrder = {
   id: 'po-1',
@@ -660,5 +661,55 @@ describe('active flag of new master data', () => {
 
     expect(container.querySelector('#resource-name')).not.toBeNull();
     expect(container.querySelector('#resource-isActive')).toBeNull();
+  });
+});
+
+describe('detail panel', () => {
+  beforeEach(() => {
+    trpcCalls.query.mockReset().mockImplementation(respond);
+  });
+  afterEach(() => configureFormatting({}));
+
+  function detail(label: string) {
+    return within(screen.getByRole('dialog')).getByText(label).nextElementSibling?.textContent;
+  }
+
+  it('shows timestamps in the organization time zone and costs in its currency', () => {
+    configureFormatting({ locale: 'en-US', timeZone: 'Asia/Tokyo' });
+    const product = { id: 'product-1', sku: 'W-1', name: 'Widget', unit: 'EA', cost: '10.3333', isActive: true, createdAt: new Date('2026-11-17T20:30:00.000Z') };
+    serve({
+      'auth.preferences': { currency: 'EUR', locale: 'en-US', timezone: 'Asia/Tokyo', taxRate: 0, defaultWarehouseId: null, defaultPriceListId: null },
+      'inventory.products.list': page([product]),
+      'inventory.products.getById': product,
+    });
+    render(<ResourcePage config={resourceConfigs.products} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+
+    expect(detail('Created At')).toBe('Nov 18, 2026, 5:30 AM');
+    expect(detail('Cost')).toBe('€10.33');
+  });
+
+  it('shows calendar dates as the chosen day in every time zone', () => {
+    configureFormatting({ locale: 'en-US', timeZone: 'America/Los_Angeles' });
+    const receipt = {
+      id: 'receipt-1', receivedAt: new Date('2026-11-10T00:00:00.000Z'), order: { orderNumber: 'PO-000001' },
+      warehouse: { name: 'Main' }, receiver: { name: 'Robin' }, _count: { lines: 1 }, reversedAt: null,
+    };
+    serve({ 'purchasing.receipts.list': page([receipt]), 'purchasing.receipts.getById': receipt });
+    render(<ResourcePage config={resourceConfigs.receipts} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+
+    expect(detail('Received At')).toBe('Nov 10, 2026');
+  });
+
+  it('shows the validity dates of a quote', () => {
+    configureFormatting({ locale: 'en-US', timeZone: 'America/Los_Angeles' });
+    const quote = { ...quotes[1], validUntil: new Date('2026-12-01T00:00:00.000Z'), createdAt: new Date('2026-11-10T09:00:00.000Z') };
+    serve({ 'sales.quotes.list': page([quote]), 'sales.quotes.getById': quote });
+    render(<ResourcePage config={resourceConfigs.quotes} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+
+    expect(detail('Valid Until')).toBe('Dec 1, 2026');
+    expect(detail('Created At')).toBe('Nov 10, 2026, 1:00 AM');
   });
 });

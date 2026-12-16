@@ -7,7 +7,7 @@ import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { hasPermission } from '@/core/permissions';
-import type { FieldConfig, LineConfig, ResourceConfig, RowActionConfig } from './types';
+import type { ColumnConfig, FieldConfig, LineConfig, ResourceConfig, RowActionConfig } from './types';
 import {
   DataTable,
   EmptyState,
@@ -632,6 +632,16 @@ function EditorPanel({
   );
 }
 
+/**
+ * Calendar dates (shown in a 'date' column, or named like dueDate) are shown as their day; other
+ * dates are instants, shown with their time in the organization's time zone.
+ */
+function detailDate(key: string, value: unknown, columns: ColumnConfig[]): string {
+  const calendar = columns.some((column) => column.key === key && column.format === 'date') ||
+    (key.toLowerCase().includes('date') && !key.endsWith('At'));
+  return formatDate(value, !calendar);
+}
+
 function DetailPanel({
   config,
   row,
@@ -645,18 +655,22 @@ function DetailPanel({
   onEdit?: (row: Record<string, any>) => void;
   detailProcedure?: string;
 }) {
+  const { currency: organizationCurrency } = useOrganizationPreferences();
   const procedure = resolvePath(trpc, detailProcedure ?? 'auth.me') as any;
   const details = procedure.useQuery(
     detailProcedure ? { id: String(row.id) } : undefined,
     { enabled: Boolean(detailProcedure), retry: false },
   );
   const resolvedRow = (details.data as Record<string, any> | undefined) ?? row;
+  // Records without a currency of their own (such as product costs) are in the organization's.
+  const currency = String(resolvedRow.currency ?? organizationCurrency);
   // Editing starts from the full record (with its lines), and only for editable records.
   const canEditRow = Boolean(onEdit) &&
     (!detailProcedure || Boolean(details.data)) &&
     (!config.editable || config.editable(resolvedRow));
+  // Dates arrive as Date objects; other objects (related records) are not listed.
   const entries = Object.entries(resolvedRow).filter(([key, value]) =>
-    !['id', 'orgId', 'passwordHash', 'lines'].includes(key) && typeof value !== 'object',
+    !['id', 'orgId', 'passwordHash', 'lines'].includes(key) && (typeof value !== 'object' || value instanceof Date),
   );
 
   return (
@@ -681,8 +695,8 @@ function DetailPanel({
               <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">{humanize(key)}</dt>
               <dd className="break-words text-sm text-slate-900">
                 {key.toLowerCase().includes('status') ? <StatusBadge value={value} />
-                  : key.toLowerCase().includes('date') || key.endsWith('At') ? formatDate(value, key.endsWith('At'))
-                    : key.toLowerCase().includes('amount') || ['total', 'subtotal', 'cost', 'balance', 'paidAmount'].includes(key) ? formatMoney(value, String(resolvedRow.currency ?? 'USD'))
+                  : value instanceof Date || key.toLowerCase().includes('date') || key.endsWith('At') ? detailDate(key, value, config.columns)
+                    : key.toLowerCase().includes('amount') || ['total', 'subtotal', 'cost', 'balance', 'paidAmount'].includes(key) ? formatMoney(value, currency)
                       : typeof value === 'boolean' ? (value ? 'Yes' : 'No')
                         : String(value ?? '—')}
               </dd>
@@ -699,7 +713,7 @@ function DetailPanel({
                 <div key={String(line.id ?? index)} className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
                   <span className="font-semibold text-slate-950">{String(line.product?.name ?? line.account?.name ?? `Line ${index + 1}`)}</span>
                   <span className="ml-2">{String(line.quantity ?? '')}</span>
-                  {line.total !== undefined ? <span className="float-right font-semibold">{formatMoney(line.total, String(resolvedRow.currency ?? 'USD'))}</span> : null}
+                  {line.total !== undefined ? <span className="float-right font-semibold">{formatMoney(line.total, currency)}</span> : null}
                   {line.id ? <span className="mt-1 block font-mono text-[10px] text-slate-500">Line ID: {String(line.id)}</span> : null}
                 </div>
               ))}

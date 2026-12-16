@@ -3,8 +3,8 @@
  */
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { queryResult } from '@/test/trpc-mock';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { pageOf, queryResult } from '@/test/trpc-mock';
 
 const trpcCalls = vi.hoisted(() => ({ query: vi.fn(), mutate: vi.fn() }));
 const authState = vi.hoisted(() => ({ user: { id: 'user-1', role: 'ACCOUNTANT', permissions: ['finance.*'] } }));
@@ -15,6 +15,7 @@ vi.mock('@/lib/trpc/client', async () => ({
 vi.mock('@/hooks/useAuth', () => ({ useAuth: () => authState }));
 
 import { ReportsPage } from './reports-page';
+import { configureFormatting } from './utils';
 
 const reconciliation = (difference: string) => ({
   asOf: '2026-11-17T12:00:00.000Z',
@@ -57,5 +58,98 @@ describe('ReportsPage reconciliation', () => {
     authState.user.permissions = ['finance.reports.read'];
     show('-0.01');
     expect(screen.queryByRole('button', { name: 'Post valuation adjustment' })).toBeNull();
+  });
+});
+
+// Dates arrive as Date objects (superjson), decimals as strings.
+const ledgerLine = (description: string, runningBalance: string, date = '2026-11-10T00:00:00.000Z') => ({
+  id: `line-${description}`,
+  description,
+  debit: '0',
+  credit: '100',
+  runningBalance,
+  journal: { date: new Date(date), journalNumber: 'JE-000001', description: 'Journal' },
+});
+
+describe('ReportsPage tables and export', () => {
+  let exported: string[];
+  const createObjectURL = URL.createObjectURL;
+  const revokeObjectURL = URL.revokeObjectURL;
+
+  beforeEach(() => {
+    configureFormatting({ locale: 'en-US', timeZone: 'America/Los_Angeles' });
+    authState.user.permissions = ['finance.*'];
+    exported = [];
+    vi.stubGlobal('Blob', class {
+      constructor(parts: string[]) {
+        exported.push(parts.join(''));
+      }
+    });
+    URL.createObjectURL = () => 'blob:report';
+    URL.revokeObjectURL = () => undefined;
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    configureFormatting({});
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+  });
+
+  function show(report: string, data: unknown) {
+    trpcCalls.query.mockReset().mockImplementation((path: string) => {
+      if (path === 'auth.preferences') return queryResult({ currency: 'USD', locale: 'en-US', timezone: 'America/Los_Angeles' });
+      if (path === 'finance.accounts.list') return queryResult(pageOf([{ id: 'account-1', code: '1000', name: 'Cash' }]));
+      if (path === `finance.reports.${report}`) return queryResult(data);
+      return queryResult(undefined);
+    });
+    render(<ReportsPage />);
+  }
+
+  function openLedger(rows: unknown[]) {
+    show('generalLedger', { openingBalance: '0', closingBalance: '0', rows });
+    fireEvent.click(screen.getByRole('button', { name: /General ledger/ }));
+    fireEvent.change(document.querySelector('#report-account')!, { target: { value: 'account-1' } });
+  }
+
+  /** Exports the report; returns the exported cells of a column, found by its label. */
+  function exportCsv() {
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+    expect(exported).toHaveLength(1);
+    // Every cell is quoted, with quotes inside doubled.
+    const [header, ...rows] = exported[0].split('\n')
+      .map((line) => [...line.matchAll(/"((?:[^"]|"")*)"/g)].map((match) => match[1].replaceAll('""', '"')));
+    return (label: string) => {
+      expect(header).toContain(label);
+      return rows.map((cells) => cells[header.indexOf(label)]);
+    };
+  }
+
+  function column(label: string) {
+    const headers = screen.getAllByRole('columnheader').map((header) => header.textContent);
+    expect(headers).toContain(label);
+    return screen.getAllByRole('row').slice(1).map((row) => row.querySelectorAll('td')[headers.indexOf(label)].textContent);
+  }
+
+  it('shows and exports the date of each general ledger line', () => {
+    openLedger([ledgerLine('Opening balance', '100')]);
+
+    // A calendar date stays on its day in every time zone.
+    expect(column('Date')).toEqual(['Nov 10, 2026']);
+    expect(exportCsv()('Date')).toEqual(['Nov 10, 2026']);
+  });
+
+  it('shows the issue date of each invoice in the sales summary', () => {
+    show('salesSummary', {
+      invoiceCount: 1, revenue: '100', tax: '8', paid: '0',
+      invoices: [{
+        invoiceNumber: 'INV-000001', customer: { name: 'Northwind' }, issueDate: new Date('2026-11-10T00:00:00.000Z'),
+        status: 'SENT', subtotal: '100', taxAmount: '8', total: '108', paidAmount: '0',
+      }],
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Sales summary/ }));
+
+    expect(column('Issue Date')).toEqual(['Nov 10, 2026']);
   });
 });

@@ -8,7 +8,7 @@ import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { DataTable, EmptyState, ErrorState, LoadingTable, PageHeader, PrimaryButton, SecondaryButton } from './page-primitives';
 import { LookupSelect } from './lookup-select';
 import type { ColumnConfig } from './types';
-import { calendarDate, endOfCalendarDate, fiscalYearStartIso, formatMoney, humanize, normalizeRows, resolvePath, todayIso } from './utils';
+import { calendarDate, endOfCalendarDate, fiscalYearStartIso, formatDate, formatMoney, humanize, normalizeRows, resolvePath, todayIso } from './utils';
 
 interface ReportDefinition {
   key: 'trialBalance' | 'generalLedger' | 'balanceSheet' | 'incomeStatement' | 'cashFlow' | 'salesSummary' | 'inventoryValuation' | 'taxSummary' | 'arAging' | 'apAging' | 'reconciliation';
@@ -38,7 +38,7 @@ const reports: ReportDefinition[] = [
 const MONEY_KEY = /amount|balance|debit|credit|revenue|expense|total|value|tax|paid|earnings|income|inflow|outflow|cash|cost|current|days|over90|difference|receivable|payable|unapplied/i;
 
 function csvValue(value: unknown) {
-  const raw = value === null || value === undefined ? '' : String(value);
+  const raw = value === null || value === undefined ? '' : value instanceof Date ? formatDate(value) : String(value);
   return `"${raw.replaceAll('"', '""')}"`;
 }
 
@@ -204,7 +204,8 @@ export function ReportsPage() {
   const rows: ReportRow[] = reportRows(selected, report.data).map((row) => ({ ...row, currency }));
   const firstRow = rows[0] ?? {};
   const columns: ColumnConfig[] = Object.keys(firstRow)
-    .filter((key) => typeof firstRow[key] !== 'object' && !['id', 'orgId', 'currency'].includes(key))
+    // Dates arrive as Date objects; other objects are not shown.
+    .filter((key) => (typeof firstRow[key] !== 'object' || firstRow[key] instanceof Date) && !['id', 'orgId', 'currency'].includes(key))
     .slice(0, 8)
     .map((key) => ({
       key,

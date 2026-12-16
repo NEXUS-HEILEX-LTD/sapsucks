@@ -479,6 +479,60 @@ describe('BillService', () => {
     expect(mocks.tx.purBill.update).not.toHaveBeenCalled();
   });
 
+  describe('manual status changes, like invoices', () => {
+    const openBill = {
+      id: 'bill-1',
+      orgId: 'org-1',
+      orderId: 'po-1',
+      status: 'RECEIVED',
+      total: d(21),
+      paidAmount: d(0),
+      dueDate: new Date('2026-03-10T00:00:00Z'),
+      lines: [],
+      apEntries: [{ id: 'ap-1' }],
+    };
+
+    beforeEach(() => {
+      integrationMocks.businessDateFor.mockResolvedValue(new Date('2026-03-10T00:00:00Z'));
+    });
+
+    it('refuses to mark a bill overdue on or before its due date', async () => {
+      mocks.tx.purBill.findUnique.mockResolvedValue(openBill);
+
+      await expect(
+        service.updateStatus('org-1', 'bill-1', 'OVERDUE', 'actor-1')
+      ).rejects.toMatchObject({ message: 'Bill is not overdue', code: 'CONFLICT' });
+      expect(mocks.tx.purBill.update).not.toHaveBeenCalled();
+    });
+
+    it('marks a bill overdue once its due date has passed', async () => {
+      mocks.tx.purBill.findUnique.mockResolvedValue({
+        ...openBill,
+        dueDate: new Date('2026-03-09T00:00:00Z'),
+      });
+
+      await service.updateStatus('org-1', 'bill-1', 'OVERDUE', 'actor-1');
+
+      expect(mocks.tx.purBill.update).toHaveBeenCalledWith({
+        where: { id: 'bill-1', orgId: 'org-1' },
+        data: { status: 'OVERDUE' },
+      });
+    });
+
+    it('refuses to return a partly paid bill to received', async () => {
+      mocks.tx.purBill.findUnique.mockResolvedValue({
+        ...openBill,
+        status: 'PARTIAL',
+        paidAmount: d(5),
+      });
+
+      await expect(
+        service.updateStatus('org-1', 'bill-1', 'RECEIVED', 'actor-1')
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(mocks.tx.purBill.update).not.toHaveBeenCalled();
+    });
+  });
+
   it('reverses journal, AP, and billed quantities on cancellation', async () => {
     mocks.tx.purBill.findUnique.mockResolvedValue({
       id: 'bill-1',

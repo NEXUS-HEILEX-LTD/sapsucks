@@ -405,6 +405,13 @@ export class BillService {
       if (status === 'DRAFT') {
         throw new DomainError('A received bill cannot be returned to draft', 'CONFLICT');
       }
+      // Like invoices: OVERDUE only after the due date, and back to RECEIVED only without payments.
+      if (status === 'OVERDUE' && calendarDay(bill.dueDate) >= (await businessDateFor(tx, orgId))) {
+        throw new DomainError('Bill is not overdue', 'CONFLICT');
+      }
+      if (status === 'RECEIVED' && !decimal(bill.paidAmount).isZero()) {
+        throw new DomainError('A bill with payments cannot return to received', 'CONFLICT');
+      }
       if (status === 'CANCELLED' && !decimal(bill.paidAmount).isZero()) {
         throw new DomainError('A bill with payments cannot be cancelled; reverse the payments first', 'CONFLICT');
       }

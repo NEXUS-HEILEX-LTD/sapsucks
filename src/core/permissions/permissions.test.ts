@@ -120,6 +120,15 @@ describe('permissions', () => {
 
       expect(accountant).toContain('finance.*');
     });
+
+    it('lets ACCOUNTANT read the customers and vendors that payments are recorded against', () => {
+      const accountant = getEffectivePermissions('ACCOUNTANT');
+
+      expect(hasPermission(accountant, 'sales.customers.read')).toBe(true);
+      expect(hasPermission(accountant, 'purchasing.vendors.read')).toBe(true);
+      expect(hasPermission(accountant, 'sales.customers.update')).toBe(false);
+      expect(hasPermission(accountant, 'purchasing.vendors.update')).toBe(false);
+    });
   });
 
   describe('getEffectivePermissions', () => {

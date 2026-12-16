@@ -19,7 +19,16 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
     'inventory.read',
   ],
   WAREHOUSE: ['dashboard.read', 'inventory.*', 'purchasing.receipts.*', 'purchasing.purchase-orders.read'],
-  ACCOUNTANT: ['dashboard.read', 'finance.*', 'sales.invoices.read', 'purchasing.bills.read'],
+  // Customers and vendors are readable because payments are recorded against them (the payments
+  // page picks the customer or vendor from these lists).
+  ACCOUNTANT: [
+    'dashboard.read',
+    'finance.*',
+    'sales.customers.read',
+    'sales.invoices.read',
+    'purchasing.vendors.read',
+    'purchasing.bills.read',
+  ],
   VIEWER: ['*.read'],
 };
 

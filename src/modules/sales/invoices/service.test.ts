@@ -261,6 +261,76 @@ describe('InvoiceService', () => {
     );
   });
 
+  it('issues a zero-total invoice as paid without a journal, since there is nothing to collect', async () => {
+    // A free-of-charge order (zero prices or 100% discounts) still ships and is invoiced.
+    const invoice = {
+      id: 'invoice-1',
+      orgId,
+      customerId: 'customer-1',
+      invoiceNumber: 'INV-000009',
+      issueDate: new Date('2026-08-27T00:00:00.000Z'),
+      dueDate: futureDueDate,
+      status: 'DRAFT',
+      subtotal: 0,
+      taxAmount: 0,
+      total: 0,
+    };
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals(invoice));
+    tx.salesInvoice.update.mockResolvedValue(prismaDecimals({ ...invoice, status: 'PAID' }));
+
+    await expect(service.issue(orgId, 'invoice-1', actorId)).resolves.toMatchObject({ status: 'PAID' });
+
+    // A journal needs non-zero lines; SENT would later turn OVERDUE with nothing to pay.
+    expect(posting.postJournal).not.toHaveBeenCalled();
+    expect(tx.finArEntry.create).toHaveBeenCalledWith({
+      data: { orgId, customerId: 'customer-1', invoiceId: 'invoice-1', amount: 0, balance: 0, dueDate: futureDueDate },
+    });
+    expect(tx.salesInvoice.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: 'PAID', sentAt: expect.any(Date), paidAt: expect.any(Date) } })
+    );
+    expect(erp.writeAudit).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'ISSUE', entityId: 'invoice-1' }));
+  });
+
+  it('cancels an issued zero-total invoice, on which nothing was collected', async () => {
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'invoice-1',
+      status: 'PAID',
+      total: 0,
+      paidAmount: 0,
+      arEntries: [{ id: 'ar-1' }],
+    }));
+    tx.finJournal.findFirst.mockResolvedValue(null);
+    tx.salesInvoice.update.mockResolvedValue(prismaDecimals({ id: 'invoice-1', status: 'CANCELLED' }));
+
+    // Reversing its order's shipment needs the invoice cancelled first.
+    await expect(service.updateStatus(orgId, 'invoice-1', 'CANCELLED', actorId)).resolves.toMatchObject({
+      status: 'CANCELLED',
+    });
+
+    expect(posting.reverseJournal).not.toHaveBeenCalled();
+    expect(tx.finArEntry.updateMany).toHaveBeenCalledWith({
+      where: { orgId, invoiceId: 'invoice-1' },
+      data: { balance: 0 },
+    });
+    expect(tx.salesInvoice.update).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'CANCELLED' } }));
+  });
+
+  it('takes no payment on a zero-total invoice, which is paid when issued', async () => {
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'invoice-1',
+      status: 'PAID',
+      total: 0,
+      paidAmount: 0,
+      arEntries: [{ id: 'ar-1' }],
+    }));
+
+    await expect(service.recordPayment(orgId, 'invoice-1', 1, actorId)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'Invoice is not open for payment',
+    });
+    expect(tx.finPayment.create).not.toHaveBeenCalled();
+  });
+
   it('rejects issuing anything other than a tenant draft', async () => {
     tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({ id: 'invoice-1', status: 'SENT' }));
 

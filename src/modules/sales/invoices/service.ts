@@ -277,20 +277,25 @@ export class InvoiceService {
       const invoice = await tx.salesInvoice.findFirst({ where: { id, orgId } });
       if (!invoice) throw new DomainError('Invoice not found', 'NOT_FOUND');
       if (invoice.status !== 'DRAFT') throw new DomainError('Only draft invoices can be issued', 'CONFLICT');
-      const accounts = await getAccountsByCode(tx, orgId, ['1100', '4000', '2100']);
-      await postJournal(tx, {
-        orgId,
-        createdBy: actorId,
-        date: invoice.issueDate,
-        description: `Issue invoice ${invoice.invoiceNumber}`,
-        referenceType: 'SALES_INVOICE',
-        referenceId: invoice.id,
-        lines: [
-          { accountId: accounts.get('1100')!.id, debit: invoice.total, description: 'Accounts receivable' },
-          { accountId: accounts.get('4000')!.id, credit: invoice.subtotal, description: 'Sales revenue' },
-          { accountId: accounts.get('2100')!.id, credit: invoice.taxAmount, description: 'Sales tax payable' },
-        ],
-      });
+      // A zero-total invoice (a free-of-charge order) has nothing to post, as a journal needs
+      // non-zero lines, and nothing to collect: it is paid as issued (SENT would turn OVERDUE).
+      const nothingToCollect = invoice.total.isZero();
+      if (!nothingToCollect) {
+        const accounts = await getAccountsByCode(tx, orgId, ['1100', '4000', '2100']);
+        await postJournal(tx, {
+          orgId,
+          createdBy: actorId,
+          date: invoice.issueDate,
+          description: `Issue invoice ${invoice.invoiceNumber}`,
+          referenceType: 'SALES_INVOICE',
+          referenceId: invoice.id,
+          lines: [
+            { accountId: accounts.get('1100')!.id, debit: invoice.total, description: 'Accounts receivable' },
+            { accountId: accounts.get('4000')!.id, credit: invoice.subtotal, description: 'Sales revenue' },
+            { accountId: accounts.get('2100')!.id, credit: invoice.taxAmount, description: 'Sales tax payable' },
+          ],
+        });
+      }
       await tx.finArEntry.create({
         data: {
           orgId,
@@ -301,9 +306,10 @@ export class InvoiceService {
           dueDate: invoice.dueDate,
         },
       });
+      const now = new Date();
       const updated = await tx.salesInvoice.update({
         where: { id },
-        data: { status: 'SENT', sentAt: new Date() },
+        data: nothingToCollect ? { status: 'PAID', sentAt: now, paidAt: now } : { status: 'SENT', sentAt: now },
         include: invoiceInclude,
       });
       await writeAudit(tx, {
@@ -424,7 +430,9 @@ export class InvoiceService {
       });
       if (!invoice) throw new DomainError('Invoice not found', 'NOT_FOUND');
       if (invoice.paidAmount.greaterThan(0)) throw new DomainError('Paid invoices cannot be cancelled', 'CONFLICT');
-      if (!['DRAFT', 'SENT', 'OVERDUE'].includes(invoice.status)) {
+      // A zero-total invoice is PAID from its issue without any money collected (see issue).
+      const issuedWithNothingToCollect = invoice.status === 'PAID' && invoice.total.isZero();
+      if (!['DRAFT', 'SENT', 'OVERDUE'].includes(invoice.status) && !issuedWithNothingToCollect) {
         throw new DomainError('Invoice cannot be cancelled in its current state', 'CONFLICT');
       }
       if (invoice.status !== 'DRAFT') {

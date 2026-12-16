@@ -61,7 +61,7 @@ export const resourceConfigs = {
       { name: 'phone', label: 'Phone', kind: 'tel', placeholder: '+1 555 0100' },
       { name: 'taxId', label: 'Tax ID' },
       { name: 'priceListId', label: 'Price list', kind: 'lookup', lookupPath: 'sales.pricing.priceLists.list', lookupSecondary: 'currency', nullable: true, help: 'Default prices for this customer. Products it does not price use the organization default list.' },
-      { name: 'isActive', label: 'Active account', kind: 'boolean', defaultValue: true },
+      { name: 'isActive', label: 'Active account', kind: 'boolean', defaultValue: true, updateOnly: true },
       ...addressFields('billingAddress'),
       ...addressFields('shippingAddress'),
       { name: 'notes', label: 'Internal notes', kind: 'textarea', fullWidth: true },
@@ -194,7 +194,7 @@ export const resourceConfigs = {
       { name: 'isDefault', label: 'Default list', kind: 'boolean' },
       { name: 'validFrom', label: 'Valid from', kind: 'date' },
       { name: 'validTo', label: 'Valid to', kind: 'date' },
-      { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true },
+      { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true, updateOnly: true },
     ],
     columns: [
       { key: 'name', label: 'Price list' },
@@ -225,7 +225,7 @@ export const resourceConfigs = {
       { name: 'cost', label: 'Standard cost', kind: 'number', min: 0, step: 0.0001, defaultValue: 0 },
       { name: 'reorderLevel', label: 'Reorder level', kind: 'number', min: 0, step: 0.0001, nullable: true, help: 'The product counts as low stock when the quantity available across all warehouses is at or below this level. Leave empty to not track it.' },
       { name: 'category', label: 'Category' },
-      { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true },
+      { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true, updateOnly: true },
       { name: 'description', label: 'Description', kind: 'textarea', fullWidth: true },
     ],
     columns: [
@@ -254,7 +254,7 @@ export const resourceConfigs = {
       { name: 'code', label: 'Warehouse code', required: true, placeholder: 'MAIN', createOnly: true },
       { name: 'name', label: 'Warehouse name', required: true },
       { name: 'isDefault', label: 'Default warehouse', kind: 'boolean' },
-      { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true },
+      { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true, updateOnly: true },
       ...addressFields('address'),
     ],
     columns: [
@@ -311,7 +311,7 @@ export const resourceConfigs = {
       { name: 'phone', label: 'Phone', kind: 'tel' },
       { name: 'taxId', label: 'Tax ID' },
       { name: 'paymentTerms', label: 'Payment terms', placeholder: 'Net 30', defaultValue: 'Net 30' },
-      { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true },
+      { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true, updateOnly: true },
       ...addressFields('address'),
     ],
     columns: [
@@ -451,7 +451,7 @@ export const resourceConfigs = {
       { name: 'type', label: 'Account type', kind: 'select', required: true, createOnly: true, options: ['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE'].map((value) => ({ label: value, value })) },
       { name: 'parentId', label: 'Parent account', kind: 'lookup', lookupPath: 'finance.accounts.list', lookupLabel: 'name', lookupSecondary: 'code' },
       { name: 'description', label: 'Description', kind: 'textarea', fullWidth: true },
-      { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true },
+      { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true, updateOnly: true },
     ],
     columns: [
       { key: 'code', label: 'Code' },

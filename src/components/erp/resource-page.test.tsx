@@ -486,3 +486,26 @@ describe('four-decimal amounts', () => {
     expect((pick(container, selector, value) as HTMLInputElement).checkValidity()).toBe(false);
   });
 });
+
+describe('active flag of new master data', () => {
+  beforeEach(() => {
+    trpcCalls.query.mockReset().mockImplementation(respond);
+    trpcCalls.mutate.mockReset().mockResolvedValue({});
+  });
+
+  // The create APIs take no active flag: every new record starts active.
+  it.each([
+    ['customers', 'New customer'],
+    ['pricing', 'New price list'],
+    ['products', 'New product'],
+    ['warehouses', 'New warehouse'],
+    ['vendors', 'New vendor'],
+    ['accounts', 'New account'],
+  ] as const)('offers no Active choice when creating %s', (configKey, button) => {
+    const { container } = render(<ResourcePage config={resourceConfigs[configKey]} />);
+    fireEvent.click(screen.getAllByRole('button', { name: button })[0]);
+
+    expect(container.querySelector('#resource-name')).not.toBeNull();
+    expect(container.querySelector('#resource-isActive')).toBeNull();
+  });
+});

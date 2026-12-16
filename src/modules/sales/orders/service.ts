@@ -384,6 +384,10 @@ export class OrderService {
           throw new DomainError('Shipment cost snapshot is missing and cannot be reversed safely', 'CONFLICT');
         }
       }
+      // This shipment's cost of goods sold; shipOrder posts a journal only when it is above zero.
+      const shipmentCost = roundMoney(
+        sumDecimals(order.lines.map((line) => line.quantityFulfilled.times(line.fulfillmentUnitCost!)))
+      );
 
       const shipmentJournals = await tx.finJournal.findMany({
         where: {
@@ -405,7 +409,9 @@ export class OrderService {
       }
       const shipmentJournal = postedShipmentJournals[0];
       if (!shipmentJournal) {
-        if (shipmentJournals.some((journal) => journal.status === 'REVERSED')) {
+        // A reversed journal is this shipment's only if it was costed; after a zero-cost
+        // re-shipment it is an earlier shipment's, reversed with that shipment.
+        if (shipmentCost.greaterThan(0) && shipmentJournals.some((journal) => journal.status === 'REVERSED')) {
           throw new DomainError('This shipment has already been reversed', 'CONFLICT');
         }
         // Zero-cost shipments intentionally have no COGS journal. A shipped

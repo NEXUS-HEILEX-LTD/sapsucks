@@ -597,6 +597,61 @@ describe('OrderService', () => {
     expect(tx.salesOrder.updateMany).not.toHaveBeenCalled();
   });
 
+  it('reverses a zero-cost re-shipment although the earlier costed shipment\'s journal is reversed', async () => {
+    // Shipped at cost 5 (journal posted), reversed (journal reversed), shipped again at cost 0
+    // (no journal): the reversed journal belongs to the earlier shipment, not this one.
+    tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'order-1',
+      orgId,
+      orderNumber: 'SO-000007',
+      status: 'SHIPPED',
+      warehouseId: 'warehouse-1',
+      lines: [{
+        id: 'line-1',
+        productId: 'product-1',
+        quantity: 2,
+        quantityReserved: 0,
+        quantityFulfilled: 2,
+        fulfillmentUnitCost: 0,
+      }],
+      invoices: [],
+    }));
+    tx.finJournal.findMany.mockResolvedValue(prismaDecimals([{
+      id: 'shipment-journal-1',
+      status: 'REVERSED',
+      referenceId: 'order-1',
+    }]));
+    tx.invProduct.findMany.mockResolvedValue(prismaDecimals([{ id: 'product-1', cost: 0 }]));
+    tx.invStock.findMany.mockResolvedValue([]);
+    tx.salesOrder.updateMany.mockResolvedValue({ count: 1 });
+    inventory.applyOnHandDelta.mockResolvedValue(prismaDecimals({
+      id: 'stock-1',
+      quantity: 2,
+      reserved: 0,
+      available: 2,
+    }));
+    tx.invStock.updateMany.mockResolvedValue({ count: 1 });
+    tx.salesOrder.findUniqueOrThrow.mockResolvedValue(prismaDecimals({ id: 'order-1', status: 'CONFIRMED' }));
+
+    await expect(service.reverseShipment(orgId, 'order-1', 'Wrong carrier', actorId)).resolves.toEqual({
+      id: 'order-1',
+      status: 'CONFIRMED',
+    });
+
+    expect(tx.salesOrder.updateMany).toHaveBeenCalledWith({
+      where: { id: 'order-1', orgId, status: 'SHIPPED' },
+      data: { status: 'CONFIRMED', fulfilledAt: null },
+    });
+    expect(posting.reverseJournal).not.toHaveBeenCalled();
+    expect(helpers.writeAudit).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        action: 'REVERSE_SHIPMENT',
+        newValues: expect.objectContaining({ journalId: null }),
+      })
+    );
+  });
+
   it('blocks shipment reversal while a cancelled invoice still has an active payment', async () => {
     tx.salesOrder.findFirst.mockResolvedValue(prismaDecimals({
       id: 'order-1',

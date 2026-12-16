@@ -65,6 +65,7 @@ const transitions: Record<QuoteStatus, QuoteStatus[]> = {
 /**
  * Quote writes compute what they store from the row they read (totals, the status transition),
  * so a concurrent write to the same quote must fail (retryably) rather than mix with theirs.
+ * Creating is serializable too, so a quote cannot slip in while its customer is deactivated.
  */
 const transactionOptions = {
   isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
@@ -129,7 +130,7 @@ export class QuoteService {
         newValues: { quoteNumber, total: totals.total.toNumber() },
       });
       return quote;
-    });
+    }, transactionOptions);
   }
 
   async getById(orgId: string, id: string) {

@@ -290,6 +290,20 @@ describe('QuoteService', () => {
       expect(options).toEqual({ isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     }
   });
+
+  it('creates quotes serializably, so one cannot slip in while its customer is deactivated', async () => {
+    tx.salesQuote.create.mockResolvedValue({ id: 'quote-1', quoteNumber: 'QT-000042', total: 10 });
+
+    await service.create(orgId, {
+      customerId: 'customer-1',
+      taxRate: 0,
+      lines: [{ productId: 'product-1', quantity: 1, unitPrice: 10 }],
+    }, actorId);
+
+    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+    });
+  });
   it('expires quotes before listing them and before a status change', async () => {
     vi.mocked(db.salesQuote.findMany).mockResolvedValue([]);
     vi.mocked(db.salesQuote.count).mockResolvedValue(0);

@@ -16,6 +16,12 @@ vi.mock('@/shared/db/client', () => {
   return { db };
 });
 
+const retirement = vi.hoisted(() => ({ assertVendorCanBeRetired: vi.fn() }));
+vi.mock('./retirement', () => retirement);
+
+import { Prisma } from '@prisma/client';
+import { db } from '@/shared/db/client';
+import { DomainError } from '@/shared/domain';
 import { VendorService } from './service';
 
 describe('VendorService', () => {
@@ -26,6 +32,55 @@ describe('VendorService', () => {
     vi.clearAllMocks();
     service = new VendorService();
     mocks.findFirst.mockResolvedValue({ id: 'vendor-1', code: 'V-1', name: 'Vendor', isActive: true });
+    retirement.assertVendorCanBeRetired.mockResolvedValue(undefined);
+  });
+
+  describe('open business', () => {
+    const openDocuments = new DomainError(
+      'This vendor has open documents: 1 bill. Close or cancel them before deactivating.',
+      'CONFLICT'
+    );
+
+    it('refuses to deactivate a vendor with open documents', async () => {
+      retirement.assertVendorCanBeRetired.mockRejectedValue(openDocuments);
+
+      await expect(
+        service.update(orgId, 'vendor-1', { isActive: false }, 'user-1')
+      ).rejects.toBe(openDocuments);
+
+      expect(retirement.assertVendorCanBeRetired).toHaveBeenCalledWith(
+        db, orgId, 'vendor-1', 'deactivating'
+      );
+      expect(mocks.update).not.toHaveBeenCalled();
+      // Serializable, so no document can be opened for the vendor between the check and the write.
+      expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+      });
+    });
+
+    it('refuses to delete a vendor with open documents', async () => {
+      retirement.assertVendorCanBeRetired.mockRejectedValue(openDocuments);
+
+      await expect(service.delete(orgId, 'vendor-1', 'user-1')).rejects.toBe(openDocuments);
+
+      expect(retirement.assertVendorCanBeRetired).toHaveBeenCalledWith(
+        db, orgId, 'vendor-1', 'deleting'
+      );
+      expect(mocks.update).not.toHaveBeenCalled();
+      expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+      });
+    });
+
+    it('checks only when the vendor is being deactivated', async () => {
+      mocks.update.mockResolvedValue({ id: 'vendor-1', code: 'V-1', name: 'Renamed', isActive: true });
+
+      await service.update(orgId, 'vendor-1', { name: 'Renamed', isActive: true });
+      mocks.findFirst.mockResolvedValue({ id: 'vendor-1', code: 'V-1', name: 'Vendor', isActive: false });
+      await service.update(orgId, 'vendor-1', { isActive: false });
+
+      expect(retirement.assertVendorCanBeRetired).not.toHaveBeenCalled();
+    });
   });
 
   it('creates through PurVendor and normalizes identity fields', async () => {

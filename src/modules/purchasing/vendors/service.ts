@@ -2,6 +2,7 @@ import { Prisma, type PurVendor } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { writeAudit } from '@/shared/db/erp';
 import { DomainError } from '@/shared/domain';
+import { assertVendorCanBeRetired } from './retirement';
 
 interface Address extends Prisma.InputJsonObject {
   street?: string;
@@ -40,6 +41,10 @@ interface ListOptions {
   isActive?: boolean;
   ids?: string[];
 }
+
+const transactionOptions = {
+  isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+} as const;
 
 function auditSnapshot(vendor: PurVendor): Prisma.InputJsonObject {
   return {
@@ -136,6 +141,9 @@ export class VendorService {
     return db.$transaction(async (tx) => {
       const existing = await tx.purVendor.findFirst({ where: { id, orgId, deletedAt: null } });
       if (!existing) throw new DomainError('Vendor not found', 'NOT_FOUND');
+      if (input.isActive === false && existing.isActive) {
+        await assertVendorCanBeRetired(tx, orgId, id, 'deactivating');
+      }
       const vendor = await tx.purVendor.update({
         where: { id, orgId, deletedAt: null },
         data: {
@@ -163,13 +171,14 @@ export class VendorService {
         newValues: auditSnapshot(vendor),
       });
       return vendor;
-    });
+    }, transactionOptions);
   }
 
   async delete(orgId: string, id: string, actorId?: string) {
     return db.$transaction(async (tx) => {
       const existing = await tx.purVendor.findFirst({ where: { id, orgId, deletedAt: null } });
       if (!existing) throw new DomainError('Vendor not found', 'NOT_FOUND');
+      await assertVendorCanBeRetired(tx, orgId, id, 'deleting');
       const vendor = await tx.purVendor.update({
         where: { id, orgId, deletedAt: null },
         data: { deletedAt: new Date(), isActive: false },
@@ -183,7 +192,7 @@ export class VendorService {
         oldValues: auditSnapshot(existing),
       });
       return vendor;
-    });
+    }, transactionOptions);
   }
 
   async restore(orgId: string, id: string, actorId?: string) {

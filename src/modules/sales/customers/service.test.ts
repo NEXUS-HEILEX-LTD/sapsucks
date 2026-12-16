@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { tx, writeAudit } = vi.hoisted(() => {
@@ -7,6 +8,10 @@ const { tx, writeAudit } = vi.hoisted(() => {
       findFirst: vi.fn(),
       update: vi.fn(),
     },
+    salesQuote: { count: vi.fn() },
+    salesOrder: { count: vi.fn() },
+    salesInvoice: { count: vi.fn() },
+    finPayment: { findMany: vi.fn() },
   };
   return { tx, writeAudit: vi.fn() };
 });
@@ -26,6 +31,7 @@ vi.mock('@/shared/db/erp', () => ({ writeAudit }));
 
 import { db } from '@/shared/db/client';
 import { CustomerService } from './service';
+import { prismaDecimals } from '@/test/decimals';
 
 describe('CustomerService', () => {
   const orgId = 'org-a';
@@ -35,6 +41,11 @@ describe('CustomerService', () => {
   beforeEach(() => {
     service = new CustomerService();
     vi.clearAllMocks();
+    // No open business unless a test says otherwise.
+    tx.salesQuote.count.mockResolvedValue(0);
+    tx.salesOrder.count.mockResolvedValue(0);
+    tx.salesInvoice.count.mockResolvedValue(0);
+    tx.finPayment.findMany.mockResolvedValue([]);
   });
 
   it('creates and audits a normalized customer inside one transaction', async () => {
@@ -176,5 +187,94 @@ describe('CustomerService', () => {
       data: { deletedAt: deleted ? expect.any(Date) : null, isActive: !deleted },
     });
     expect(writeAudit).toHaveBeenCalledWith(tx, expect.objectContaining({ action, userId: actorId }));
+  });
+
+  it('refuses to deactivate a customer with open business and says what is open', async () => {
+    tx.salesCustomer.findFirst.mockResolvedValue({ id: 'customer-1', isActive: true });
+    tx.salesQuote.count.mockResolvedValue(1);
+    tx.salesOrder.count.mockResolvedValue(1);
+    tx.salesInvoice.count.mockResolvedValue(2);
+    tx.finPayment.findMany.mockResolvedValue(prismaDecimals([
+      // 100 received, 60 applied and 10 refunded: 30 is still on account.
+      { amount: 100, applications: [{ amount: 60 }], refunds: [{ amount: 10 }] },
+      // Fully applied, and fully refunded: nothing left.
+      { amount: 50, applications: [{ amount: 30 }, { amount: 20 }], refunds: [] },
+      { amount: 40, applications: [], refunds: [{ amount: 40 }] },
+    ]));
+
+    await expect(service.update(orgId, 'customer-1', { isActive: false }, actorId)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'This customer has open documents: 2 invoices, 1 order, 1 quote, 1 payment with an unapplied balance. ' +
+        'Close or cancel them before deactivating.',
+    });
+
+    expect(tx.salesCustomer.update).not.toHaveBeenCalled();
+    expect(tx.salesQuote.count).toHaveBeenCalledWith({
+      where: { orgId, customerId: 'customer-1', status: { in: ['DRAFT', 'SENT', 'ACCEPTED'] } },
+    });
+    // Orders are open until cancelled or invoiced (invoicing needs an active customer).
+    expect(tx.salesOrder.count).toHaveBeenCalledWith({
+      where: {
+        orgId,
+        customerId: 'customer-1',
+        OR: [
+          { status: { in: ['DRAFT', 'CONFIRMED', 'PROCESSING'] } },
+          { status: { in: ['SHIPPED', 'DELIVERED'] }, invoices: { none: { status: { not: 'CANCELLED' } } } },
+        ],
+      },
+    });
+    expect(tx.salesInvoice.count).toHaveBeenCalledWith({
+      where: { orgId, customerId: 'customer-1', status: { in: ['DRAFT', 'SENT', 'PARTIAL', 'OVERDUE'] } },
+    });
+    expect(tx.finPayment.findMany).toHaveBeenCalledWith({
+      where: { orgId, type: 'CUSTOMER_PAYMENT', entityId: 'customer-1', reversedAt: null },
+      select: { amount: true, applications: { select: { amount: true } }, refunds: { select: { amount: true } } },
+    });
+  });
+
+  it('refuses to delete a customer with open business', async () => {
+    tx.salesCustomer.findFirst.mockResolvedValue({ id: 'customer-1', isActive: false });
+    tx.salesOrder.count.mockResolvedValue(3);
+
+    await expect(service.delete(orgId, 'customer-1', actorId)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'This customer has open documents: 3 orders. Close or cancel them before deleting.',
+    });
+    expect(tx.salesCustomer.update).not.toHaveBeenCalled();
+  });
+
+  it('deactivates and deletes a settled customer in serializable transactions', async () => {
+    tx.salesCustomer.findFirst.mockResolvedValue({ id: 'customer-1', isActive: true });
+    tx.salesCustomer.update.mockResolvedValue({ id: 'customer-1', isActive: false });
+    tx.finPayment.findMany.mockResolvedValue(prismaDecimals([
+      { amount: 50, applications: [{ amount: 50 }], refunds: [] },
+    ]));
+
+    await service.update(orgId, 'customer-1', { isActive: false }, actorId);
+    await service.delete(orgId, 'customer-1', actorId);
+
+    expect(tx.salesInvoice.count).toHaveBeenCalledTimes(2);
+    expect(tx.salesCustomer.update).toHaveBeenCalledTimes(2);
+    // Serializable, so a document created for the customer meanwhile fails one of the two.
+    expect(db.$transaction).toHaveBeenNthCalledWith(1, expect.any(Function), {
+      isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+    });
+    expect(db.$transaction).toHaveBeenNthCalledWith(2, expect.any(Function), {
+      isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+    });
+  });
+
+  it('reactivates, restores and edits other fields without checking open business', async () => {
+    tx.salesCustomer.findFirst.mockResolvedValue({ id: 'customer-1', isActive: false });
+    tx.salesCustomer.update.mockResolvedValue({ id: 'customer-1', isActive: true });
+    tx.salesInvoice.count.mockResolvedValue(1);
+
+    await service.update(orgId, 'customer-1', { isActive: true }, actorId);
+    await service.restore(orgId, 'customer-1', actorId);
+    // Saving an inactive customer's form sends isActive: false again.
+    await service.update(orgId, 'customer-1', { name: 'Renamed', isActive: false }, actorId);
+
+    expect(tx.salesCustomer.update).toHaveBeenCalledTimes(3);
+    expect(tx.salesInvoice.count).not.toHaveBeenCalled();
   });
 });

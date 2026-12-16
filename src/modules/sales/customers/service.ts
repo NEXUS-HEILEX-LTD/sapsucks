@@ -1,6 +1,7 @@
-import type { Prisma } from '@prisma/client';
+import { Prisma, type InvoiceStatus, type QuoteStatus } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
+import { sumDecimals } from '@/shared/money';
 import { writeAudit, type TransactionClient } from '@/shared/db/erp';
 
 export interface Address {
@@ -28,10 +29,71 @@ export interface UpdateCustomerInput extends Partial<CreateCustomerInput> {
 
 const priceListSummary = { select: { id: true, name: true } } as const;
 
+const transactionOptions = {
+  isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+} as const;
+
+/** Quote and invoice states that are still open business with the customer. */
+const OPEN_QUOTE_STATUSES: QuoteStatus[] = ['DRAFT', 'SENT', 'ACCEPTED'];
+const OPEN_INVOICE_STATUSES: InvoiceStatus[] = ['DRAFT', 'SENT', 'PARTIAL', 'OVERDUE'];
+
 async function assertPriceList(tx: TransactionClient, orgId: string, priceListId?: string | null) {
   if (!priceListId) return;
   const list = await tx.salesPriceList.findFirst({ where: { id: priceListId, orgId }, select: { id: true } });
   if (!list) throw new DomainError('Price list not found', 'NOT_FOUND');
+}
+
+/**
+ * An inactive or deleted customer fails assertCustomer, which blocks converting its quotes,
+ * invoicing its shipped orders and recording its payments; so it must not have open quotes,
+ * orders not yet cancelled or invoiced, open invoices or payments with money still on account.
+ */
+async function assertCustomerCanBeRetired(
+  tx: TransactionClient,
+  orgId: string,
+  customerId: string,
+  action: 'deactivating' | 'deleting'
+): Promise<void> {
+  const [invoices, orders, quotes, payments] = await Promise.all([
+    tx.salesInvoice.count({ where: { orgId, customerId, status: { in: OPEN_INVOICE_STATUSES } } }),
+    tx.salesOrder.count({
+      where: {
+        orgId,
+        customerId,
+        OR: [
+          { status: { in: ['DRAFT', 'CONFIRMED', 'PROCESSING'] } },
+          { status: { in: ['SHIPPED', 'DELIVERED'] }, invoices: { none: { status: { not: 'CANCELLED' } } } },
+        ],
+      },
+    }),
+    tx.salesQuote.count({ where: { orgId, customerId, status: { in: OPEN_QUOTE_STATUSES } } }),
+    tx.finPayment.findMany({
+      where: { orgId, type: 'CUSTOMER_PAYMENT', entityId: customerId, reversedAt: null },
+      select: { amount: true, applications: { select: { amount: true } }, refunds: { select: { amount: true } } },
+    }),
+  ]);
+  const paymentsOnAccount = payments.filter((payment) =>
+    payment.amount
+      .minus(sumDecimals(payment.applications.map((application) => application.amount)))
+      .minus(sumDecimals(payment.refunds.map((refund) => refund.amount)))
+      .greaterThan(0)
+  ).length;
+
+  const open = [
+    [invoices, 'invoice', 'invoices'],
+    [orders, 'order', 'orders'],
+    [quotes, 'quote', 'quotes'],
+    [paymentsOnAccount, 'payment with an unapplied balance', 'payments with unapplied balances'],
+  ] as const;
+  const reasons = open
+    .filter(([count]) => count > 0)
+    .map(([count, one, many]) => `${count} ${count === 1 ? one : many}`);
+  if (reasons.length > 0) {
+    throw new DomainError(
+      `This customer has open documents: ${reasons.join(', ')}. Close or cancel them before ${action}.`,
+      'CONFLICT'
+    );
+  }
 }
 
 interface ListOptions {
@@ -121,6 +183,9 @@ export class CustomerService {
     return db.$transaction(async (tx) => {
       const existing = await tx.salesCustomer.findFirst({ where: { id, orgId, deletedAt: null } });
       if (!existing) throw new DomainError('Customer not found', 'NOT_FOUND');
+      if (input.isActive === false && existing.isActive) {
+        await assertCustomerCanBeRetired(tx, orgId, id, 'deactivating');
+      }
       await assertPriceList(tx, orgId, input.priceListId);
       const customer = await tx.salesCustomer.update({
         where: { id },
@@ -153,7 +218,7 @@ export class CustomerService {
         },
       });
       return customer;
-    });
+    }, transactionOptions);
   }
 
   async delete(orgId: string, id: string, actorId?: string) {
@@ -168,6 +233,7 @@ export class CustomerService {
     return db.$transaction(async (tx) => {
       const existing = await tx.salesCustomer.findFirst({ where: { id, orgId } });
       if (!existing) throw new DomainError('Customer not found', 'NOT_FOUND');
+      if (deleted) await assertCustomerCanBeRetired(tx, orgId, id, 'deleting');
       const customer = await tx.salesCustomer.update({
         where: { id },
         data: { deletedAt: deleted ? new Date() : null, isActive: !deleted },
@@ -180,6 +246,6 @@ export class CustomerService {
         action: deleted ? 'DELETE' : 'RESTORE',
       });
       return customer;
-    });
+    }, transactionOptions);
   }
 }

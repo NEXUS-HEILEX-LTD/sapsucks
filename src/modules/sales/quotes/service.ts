@@ -56,7 +56,8 @@ const quoteInclude = {
 const transitions: Record<QuoteStatus, QuoteStatus[]> = {
   DRAFT: ['SENT', 'EXPIRED'],
   SENT: ['ACCEPTED', 'REJECTED', 'EXPIRED'],
-  ACCEPTED: ['CONVERTED'],
+  // Only converting the quote into an order (OrderService.create) makes it CONVERTED.
+  ACCEPTED: [],
   REJECTED: [],
   EXPIRED: [],
   CONVERTED: [],

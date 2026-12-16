@@ -220,6 +220,20 @@ describe('quotes router', () => {
         })
       ).rejects.toThrow();
     });
+
+    it('does not accept CONVERTED: only converting the quote into an order sets it', async () => {
+      const caller = createCaller({ user: authenticatedUser });
+
+      await expect(
+        caller.sales.quotes.updateStatus({ id: 'quote-123', status: 'CONVERTED' as never })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(mockUpdateStatus).not.toHaveBeenCalled();
+
+      // Converted quotes can still be listed.
+      mockList.mockResolvedValue({ data: [], total: 0, page: 1, pageSize: 20, totalPages: 0 });
+      await caller.sales.quotes.list({ status: 'CONVERTED' });
+      expect(mockList).toHaveBeenCalledWith('org-456', expect.objectContaining({ status: 'CONVERTED' }));
+    });
   });
 
   describe('updateLines', () => {

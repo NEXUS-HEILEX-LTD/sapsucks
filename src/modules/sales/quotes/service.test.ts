@@ -270,6 +270,16 @@ describe('QuoteService', () => {
     );
   });
 
+  it('leaves CONVERTED to conversion: an accepted quote cannot be marked converted by hand', async () => {
+    tx.salesQuote.findFirst.mockResolvedValue({ id: 'quote-1', status: 'ACCEPTED' });
+
+    // Marked converted without an order, the quote could never be converted.
+    await expect(service.updateStatus(orgId, 'quote-1', 'CONVERTED', actorId)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'Cannot change quote from ACCEPTED to CONVERTED',
+    });
+    expect(tx.salesQuote.update).not.toHaveBeenCalled();
+  });
 
   it('edits drafts and changes statuses in serializable transactions', async () => {
     tx.salesQuote.findFirst.mockResolvedValue({

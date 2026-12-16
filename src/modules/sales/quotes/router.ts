@@ -20,6 +20,9 @@ const quoteStatusSchema = z.enum([
   'CONVERTED',
 ]);
 
+// CONVERTED is set only by converting the quote into an order (sales.orders.createFromQuote).
+const quoteStatusChangeSchema = quoteStatusSchema.exclude(['CONVERTED']);
+
 export const quotesRouter = createTRPCRouter({
   create: permissionProcedure('sales.quotes.create')
     .input(
@@ -72,7 +75,7 @@ export const quotesRouter = createTRPCRouter({
     .input(
       z.object({
         id: z.string(),
-        status: quoteStatusSchema,
+        status: quoteStatusChangeSchema,
       })
     )
     .mutation(async ({ ctx, input }) => {

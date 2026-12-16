@@ -158,6 +158,55 @@ describe('BillService', () => {
       .toEqual(['4', '0.4', '4.4']);
   });
 
+  it('posts the GRNI cent of a bill whose total rounds to zero', async () => {
+    integrationMocks.getAccountsByCode.mockResolvedValue(
+      new Map([
+        ['2200', { id: 'grni-account' }],
+        ['1300', { id: 'tax-account' }],
+        ['2000', { id: 'payables-account' }],
+        ['5100', { id: 'rounding-account' }],
+      ])
+    );
+    // Three units at 0.003 were received (2200 credited 0.01) and the first was billed. The
+    // second unit bills 0.00, but takes the line's running GRNI value from 0.00 to 0.01.
+    mocks.tx.purOrder.findUnique.mockResolvedValue(receivedOrder({
+      lines: [{
+        id: 'order-line-1',
+        productId: 'product-1',
+        quantityReceived: d(3),
+        quantityBilled: d(1),
+        unitCost: new Prisma.Decimal('0.003'),
+      }],
+    }));
+
+    await service.create(
+      'org-1',
+      {
+        vendorId: 'vendor-1',
+        orderId: 'po-1',
+        billNumber: 'B-ZERO',
+        issueDate: new Date('2026-01-01T12:00:00Z'),
+        dueDate: new Date('2026-01-31T12:00:00Z'),
+        lines: [{ orderLineId: 'order-line-1', quantity: 1, unitCost: 0.003 }],
+      },
+      'actor-1'
+    );
+
+    expect(mocks.tx.purBill.create.mock.calls[0][0].data.total.toFixed(2)).toBe('0.00');
+    expect(integrationMocks.postJournal).toHaveBeenCalledTimes(1);
+    const journal = integrationMocks.postJournal.mock.calls[0][1];
+    const amounts = journal.lines.map(
+      (line: { accountId: string; debit?: Prisma.Decimal; credit?: Prisma.Decimal }) =>
+        [line.accountId, line.debit?.toFixed(2) ?? null, line.credit?.toFixed(2) ?? null]
+    );
+    expect(amounts).toEqual([
+      ['grni-account', '0.01', null],
+      ['rounding-account', null, '0.01'],
+      ['tax-account', '0.00', null],
+      ['payables-account', null, '0.00'],
+    ]);
+  });
+
   it('matches received PO quantities and clears GRNI into AP', async () => {
     await service.create(
       'org-1',

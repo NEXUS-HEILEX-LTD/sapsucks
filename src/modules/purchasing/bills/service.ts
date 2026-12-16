@@ -254,7 +254,8 @@ export class BillService {
       const roundingDifference = subtotal.minus(grniCleared);
       const journalTax = taxAmount;
       const journalTotal = total;
-      if (journalTotal.greaterThan(0)) {
+      // A bill that totals 0.00 can still clear a cent of 2200 against 5100.
+      if ([grniCleared, roundingDifference, journalTax, journalTotal].some((amount) => !amount.isZero())) {
         const accounts = await getAccountsByCode(tx, orgId, ['2200', '1300', '2000', '5100']);
         await postJournal(tx, {
           orgId,

@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { TRPCError } from '@trpc/server';
 import { DomainError } from '@/shared/domain';
 import {
@@ -260,6 +261,46 @@ describe('tRPC setup', () => {
       await expect(createCallerFactory(router)({ user: null }).failing()).rejects.toMatchObject({
         code: 'INTERNAL_SERVER_ERROR',
       });
+    });
+  });
+
+  describe('internal error responses', () => {
+    const detail = 'Invalid `prisma.invProduct.delete()` invocation: Foreign key constraint violated: `inv_stock_product_id_fkey (index)`';
+    const router = createTRPCRouter({
+      failing: publicProcedure.mutation(() => { throw new Error(detail); }),
+    });
+    const respond = async () => {
+      const response = await fetchRequestHandler({
+        endpoint: '/api/trpc',
+        router,
+        createContext: () => ({ user: null, requestId: 'request-12345678' }),
+        req: new Request('http://localhost/api/trpc/failing', {
+          method: 'POST',
+          body: '{}',
+          headers: { 'content-type': 'application/json' },
+        }),
+      });
+      const body = await response.json();
+      return { status: response.status, raw: JSON.stringify(body), error: body.error.json ?? body.error };
+    };
+
+    it('hides internal details from production clients and gives them the request id instead', async () => {
+      vi.stubEnv('NODE_ENV', 'production');
+      try {
+        const { status, raw, error } = await respond();
+        expect(status).toBe(500);
+        expect(error.message).toBe('Internal server error');
+        expect(error.data.requestId).toBe('request-12345678');
+        expect(raw).not.toContain('prisma');
+        expect(raw).not.toContain('inv_stock_product_id_fkey');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('keeps the full message outside production', async () => {
+      const { error } = await respond();
+      expect(error.message).toBe(detail);
     });
   });
 });

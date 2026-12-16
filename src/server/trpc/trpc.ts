@@ -24,11 +24,20 @@ export interface Context {
 
 const t = initTRPC.context<Context>().create({
   transformer: superjson,
-  errorFormatter({ shape, error }) {
+  errorFormatter({ shape, error, ctx }) {
+    // An unexpected error's message is the raw cause (for example a Prisma invocation naming
+    // tables, columns and constraints). Production clients get a generic message and the request
+    // id to quote instead; the full error is logged under that id by the tRPC route.
+    if (error.code === 'INTERNAL_SERVER_ERROR' && process.env.NODE_ENV === 'production') {
+      const data = { ...shape.data, requestId: ctx?.requestId, zodError: null };
+      delete data.stack;
+      return { ...shape, message: 'Internal server error', data };
+    }
     return {
       ...shape,
       data: {
         ...shape.data,
+        requestId: ctx?.requestId,
         zodError:
           error.cause instanceof ZodError ? error.cause.flatten() : null,
       },

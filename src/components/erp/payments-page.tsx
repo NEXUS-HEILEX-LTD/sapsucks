@@ -322,7 +322,8 @@ export function PaymentsPage() {
                   {canCreate && !row.reversedAt && toCents(row.unappliedAmount) > 0 ? (
                     <button type="button" className="erp-table-action text-amber-700" disabled={refundPayment.isPending} onClick={() => refund(row)}>Refund</button>
                   ) : null}
-                  {canReverse && !row.reversedAt ? (
+                  {/* A payment with refunds cannot be reversed. */}
+                  {canReverse && !row.reversedAt && toCents(row.refundedAmount) === 0 ? (
                     <button type="button" className="erp-table-action text-rose-700" disabled={reversePayment.isPending} onClick={() => reverse(row)}>Reverse</button>
                   ) : null}
                 </>

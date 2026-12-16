@@ -664,6 +664,114 @@ describe('active flag of new master data', () => {
   });
 });
 
+describe('row actions the server allows', () => {
+  beforeEach(() => {
+    trpcCalls.query.mockReset().mockImplementation(respond);
+    trpcCalls.mutate.mockReset().mockResolvedValue({});
+    authState.user = { id: 'user-1', role: 'OWNER', permissions: ['*'] };
+  });
+
+  function offers(rowText: string, action: string) {
+    return within(rowWith(rowText)).queryByRole('button', { name: action }) !== null;
+  }
+
+  it('offers Reject only on sent quotes', () => {
+    render(<ResourcePage config={resourceConfigs.quotes} />);
+
+    expect(offers('QT-000001', 'Reject')).toBe(false);
+    expect(offers('QT-000002', 'Reject')).toBe(true);
+  });
+
+  it('offers Cancel only on orders that have not shipped', () => {
+    const statuses = ['DRAFT', 'CONFIRMED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED'];
+    serve({
+      'sales.orders.list': page(statuses.map((status) => ({
+        id: `order-${status}`, orderNumber: `SO-${status}`, status, customer: { name: 'Northwind' }, total: '10',
+      }))),
+    });
+    render(<ResourcePage config={resourceConfigs.orders} />);
+
+    expect(statuses.filter((status) => offers(`SO-${status}`, 'Cancel'))).toEqual(['DRAFT', 'CONFIRMED', 'PROCESSING']);
+  });
+
+  it('offers Invoice and Reverse shipment only on orders without an active invoice', () => {
+    const orders = [
+      ['SO-SHIPPED', 'SHIPPED', 0],
+      ['SO-SHIPPED-INVOICED', 'SHIPPED', 1],
+      ['SO-DELIVERED', 'DELIVERED', 0],
+      ['SO-DELIVERED-INVOICED', 'DELIVERED', 1],
+    ] as const;
+    serve({
+      'sales.orders.list': page(orders.map(([orderNumber, status, invoices]) => ({
+        id: orderNumber, orderNumber, status, customer: { name: 'Northwind' }, total: '10',
+        _count: { lines: 1, invoices },
+      }))),
+    });
+    render(<ResourcePage config={resourceConfigs.orders} />);
+
+    expect(orders.filter(([orderNumber]) => offers(orderNumber, 'Invoice')).map(([orderNumber]) => orderNumber))
+      .toEqual(['SO-SHIPPED', 'SO-DELIVERED']);
+    expect(orders.filter(([orderNumber]) => offers(orderNumber, 'Reverse shipment')).map(([orderNumber]) => orderNumber))
+      .toEqual(['SO-SHIPPED']);
+  });
+
+  it('offers Cancel only on invoices without payments: open ones, or ones paid at a zero total', () => {
+    const invoices = [
+      ['INV-DRAFT', 'DRAFT', '0', '100'],
+      ['INV-SENT', 'SENT', '0', '100'],
+      ['INV-OVERDUE', 'OVERDUE', '0', '100'],
+      ['INV-OVERDUE-PART-PAID', 'OVERDUE', '10', '100'],
+      ['INV-PARTIAL', 'PARTIAL', '10', '100'],
+      ['INV-PAID', 'PAID', '100', '100'],
+      // Issuing a zero-total invoice marks it paid at once; with nothing paid it can be cancelled.
+      ['INV-PAID-ZERO', 'PAID', '0', '0.0000'],
+      ['INV-CANCELLED', 'CANCELLED', '0', '100'],
+    ];
+    serve({
+      'sales.invoices.list': page(invoices.map(([invoiceNumber, status, paidAmount, total]) => ({
+        id: invoiceNumber, invoiceNumber, status, paidAmount, total, customer: { name: 'Northwind' },
+      }))),
+    });
+    render(<ResourcePage config={resourceConfigs.invoices} />);
+
+    expect(invoices.map(([number]) => number).filter((number) => offers(`${number}Northwind`, 'Cancel')))
+      .toEqual(['INV-DRAFT', 'INV-SENT', 'INV-OVERDUE', 'INV-PAID-ZERO']);
+  });
+
+  it('offers Cancel only on bills without payments', () => {
+    const bills = [
+      ['BILL-RECEIVED', 'RECEIVED', '0'],
+      ['BILL-OVERDUE', 'OVERDUE', '0'],
+      ['BILL-OVERDUE-PART-PAID', 'OVERDUE', '10'],
+      ['BILL-PARTIAL', 'PARTIAL', '10'],
+      ['BILL-PAID', 'PAID', '100'],
+      ['BILL-CANCELLED', 'CANCELLED', '0'],
+    ];
+    serve({
+      'purchasing.bills.list': page(bills.map(([billNumber, status, paidAmount]) => ({
+        id: billNumber, billNumber, status, paidAmount, total: '100', vendor: { name: 'Acme Supply' },
+      }))),
+    });
+    render(<ResourcePage config={resourceConfigs.bills} />);
+
+    expect(bills.map(([number]) => number).filter((number) => offers(`${number}Acme Supply`, 'Cancel')))
+      .toEqual(['BILL-RECEIVED', 'BILL-OVERDUE']);
+  });
+
+  it('does not offer to deactivate yourself', () => {
+    serve({
+      'admin.users.list': page([
+        { id: 'user-1', name: 'Olivia Owner', email: 'olivia@example.com', role: 'OWNER', permissions: [], isActive: true },
+        { id: 'user-2', name: 'Avery Accountant', email: 'avery@example.com', role: 'ACCOUNTANT', permissions: [], isActive: true },
+      ]),
+    });
+    render(<ResourcePage config={resourceConfigs.users} />);
+
+    expect(offers('Olivia Owner', 'Deactivate')).toBe(false);
+    expect(offers('Avery Accountant', 'Deactivate')).toBe(true);
+  });
+});
+
 describe('detail panel', () => {
   beforeEach(() => {
     trpcCalls.query.mockReset().mockImplementation(respond);

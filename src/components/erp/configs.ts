@@ -26,6 +26,13 @@ const addressFields = (prefix: string): FieldConfig[] => [
   { name: `${prefix}.country`, label: 'Country', defaultValue: 'US', nullable: true },
 ];
 
+/** A document with a payment applied cannot be cancelled until the payment is reversed. */
+const hasPayments = (row: Record<string, unknown>) => Number(row.paidAmount ?? 0) > 0;
+// Orders list their active (not cancelled) invoices; the server refuses a second invoice and a
+// shipment reversal while one exists.
+const hasActiveInvoice = (row: Record<string, unknown>) =>
+  Number((row._count as { invoices?: number } | undefined)?.invoices ?? 0) > 0;
+
 const productLineFields = (priceLabel = 'Unit price'): FieldConfig[] => [
   {
     name: 'productId',
@@ -105,7 +112,7 @@ export const resourceConfigs = {
     rowActions: [
       { label: 'Send', procedure: 'sales.quotes.updateStatus', input: (row) => ({ id: row.id, status: 'SENT' }), visible: (row) => row.status === 'DRAFT', tone: 'positive' },
       { label: 'Accept', procedure: 'sales.quotes.updateStatus', input: (row) => ({ id: row.id, status: 'ACCEPTED' }), visible: (row) => row.status === 'SENT', tone: 'positive' },
-      { label: 'Reject', procedure: 'sales.quotes.updateStatus', input: (row) => ({ id: row.id, status: 'REJECTED' }), visible: (row) => ['DRAFT', 'SENT'].includes(String(row.status)), tone: 'danger', confirm: 'Mark this quote as rejected?' },
+      { label: 'Reject', procedure: 'sales.quotes.updateStatus', input: (row) => ({ id: row.id, status: 'REJECTED' }), visible: (row) => row.status === 'SENT', tone: 'danger', confirm: 'Mark this quote as rejected?' },
       { label: 'Convert', procedure: 'sales.orders.createFromQuote', input: (row) => ({ quoteId: row.id }), visible: (row) => row.status === 'ACCEPTED', tone: 'positive', confirm: 'Convert this quote into a sales order?' },
     ],
   },
@@ -139,10 +146,10 @@ export const resourceConfigs = {
     rowActions: [
       { label: 'Confirm', procedure: 'sales.orders.updateStatus', input: (row) => ({ id: row.id, status: 'CONFIRMED' }), visible: (row) => row.status === 'DRAFT', tone: 'positive' },
       { label: 'Ship', procedure: 'sales.orders.updateStatus', input: (row) => ({ id: row.id, status: 'SHIPPED' }), visible: (row) => ['CONFIRMED', 'PROCESSING'].includes(String(row.status)), tone: 'positive' },
-      { label: 'Reverse shipment', procedure: 'sales.orders.reverseShipment', input: (row) => ({ id: row.id }), visible: (row) => row.status === 'SHIPPED', tone: 'danger', permission: 'sales.orders.update', confirm: 'Reverse this shipment, restore and re-reserve its stock, and reverse its COGS journal? This is only allowed before delivery or invoicing.', prompt: 'Reason for reversing this shipment:' },
+      { label: 'Reverse shipment', procedure: 'sales.orders.reverseShipment', input: (row) => ({ id: row.id }), visible: (row) => row.status === 'SHIPPED' && !hasActiveInvoice(row), tone: 'danger', permission: 'sales.orders.update', confirm: 'Reverse this shipment, restore and re-reserve its stock, and reverse its COGS journal? This is only allowed before delivery or invoicing.', prompt: 'Reason for reversing this shipment:' },
       { label: 'Deliver', procedure: 'sales.orders.updateStatus', input: (row) => ({ id: row.id, status: 'DELIVERED' }), visible: (row) => row.status === 'SHIPPED', tone: 'positive' },
-      { label: 'Invoice', procedure: 'sales.invoices.createFromOrder', input: (row) => ({ orderId: row.id, dueDate: calendarDate(addDaysIso(todayIso(), 30)) }), visible: (row) => ['SHIPPED', 'DELIVERED'].includes(String(row.status)), tone: 'positive', confirm: 'Create an invoice for this order with net-30 terms?' },
-      { label: 'Cancel', procedure: 'sales.orders.updateStatus', input: (row) => ({ id: row.id, status: 'CANCELLED' }), visible: (row) => !['DELIVERED', 'CANCELLED'].includes(String(row.status)), tone: 'danger', confirm: 'Cancel this sales order?' },
+      { label: 'Invoice', procedure: 'sales.invoices.createFromOrder', input: (row) => ({ orderId: row.id, dueDate: calendarDate(addDaysIso(todayIso(), 30)) }), visible: (row) => ['SHIPPED', 'DELIVERED'].includes(String(row.status)) && !hasActiveInvoice(row), tone: 'positive', confirm: 'Create an invoice for this order with net-30 terms?' },
+      { label: 'Cancel', procedure: 'sales.orders.updateStatus', input: (row) => ({ id: row.id, status: 'CANCELLED' }), visible: (row) => ['DRAFT', 'CONFIRMED', 'PROCESSING'].includes(String(row.status)), tone: 'danger', confirm: 'Cancel this sales order?' },
     ],
   },
   invoices: {
@@ -174,7 +181,8 @@ export const resourceConfigs = {
     ],
     rowActions: [
       { label: 'Send', procedure: 'sales.invoices.updateStatus', input: (row) => ({ id: row.id, status: 'SENT' }), visible: (row) => row.status === 'DRAFT', tone: 'positive' },
-      { label: 'Cancel', procedure: 'sales.invoices.updateStatus', input: (row) => ({ id: row.id, status: 'CANCELLED' }), visible: (row) => !['PAID', 'CANCELLED'].includes(String(row.status)), tone: 'danger', confirm: 'Cancel this invoice?' },
+      // An invoice with a zero total is paid as soon as it is issued; with nothing paid, it can still be cancelled.
+      { label: 'Cancel', procedure: 'sales.invoices.updateStatus', input: (row) => ({ id: row.id, status: 'CANCELLED' }), visible: (row) => !hasPayments(row) && (['DRAFT', 'SENT', 'OVERDUE'].includes(String(row.status)) || (row.status === 'PAID' && Number(row.total) === 0)), tone: 'danger', confirm: 'Cancel this invoice?' },
     ],
   },
   pricing: {
@@ -430,7 +438,7 @@ export const resourceConfigs = {
       { key: 'total', label: 'Total', format: 'money', align: 'right' },
     ],
     rowActions: [
-      { label: 'Cancel', procedure: 'purchasing.bills.updateStatus', input: (row) => ({ id: row.id, status: 'CANCELLED' }), visible: (row) => !['PAID', 'CANCELLED'].includes(String(row.status)), tone: 'danger', confirm: 'Cancel this vendor bill?' },
+      { label: 'Cancel', procedure: 'purchasing.bills.updateStatus', input: (row) => ({ id: row.id, status: 'CANCELLED' }), visible: (row) => !['PAID', 'CANCELLED'].includes(String(row.status)) && !hasPayments(row), tone: 'danger', confirm: 'Cancel this vendor bill?' },
     ],
   },
   accounts: {
@@ -619,7 +627,7 @@ export const resourceConfigs = {
           };
         },
       },
-      { label: 'Deactivate', procedure: 'admin.users.deactivate', input: (row) => ({ id: row.id }), visible: (row) => row.isActive === true, tone: 'danger', confirm: 'Deactivate this user? They will no longer be able to sign in.' },
+      { label: 'Deactivate', procedure: 'admin.users.deactivate', input: (row) => ({ id: row.id }), visible: (row) => row.isActive === true, hideForCurrentUser: true, tone: 'danger', confirm: 'Deactivate this user? They will no longer be able to sign in.' },
     ],
   },
   audit: {

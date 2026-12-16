@@ -273,7 +273,13 @@ export class OrderService {
     const [data, total] = await Promise.all([
       db.salesOrder.findMany({
         where,
-        include: { customer: true, warehouse: true, _count: { select: { lines: true } } },
+        include: {
+          customer: true,
+          warehouse: true,
+          // Active (not cancelled) invoices: an order has at most one, and while it does the order
+          // can be neither invoiced again nor have its shipment reversed.
+          _count: { select: { lines: true, invoices: { where: { status: { not: 'CANCELLED' } } } } },
+        },
         // Break createdAt ties so offset pages never repeat or skip rows.
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: (options.page - 1) * options.pageSize,

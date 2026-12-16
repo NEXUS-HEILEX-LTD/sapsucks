@@ -826,6 +826,19 @@ describe('OrderService', () => {
     expect(db.$transaction).toHaveBeenNthCalledWith(2, expect.any(Function), serializable);
   });
 
+  it('counts each listed order\'s active invoices, so the list can tell which ones are invoiced', async () => {
+    vi.mocked(db.salesOrder.findMany).mockResolvedValue([]);
+    vi.mocked(db.salesOrder.count).mockResolvedValue(0);
+
+    await service.list(orgId, { page: 1, pageSize: 20 });
+
+    expect(db.salesOrder.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      include: expect.objectContaining({
+        _count: { select: { lines: true, invoices: { where: { status: { not: 'CANCELLED' } } } } },
+      }),
+    }));
+  });
+
   it('breaks ties in the newest-first list by id so pages never overlap', async () => {
     vi.mocked(db.salesOrder.findMany).mockResolvedValue([]);
     vi.mocked(db.salesOrder.count).mockResolvedValue(0);

@@ -134,6 +134,24 @@ describe('PaymentsPage', () => {
     });
   });
 
+  it('offers no reversal of a payment that has been partly refunded', () => {
+    const refunded = {
+      ...onAccountPayment, id: 'payment-10', reference: 'REFUNDED', unappliedAmount: '5', refundedAmount: '15',
+      refunds: [{ id: 'refund-1', amount: '15' }],
+    };
+    trpcCalls.query.mockImplementation((path: string, input: Record<string, any> | undefined, options?: { enabled?: boolean }) =>
+      path === 'finance.payments.list'
+        ? queryResult(pageOf([{ ...onAccountPayment, reference: 'OPEN', refundedAmount: '0', refunds: [] }, refunded]))
+        : respond(path, input, options));
+    render(<PaymentsPage />);
+
+    const row = (reference: string) => screen.getAllByRole('row').find((candidate) => candidate.textContent?.includes(reference))!;
+    expect(within(row('OPEN')).queryByRole('button', { name: 'Reverse' })).not.toBeNull();
+    expect(within(row('REFUNDED')).queryByRole('button', { name: 'Reverse' })).toBeNull();
+    // What is still on account can still be applied or refunded.
+    expect(within(row('REFUNDED')).queryByRole('button', { name: 'Refund' })).not.toBeNull();
+  });
+
   it('refunds what is left on account', async () => {
     const prompt = vi.spyOn(window, 'prompt').mockReturnValueOnce('20.00').mockReturnValueOnce('Check');
     render(<PaymentsPage />);

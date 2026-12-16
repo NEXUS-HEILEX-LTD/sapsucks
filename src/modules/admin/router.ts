@@ -128,7 +128,7 @@ const organizationRouter = createTRPCRouter({
         return await db.$transaction(async (tx) => {
           const existing = await tx.organization.findUniqueOrThrow({
             where: { id: ctx.user.orgId },
-            select: { slug: true, settings: true },
+            select: { name: true, slug: true, settings: true },
           });
           if (input.slug && input.slug !== existing.slug) {
             const conflict = await tx.organization.findUnique({
@@ -252,17 +252,25 @@ const organizationRouter = createTRPCRouter({
             },
             select: organizationSettingsSelect,
           });
+          // Every field that changed (name, slug, each setting), with its old and new value.
+          const before: Record<string, unknown> = { name: existing.name, slug: existing.slug, ...currentSettings };
+          const after: Record<string, unknown> = {
+            name: input.name ?? existing.name,
+            slug: input.slug ?? existing.slug,
+            ...(nextSettings ?? currentSettings),
+          };
+          const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])]
+            .filter((key) => JSON.stringify(before[key] ?? null) !== JSON.stringify(after[key] ?? null));
+          const values = (source: Record<string, unknown>) =>
+            Object.fromEntries(changed.map((key) => [key, source[key] ?? null])) as Prisma.InputJsonObject;
           await writeAudit(tx, {
             orgId: ctx.user.orgId,
             userId: ctx.user.id,
             entityType: 'Organization',
             entityId: ctx.user.orgId,
             action: 'UPDATE',
-            oldValues: { slug: existing.slug, currency: currentCurrency },
-            newValues: {
-              slug: updated.slug,
-              currency: requestedCurrency ?? currentCurrency,
-            },
+            oldValues: values(before),
+            newValues: values(after),
           });
           return organizationSettingsView(updated);
         }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });

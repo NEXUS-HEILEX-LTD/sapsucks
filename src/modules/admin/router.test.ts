@@ -282,6 +282,81 @@ describe('admin organization settings', () => {
     expect(db.salesInvoice.findFirst).not.toHaveBeenCalled();
   });
 
+  it('audits every changed field with its old and new value, and only those', async () => {
+    vi.mocked(db.organization.findUniqueOrThrow).mockResolvedValueOnce({
+      name: 'Current Organization',
+      slug: 'current-org',
+      settings: {
+        currency: 'USD',
+        locale: 'en-US',
+        timezone: 'UTC',
+        fiscalYearStartMonth: 1,
+        taxRate: 5,
+        defaultWarehouseId: 'warehouse-1',
+        documentPrefixes: { quote: 'QT', order: 'SO' },
+      },
+    } as any);
+    vi.mocked(db.invWarehouse.findFirst).mockResolvedValue({ id: 'warehouse-2' } as any);
+
+    await createCaller(ownerContext()).organization.update({
+      name: 'Renamed Organization',
+      slug: 'current-org',
+      settings: {
+        currency: 'USD',
+        locale: 'de-DE',
+        timezone: 'Europe/Berlin',
+        fiscalYearStartMonth: 4,
+        taxRate: 7.5,
+        defaultWarehouseId: 'warehouse-2',
+        defaultPriceListId: null,
+        documentPrefixes: { invoice: 'INV2' },
+      },
+    });
+
+    expect(db.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orgId,
+        userId: 'owner-1',
+        entityType: 'Organization',
+        entityId: orgId,
+        action: 'UPDATE',
+        oldValues: {
+          name: 'Current Organization',
+          locale: 'en-US',
+          timezone: 'UTC',
+          fiscalYearStartMonth: 1,
+          taxRate: 5,
+          defaultWarehouseId: 'warehouse-1',
+          documentPrefixes: { quote: 'QT', order: 'SO' },
+        },
+        newValues: {
+          name: 'Renamed Organization',
+          locale: 'de-DE',
+          timezone: 'Europe/Berlin',
+          fiscalYearStartMonth: 4,
+          taxRate: 7.5,
+          defaultWarehouseId: 'warehouse-2',
+          documentPrefixes: { quote: 'QT', order: 'SO', invoice: 'INV2' },
+        },
+      }),
+    });
+  });
+
+  it('audits a cleared default as a change to null', async () => {
+    vi.mocked(db.organization.findUniqueOrThrow).mockResolvedValueOnce({
+      name: 'Org', slug: 'org', settings: { defaultWarehouseId: 'warehouse-1' },
+    } as any);
+
+    await createCaller(ownerContext()).organization.update({ settings: { defaultWarehouseId: null } });
+
+    expect(db.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        oldValues: { defaultWarehouseId: 'warehouse-1' },
+        newValues: { defaultWarehouseId: null },
+      }),
+    });
+  });
+
   it('maps a concurrent unique-slug conflict to CONFLICT', async () => {
     vi.mocked(db.$transaction).mockRejectedValue({ code: 'P2002' });
 

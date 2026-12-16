@@ -36,8 +36,8 @@ const productLineFields = (priceLabel = 'Unit price'): FieldConfig[] => [
     required: true,
     fullWidth: true,
   },
-  { name: 'quantity', label: 'Quantity', kind: 'number', min: 0.01, step: 0.01, defaultValue: 1, required: true },
-  { name: priceLabel === 'Unit cost' ? 'unitCost' : 'unitPrice', label: priceLabel, kind: 'number', min: 0, step: 0.01, defaultValue: 0, required: true },
+  { name: 'quantity', label: 'Quantity', kind: 'number', min: 0.01, step: 0.0001, defaultValue: 1, required: true },
+  { name: priceLabel === 'Unit cost' ? 'unitCost' : 'unitPrice', label: priceLabel, kind: 'number', min: 0, step: 0.0001, defaultValue: 0, required: true },
   ...(priceLabel === 'Unit price' ? [{ name: 'discount', label: 'Discount %', kind: 'number' as const, min: 0, max: 100, step: 0.01, defaultValue: 0 }] : []),
 ];
 
@@ -90,7 +90,7 @@ export const resourceConfigs = {
     fields: [
       { name: 'customerId', label: 'Customer', kind: 'lookup', lookupPath: 'sales.customers.list', lookupLabel: 'name', required: true, fullWidth: true },
       { name: 'validUntil', label: 'Valid until', kind: 'date', nullable: true },
-      { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0, preferenceDefault: 'taxRate' },
+      { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.0001, defaultValue: 0, preferenceDefault: 'taxRate' },
       { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, nullable: true },
     ],
     lineConfig: { label: 'Quote lines', fields: productLineFields(), priceDefaults: { customerField: 'customerId', priceField: 'unitPrice' } },
@@ -124,7 +124,7 @@ export const resourceConfigs = {
     fields: [
       { name: 'customerId', label: 'Customer', kind: 'lookup', lookupPath: 'sales.customers.list', lookupLabel: 'name', required: true, fullWidth: true },
       { name: 'warehouseId', label: 'Fulfillment warehouse', kind: 'lookup', lookupPath: 'inventory.warehouses.list', lookupLabel: 'name', lookupSecondary: 'code', required: true, preferenceDefault: 'defaultWarehouseId' },
-      { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0, preferenceDefault: 'taxRate' },
+      { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.0001, defaultValue: 0, preferenceDefault: 'taxRate' },
       { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, nullable: true },
     ],
     lineConfig: { label: 'Order lines', fields: productLineFields(), priceDefaults: { customerField: 'customerId', priceField: 'unitPrice' } },
@@ -160,7 +160,7 @@ export const resourceConfigs = {
     fields: [
       { name: 'orderId', label: 'Shipped sales order', kind: 'lookup', lookupPath: 'sales.orders.list', lookupLabel: 'orderNumber', lookupSecondary: 'customer.name', lookupInput: { statuses: ['SHIPPED', 'DELIVERED'] }, required: true, fullWidth: true, createOnly: true },
       { name: 'dueDate', label: 'Due date', kind: 'date', required: true },
-      { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, updateOnly: true },
+      { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.0001, updateOnly: true },
       { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, updateOnly: true, nullable: true },
     ],
     columns: [
@@ -222,7 +222,7 @@ export const resourceConfigs = {
       { name: 'sku', label: 'SKU', required: true, placeholder: 'SKU-1001', createOnly: true },
       { name: 'name', label: 'Product name', required: true },
       { name: 'unit', label: 'Unit', defaultValue: 'EA', required: true },
-      { name: 'cost', label: 'Standard cost', kind: 'number', min: 0, step: 0.01, defaultValue: 0 },
+      { name: 'cost', label: 'Standard cost', kind: 'number', min: 0, step: 0.0001, defaultValue: 0 },
       { name: 'reorderLevel', label: 'Reorder level', kind: 'number', min: 0, step: 0.0001, nullable: true, help: 'The product counts as low stock when the quantity available across all warehouses is at or below this level. Leave empty to not track it.' },
       { name: 'category', label: 'Category' },
       { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true },
@@ -281,7 +281,7 @@ export const resourceConfigs = {
     ],
     lineConfig: { label: 'Counted products', fields: [
       { name: 'productId', label: 'Product', kind: 'lookup', lookupPath: 'inventory.products.list', lookupLabel: 'name', lookupSecondary: 'sku', required: true, fullWidth: true },
-      { name: 'newQuantity', label: 'New quantity', kind: 'number', min: 0, step: 0.01, required: true },
+      { name: 'newQuantity', label: 'New quantity', kind: 'number', min: 0, step: 0.0001, required: true },
     ] },
     columns: [
       { key: 'createdAt', label: 'Date', format: 'datetime' },
@@ -338,7 +338,7 @@ export const resourceConfigs = {
       { name: 'vendorId', label: 'Vendor', kind: 'lookup', lookupPath: 'purchasing.vendors.list', lookupLabel: 'name', lookupSecondary: 'code', required: true },
       { name: 'warehouseId', label: 'Deliver to', kind: 'lookup', lookupPath: 'inventory.warehouses.list', lookupLabel: 'name', lookupSecondary: 'code', required: true, preferenceDefault: 'defaultWarehouseId' },
       { name: 'expectedDate', label: 'Expected date', kind: 'date', nullable: true },
-      { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0 },
+      { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.0001, defaultValue: 0 },
       { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, nullable: true },
     ],
     lineConfig: { label: 'Purchase lines', fields: productLineFields('Unit cost') },
@@ -408,7 +408,7 @@ export const resourceConfigs = {
       { name: 'billNumber', label: 'Vendor bill number', required: true },
       { name: 'dueDate', label: 'Due date', kind: 'date', required: true },
       { name: 'issueDate', label: 'Issue date', kind: 'date' },
-      { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.01, defaultValue: 0 },
+      { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.0001, defaultValue: 0 },
       { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true },
     ],
     lineConfig: {

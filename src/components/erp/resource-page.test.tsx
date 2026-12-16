@@ -98,6 +98,12 @@ function pick(container: HTMLElement, selector: string, value: string) {
   return element!;
 }
 
+/** Serves the given data by procedure path; every other procedure is answered by respond(). */
+function serve(data: Record<string, unknown>) {
+  trpcCalls.query.mockImplementation((path: string, input: Record<string, unknown> | undefined, options?: { enabled?: boolean }) =>
+    options?.enabled !== false && path in data ? result(data[path]) : respond(path, input, options));
+}
+
 describe('receipt and bill forms', () => {
   beforeEach(() => {
     trpcCalls.query.mockReset().mockImplementation(respond);
@@ -401,5 +407,82 @@ describe('document tables', () => {
     const headers = screen.getAllByRole('columnheader').map((header) => header.textContent);
     const cells = screen.getAllByRole('row')[1].querySelectorAll('td');
     expect(cells[headers.indexOf('Lines')].textContent).toBe('3');
+  });
+});
+
+// Quantities, unit prices and costs, and tax rates are stored with four decimals.
+describe('four-decimal amounts', () => {
+  beforeEach(() => {
+    trpcCalls.query.mockReset().mockImplementation(respond);
+    trpcCalls.mutate.mockReset().mockResolvedValue({});
+  });
+
+  it('edits a product whose moving-average cost has four decimals', async () => {
+    const product = { id: 'product-1', sku: 'W-1', name: 'Widget', unit: 'EA', cost: '10.3333', reorderLevel: null, isActive: true };
+    serve({ 'inventory.products.list': page([product]), 'inventory.products.getById': product });
+    const { container } = render(<ResourcePage config={resourceConfigs.products} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit product' }));
+
+    expect((container.querySelector('#resource-cost') as HTMLInputElement).value).toBe('10.3333');
+    expect(container.querySelector('form')!.checkValidity()).toBe(true);
+    fireEvent.submit(container.querySelector('form')!);
+    await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalledWith('inventory.products.update', expect.objectContaining({ cost: 10.3333 })));
+  });
+
+  it.each([
+    ['quotes', 'New quote'],
+    ['orders', 'New sales order'],
+  ] as const)('starts new %s at the organization tax rate of 8.875%%', (configKey, button) => {
+    serve({ 'auth.preferences': { currency: 'USD', locale: 'en-US', timezone: 'UTC', taxRate: 8.875, defaultWarehouseId: 'wh-1', defaultPriceListId: null } });
+    const { container } = render(<ResourcePage config={resourceConfigs[configKey]} />);
+    fireEvent.click(screen.getAllByRole('button', { name: button })[0]);
+
+    const taxRate = container.querySelector('#resource-taxRate') as HTMLInputElement;
+    expect(taxRate.value).toBe('8.875');
+    expect(taxRate.checkValidity()).toBe(true);
+  });
+
+  it('edits a draft invoice taxed at 8.875%', () => {
+    const invoice = {
+      id: 'invoice-1', invoiceNumber: 'INV-000001', status: 'DRAFT', customer: { name: 'Northwind' },
+      dueDate: '2026-12-01T00:00:00.000Z', taxRate: '8.875', notes: null, paidAmount: '0', total: '108.88',
+    };
+    serve({ 'sales.invoices.list': page([invoice]), 'sales.invoices.getById': invoice });
+    const { container } = render(<ResourcePage config={resourceConfigs.invoices} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit invoice' }));
+
+    const taxRate = container.querySelector('#resource-taxRate') as HTMLInputElement;
+    expect(taxRate.value).toBe('8.875');
+    expect(taxRate.checkValidity()).toBe(true);
+  });
+
+  it.each([
+    ['quotes', '#line-0-quantity', '1.2345', 'New quote'],
+    ['quotes', '#line-0-unitPrice', '10.3333', 'New quote'],
+    ['orders', '#line-0-unitPrice', '10.3333', 'New sales order'],
+    ['purchaseOrders', '#resource-taxRate', '8.875', 'New purchase order'],
+    ['purchaseOrders', '#line-0-quantity', '1.2345', 'New purchase order'],
+    ['purchaseOrders', '#line-0-unitCost', '10.3333', 'New purchase order'],
+    ['bills', '#resource-taxRate', '8.875', 'New vendor bill'],
+    ['adjustments', '#line-0-newQuantity', '2.3333', 'New stock adjustment'],
+    ['products', '#resource-cost', '10.3333', 'New product'],
+  ] as const)('accepts four decimals in new %s %s', (configKey, selector, value, button) => {
+    const { container } = render(<ResourcePage config={resourceConfigs[configKey]} />);
+    fireEvent.click(screen.getAllByRole('button', { name: button })[0]);
+
+    expect((pick(container, selector, value) as HTMLInputElement).checkValidity()).toBe(true);
+  });
+
+  // Discounts are stored with two decimals, and journal amounts are whole cents.
+  it.each([
+    ['quotes', '#line-0-discount', '2.125', 'New quote'],
+    ['journals', '#line-0-debit', '10.005', 'New journal entry'],
+  ] as const)('keeps two decimals in new %s %s', (configKey, selector, value, button) => {
+    const { container } = render(<ResourcePage config={resourceConfigs[configKey]} />);
+    fireEvent.click(screen.getAllByRole('button', { name: button })[0]);
+
+    expect((pick(container, selector, value) as HTMLInputElement).checkValidity()).toBe(false);
   });
 });

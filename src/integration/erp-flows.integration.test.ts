@@ -1296,7 +1296,7 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
 
     const promoted = await owner.admin.users.update({ id: accountant.id, role: 'OWNER' });
     expect(promoted.role).toBe('OWNER');
-    expect((await owner.admin.users.list({})).filter((user) => user.role === 'OWNER')).toHaveLength(2);
+    expect((await owner.admin.users.list({})).data.filter((user) => user.role === 'OWNER')).toHaveLength(2);
   });
 
   it('ages receivables at a past cutoff from payment dates, reversals and cancellations', async () => {

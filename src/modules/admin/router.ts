@@ -8,6 +8,7 @@ import { passwordStrengthError } from '@/core/auth/password';
 import { AdminUserService, isSupportedPermission } from './user-service';
 import { isValidTimeZone } from '@/shared/business-date';
 import { configuredDefault, syncDefaultFlags, type DefaultKey } from '@/shared/db/organization-defaults';
+import { idsFilter, pageArgs, pagedListInput, pageResult } from '@/shared/listing';
 
 function isSupportedLocale(locale: string): boolean {
   try {
@@ -285,19 +286,29 @@ const organizationRouter = createTRPCRouter({
 
 const usersRouter = createTRPCRouter({
   list: permissionProcedure('users.read')
-    .input(z.object({ search: z.string().optional(), isActive: z.boolean().optional() }).default({}))
-    .query(({ ctx, input }) => db.user.findMany({
-      where: {
+    .input(z.object({ ...pagedListInput, isActive: z.boolean().optional() }).default({ page: 1, pageSize: 20 }))
+    .query(async ({ ctx, input }) => {
+      const where: Prisma.UserWhereInput = {
         orgId: ctx.user.orgId,
+        ...idsFilter(input.ids),
         ...(input.isActive === undefined ? {} : { isActive: input.isActive }),
         ...(input.search ? { OR: [
           { name: { contains: input.search, mode: 'insensitive' } },
           { email: { contains: input.search, mode: 'insensitive' } },
         ] } : {}),
-      },
-      select: { id: true, email: true, name: true, role: true, permissions: true, isActive: true, mustChangePassword: true, lastLoginAt: true, createdAt: true },
-      orderBy: { name: 'asc' },
-    })),
+      };
+      const [data, total] = await Promise.all([
+        db.user.findMany({
+          where,
+          select: { id: true, email: true, name: true, role: true, permissions: true, isActive: true, mustChangePassword: true, lastLoginAt: true, createdAt: true },
+          // The id breaks ties between users of the same name, so pages never repeat or skip one.
+          orderBy: [{ name: 'asc' }, { id: 'asc' }],
+          ...pageArgs(input),
+        }),
+        db.user.count({ where }),
+      ]);
+      return pageResult(data, total, input);
+    }),
   create: permissionProcedure('users.create')
     .input(z.object({
       email: z.string().trim().email().max(254),

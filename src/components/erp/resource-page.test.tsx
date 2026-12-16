@@ -75,9 +75,9 @@ function respond(path: string, input: Record<string, unknown> | undefined, optio
     case 'sales.customers.list':
       return result(page([{ id: 'customer-1', name: 'Northwind' }]));
     case 'admin.users.list':
-      return result([
+      return result(page([
         { id: 'user-2', name: 'Avery Accountant', email: 'avery@example.com', role: 'ACCOUNTANT', permissions: ['sales.read', 'inventory.stock.read'], isActive: true },
-      ]);
+      ]));
     case 'sales.pricing.prices.resolve':
       return result(input?.productId === 'product-1'
         ? { unitPrice: input?.quantity === 10 ? '7.5' : '8', source: 'CUSTOMER', priceListName: 'Wholesale' }

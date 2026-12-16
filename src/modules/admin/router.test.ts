@@ -537,6 +537,50 @@ describe('admin user routes', () => {
     });
   });
 
+  it('pages the user list in a stable order and keeps its filters', async () => {
+    vi.mocked(db.user.findMany).mockResolvedValue([{ id: 'user-21', name: 'Zoe' }] as any);
+    vi.mocked(db.user.count).mockResolvedValue(21);
+
+    const result = await createCaller(ownerContext()).users.list({
+      page: 2,
+      pageSize: 20,
+      search: ' example ',
+      isActive: true,
+    });
+
+    const where = {
+      orgId,
+      isActive: true,
+      OR: [
+        { name: { contains: 'example', mode: 'insensitive' } },
+        { email: { contains: 'example', mode: 'insensitive' } },
+      ],
+    };
+    expect(db.user.findMany).toHaveBeenCalledWith({
+      where,
+      select: {
+        id: true, email: true, name: true, role: true, permissions: true, isActive: true,
+        mustChangePassword: true, lastLoginAt: true, createdAt: true,
+      },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      skip: 20,
+      take: 20,
+    });
+    expect(db.user.count).toHaveBeenCalledWith({ where });
+    expect(result).toEqual({ data: [{ id: 'user-21', name: 'Zoe' }], total: 21, page: 2, pageSize: 20, totalPages: 2 });
+  });
+
+  it('lists the first page of users when called without input, and resolves picked ids', async () => {
+    vi.mocked(db.user.findMany).mockResolvedValue([]);
+    vi.mocked(db.user.count).mockResolvedValue(0);
+
+    await createCaller(ownerContext()).users.list();
+    await createCaller(ownerContext()).users.list({ ids: ['user-2'] });
+
+    expect(db.user.findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ where: { orgId }, skip: 0, take: 20 }));
+    expect(db.user.findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({ where: { orgId, id: { in: ['user-2'] } } }));
+  });
+
   it('blocks a non-owner from the password-reset alias', async () => {
     vi.mocked(db.user.findFirst)
       .mockResolvedValueOnce(adminState as any)

@@ -504,6 +504,17 @@ describe('InvoiceService', () => {
     }
   });
 
+  it('breaks ties in the newest-first list by id so pages never overlap', async () => {
+    vi.mocked(db.salesInvoice.findMany).mockResolvedValue([]);
+    vi.mocked(db.salesInvoice.count).mockResolvedValue(0);
+
+    await service.list(orgId, { page: 1, pageSize: 20 });
+
+    expect(db.salesInvoice.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }));
+  });
+
   it('lists as overdue only invoices due before the organization\'s current day', async () => {
     erp.businessDateFor.mockResolvedValue(new Date('2026-11-17T00:00:00.000Z'));
     vi.mocked(db.salesInvoice.findMany).mockResolvedValue([]);

@@ -597,3 +597,22 @@ describe('admin user routes', () => {
     expect(db.user.update).not.toHaveBeenCalled();
   });
 });
+
+describe('admin audit log', () => {
+  const createCaller = createCallerFactory(adminRouter);
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it('pages audit events newest first, with a tiebreaker for events written at the same instant', async () => {
+    vi.mocked(db.auditLog.findMany).mockResolvedValue([]);
+    vi.mocked(db.auditLog.count).mockResolvedValue(0);
+
+    await createCaller(ownerContext()).audit.list({ page: 2, pageSize: 50 });
+
+    expect(db.auditLog.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
+      skip: 50,
+      take: 50,
+    }));
+  });
+});

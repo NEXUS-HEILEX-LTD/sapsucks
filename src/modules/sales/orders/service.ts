@@ -274,7 +274,8 @@ export class OrderService {
       db.salesOrder.findMany({
         where,
         include: { customer: true, warehouse: true, _count: { select: { lines: true } } },
-        orderBy: { createdAt: 'desc' },
+        // Break createdAt ties so offset pages never repeat or skip rows.
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: (options.page - 1) * options.pageSize,
         take: options.pageSize,
       }),

@@ -248,7 +248,8 @@ export class PurchaseOrderService {
           warehouse: true,
           _count: { select: { lines: true, receipts: true, bills: true } },
         },
-        orderBy: { createdAt: 'desc' },
+        // Break creation-time ties so pages never repeat or skip an order.
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),

@@ -218,7 +218,8 @@ export class AdjustmentService {
           creator: { select: { id: true, name: true, email: true } },
           _count: { select: { lines: true } },
         },
-        orderBy: { createdAt: 'desc' },
+        // Break creation-time ties so pages never repeat or skip an adjustment.
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),

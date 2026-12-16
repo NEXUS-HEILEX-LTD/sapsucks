@@ -825,4 +825,17 @@ describe('OrderService', () => {
     expect(db.$transaction).toHaveBeenNthCalledWith(1, expect.any(Function), serializable);
     expect(db.$transaction).toHaveBeenNthCalledWith(2, expect.any(Function), serializable);
   });
+
+  it('breaks ties in the newest-first list by id so pages never overlap', async () => {
+    vi.mocked(db.salesOrder.findMany).mockResolvedValue([]);
+    vi.mocked(db.salesOrder.count).mockResolvedValue(0);
+
+    await service.list(orgId, { page: 2, pageSize: 20 });
+
+    expect(db.salesOrder.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: 20,
+      take: 20,
+    }));
+  });
 });

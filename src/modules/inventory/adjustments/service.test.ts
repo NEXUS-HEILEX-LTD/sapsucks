@@ -41,11 +41,16 @@ const mocks = vi.hoisted(() => {
     transaction: vi.fn(async (callback: (value: typeof tx) => unknown) =>
       callback(tx)
     ),
+    findMany: vi.fn(),
+    count: vi.fn(),
   };
 });
 
 vi.mock('@/shared/db/client', () => ({
-  db: { $transaction: mocks.transaction },
+  db: {
+    $transaction: mocks.transaction,
+    invAdjustment: { findMany: mocks.findMany, count: mocks.count },
+  },
 }));
 
 import { AdjustmentService } from './service';
@@ -158,6 +163,20 @@ describe('AdjustmentService', () => {
     const line = mocks.tx.invAdjustment.create.mock.calls[0][0].data.lines.create[0];
     expect(line.newQty.toString()).toBe('10');
   });
+
+  it('pages newest first, breaking creation-time ties by id', async () => {
+    mocks.findMany.mockResolvedValue([]);
+    mocks.count.mockResolvedValue(0);
+
+    await service.list('org-1', { page: 2, pageSize: 25 });
+
+    expect(mocks.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: 25,
+      take: 25,
+    }));
+  });
+
   it('does not allow an adjustment below reserved quantity', async () => {
     await expect(
       service.create('org-1', 'user-1', {

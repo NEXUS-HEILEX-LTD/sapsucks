@@ -140,6 +140,19 @@ describe('PurchaseOrderService', () => {
     expect(mocks.tx.purOrder.create).not.toHaveBeenCalled();
   });
 
+  it('pages newest first, breaking creation-time ties by id', async () => {
+    mocks.findMany.mockResolvedValue([]);
+    mocks.count.mockResolvedValue(0);
+
+    await service.list(orgId, { page: 3, pageSize: 10 });
+
+    expect(mocks.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: 20,
+      take: 10,
+    }));
+  });
+
   it('uses the canonical organization/order-number selector', async () => {
     mocks.findUnique.mockResolvedValue(null);
 

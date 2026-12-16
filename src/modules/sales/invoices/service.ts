@@ -219,9 +219,10 @@ export class InvoiceService {
       db.salesInvoice.findMany({
         where,
         include: { customer: true, _count: { select: { lines: true, paymentApplications: true } } },
+        // Break createdAt ties so offset pages never repeat or skip rows.
         orderBy: options.sort === 'dueDate'
           ? [{ dueDate: 'asc' }, { invoiceNumber: 'asc' }]
-          : { createdAt: 'desc' },
+          : [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: (options.page - 1) * options.pageSize,
         take: options.pageSize,
       }),

@@ -314,6 +314,18 @@ describe('QuoteService', () => {
       isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
     });
   });
+
+  it('breaks ties in the newest-first list by id so pages never overlap', async () => {
+    vi.mocked(db.salesQuote.findMany).mockResolvedValue([]);
+    vi.mocked(db.salesQuote.count).mockResolvedValue(0);
+
+    await service.list(orgId, { page: 1, pageSize: 20 });
+
+    expect(db.salesQuote.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }));
+  });
+
   it('expires quotes before listing them and before a status change', async () => {
     vi.mocked(db.salesQuote.findMany).mockResolvedValue([]);
     vi.mocked(db.salesQuote.count).mockResolvedValue(0);

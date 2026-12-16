@@ -171,7 +171,8 @@ export class QuoteService {
         where,
         skip: (options.page - 1) * options.pageSize,
         take: options.pageSize,
-        orderBy: { createdAt: 'desc' },
+        // Break createdAt ties so offset pages never repeat or skip rows.
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         include: { customer: true, _count: { select: { lines: true } } },
       }),
       db.salesQuote.count({ where }),

@@ -378,7 +378,8 @@ const auditRouter = createTRPCRouter({
         ...(input.fromDate || input.toDate ? { timestamp: { ...(input.fromDate ? { gte: input.fromDate } : {}), ...(input.toDate ? { lte: input.toDate } : {}) } } : {}),
       };
       const [data, total] = await Promise.all([
-        db.auditLog.findMany({ where, include: { user: { select: { id: true, name: true, email: true } } }, orderBy: { timestamp: 'desc' }, skip: (input.page - 1) * input.pageSize, take: input.pageSize }),
+        // Events written together share a timestamp; the id keeps their order stable across pages.
+        db.auditLog.findMany({ where, include: { user: { select: { id: true, name: true, email: true } } }, orderBy: [{ timestamp: 'desc' }, { id: 'desc' }], skip: (input.page - 1) * input.pageSize, take: input.pageSize }),
         db.auditLog.count({ where }),
       ]);
       return { data, total, page: input.page, pageSize: input.pageSize, totalPages: Math.ceil(total / input.pageSize) };

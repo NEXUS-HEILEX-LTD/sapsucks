@@ -7,7 +7,7 @@ const range = z.object({ fromDate: z.date().optional(), toDate: z.date().optiona
 const reportProcedure = permissionProcedure('finance.reports.read');
 
 export const reportsRouter = createTRPCRouter({
-  trialBalance: reportProcedure.input(range).query(({ ctx, input }) => service.trialBalance(ctx.user.orgId, input)),
+  trialBalance: reportProcedure.input(range).query(({ ctx, input }) => service.trialBalanceReport(ctx.user.orgId, input)),
   generalLedger: reportProcedure.input(range.extend({ accountId: z.string() })).query(({ ctx, input }) => {
     const { accountId, ...dates } = input;
     return service.generalLedger(ctx.user.orgId, accountId, dates);

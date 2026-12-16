@@ -90,6 +90,56 @@ export class ReportsService {
   }
 
   /**
+   * The trial balance report. Asset, liability and equity accounts include their activity before
+   * the range, so they show balances (as on the balance sheet); revenue and expense accounts show
+   * the range only, and their activity before it is brought forward as one equity row, as the
+   * balance sheet splits earnings at the fiscal-year start. Debits and credits still foot.
+   */
+  async trialBalanceReport(orgId: string, range: DateRange) {
+    const [period, before] = await Promise.all([
+      this.trialBalance(orgId, range),
+      range.fromDate
+        ? db.finJournalLine.groupBy({
+            by: ['accountId'],
+            where: { account: { orgId }, journal: { orgId, status: { in: LEDGER_STATUSES }, date: { lt: range.fromDate } } },
+            _sum: { debit: true, credit: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    const beforeByAccount = new Map(before.map((group) => [group.accountId, group._sum]));
+    const broughtForward = { debit: toDecimal(0), credit: toDecimal(0) };
+    const rows: Array<Omit<(typeof period.rows)[number], 'id'> & { id: string | null }> = period.rows.map((row) => {
+      const debit = toDecimal(beforeByAccount.get(row.id)?.debit);
+      const credit = toDecimal(beforeByAccount.get(row.id)?.credit);
+      if (row.type === 'REVENUE' || row.type === 'EXPENSE') {
+        broughtForward.debit = broughtForward.debit.plus(debit);
+        broughtForward.credit = broughtForward.credit.plus(credit);
+        return row;
+      }
+      const totalDebit = row.debit.plus(debit);
+      const totalCredit = row.credit.plus(credit);
+      return { ...row, debit: totalDebit, credit: totalCredit, balance: normalBalance(row.type, totalDebit, totalCredit) };
+    });
+    if (range.fromDate) {
+      // After the equity accounts: revenue less expenses before the range.
+      rows.splice(rows.findLastIndex((row) => row.type === 'EQUITY') + 1, 0, {
+        id: null,
+        code: '',
+        name: 'Earnings brought forward',
+        type: 'EQUITY',
+        ...broughtForward,
+        balance: normalBalance('EQUITY', broughtForward.debit, broughtForward.credit),
+      });
+    }
+    return {
+      range,
+      rows,
+      totalDebit: sumDecimals(rows.map((row) => row.debit)),
+      totalCredit: sumDecimals(rows.map((row) => row.credit)),
+    };
+  }
+
+  /**
    * The lines of one account in the range, in posting order, with a running balance that starts
    * from the account's balance before the range.
    */

@@ -33,21 +33,30 @@ const sums = (debit: number, credit: number) => ({
 describe('ReportsService', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('calculates a tenant-scoped balanced trial balance from per-account sums', async () => {
+  it('brings balance-sheet balances and earlier earnings forward into a period trial balance', async () => {
     vi.mocked(db.finAccount.findMany).mockResolvedValue([
       { id: 'cash', code: '1000', name: 'Cash', type: 'ASSET' },
+      { id: 'equity', code: '3000', name: 'Equity', type: 'EQUITY' },
       { id: 'revenue', code: '4000', name: 'Revenue', type: 'REVENUE' },
       { id: 'unused', code: '5100', name: 'Unused', type: 'EXPENSE' },
     ] as never);
-    vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([
-      { accountId: 'cash', ...sums(125, 25) },
-      { accountId: 'revenue', ...sums(0, 100) },
-    ] as never);
+    // 2025: Dr 1000 / Cr 3000 10,000 and a 300 cash sale. 2026: a 500 cash sale.
+    vi.mocked(db.finJournalLine.groupBy).mockImplementation((async (args: { where: { journal: { date: { lt?: Date } } } }) =>
+      args.where.journal.date.lt
+        ? [
+            { accountId: 'cash', ...sums(10300, 0) },
+            { accountId: 'equity', ...sums(0, 10000) },
+            { accountId: 'revenue', ...sums(0, 300) },
+          ]
+        : [
+            { accountId: 'cash', ...sums(500, 0) },
+            { accountId: 'revenue', ...sums(0, 500) },
+          ]) as never);
     const fromDate = new Date('2026-01-01');
     const toDate = new Date('2026-12-31');
     const service = new ReportsService();
 
-    const result = await service.trialBalance('org-a', { fromDate, toDate });
+    const result = await service.trialBalanceReport('org-a', { fromDate, toDate });
 
     expect(db.finAccount.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { orgId: 'org-a' } }));
     expect(db.finJournalLine.groupBy).toHaveBeenCalledWith({
@@ -58,12 +67,57 @@ describe('ReportsService', () => {
       },
       _sum: { debit: true, credit: true },
     });
+    expect(db.finJournalLine.groupBy).toHaveBeenCalledWith({
+      by: ['accountId'],
+      where: {
+        account: { orgId: 'org-a' },
+        journal: { orgId: 'org-a', status: { in: ['POSTED', 'REVERSED'] }, date: { lt: fromDate } },
+      },
+      _sum: { debit: true, credit: true },
+    });
+    // Cash and equity agree with the balance sheet; revenue shows 2026 only; 2025's revenue is
+    // brought forward in equity, so the report still foots.
+    expect(result.rows).toEqual([
+      expect.objectContaining({ code: '1000', debit: 10800, credit: 0, balance: 10800 }),
+      expect.objectContaining({ code: '3000', debit: 0, credit: 10000, balance: 10000 }),
+      { id: null, code: '', name: 'Earnings brought forward', type: 'EQUITY', debit: 0, credit: 300, balance: 300 },
+      expect.objectContaining({ code: '4000', debit: 0, credit: 500, balance: 500 }),
+      expect.objectContaining({ code: '5100', debit: 0, credit: 0, balance: 0 }),
+    ]);
+    expect(result).toMatchObject({ totalDebit: 10800, totalCredit: 10800 });
+  });
+
+  it('shows the whole ledger, with nothing brought forward, in a trial balance without a start date', async () => {
+    vi.mocked(db.finAccount.findMany).mockResolvedValue([
+      { id: 'cash', code: '1000', name: 'Cash', type: 'ASSET' },
+      { id: 'revenue', code: '4000', name: 'Revenue', type: 'REVENUE' },
+    ] as never);
+    vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([
+      { accountId: 'cash', ...sums(125, 25) },
+      { accountId: 'revenue', ...sums(0, 100) },
+    ] as never);
+
+    const result = await new ReportsService().trialBalanceReport('org-a', {});
+
+    expect(db.finJournalLine.groupBy).toHaveBeenCalledTimes(1);
     expect(result.rows).toEqual([
       expect.objectContaining({ code: '1000', debit: 125, credit: 25, balance: 100 }),
       expect.objectContaining({ code: '4000', debit: 0, credit: 100, balance: 100 }),
-      expect.objectContaining({ code: '5100', debit: 0, credit: 0, balance: 0 }),
     ]);
     expect(result).toMatchObject({ totalDebit: 125, totalCredit: 125 });
+  });
+
+  it('sums the period only in the trial balance shared by the balance sheet and profit and loss', async () => {
+    vi.mocked(db.finAccount.findMany).mockResolvedValue([
+      { id: 'cash', code: '1000', name: 'Cash', type: 'ASSET' },
+    ] as never);
+    vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([{ accountId: 'cash', ...sums(125, 25) }] as never);
+    const fromDate = new Date('2026-01-01');
+
+    const result = await new ReportsService().trialBalance('org-a', { fromDate });
+
+    expect(db.finJournalLine.groupBy).toHaveBeenCalledTimes(1);
+    expect(result.rows).toEqual([expect.objectContaining({ code: '1000', debit: 125, credit: 25, balance: 100 })]);
   });
 
   it('nets a reversed journal and its posted reversal to zero in the trial balance', async () => {

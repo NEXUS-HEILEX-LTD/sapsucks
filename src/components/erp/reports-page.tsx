@@ -37,9 +37,15 @@ const reports: ReportDefinition[] = [
 // Report fields that carry money (served as exact decimal strings).
 const MONEY_KEY = /amount|balance|debit|credit|revenue|expense|total|value|tax|paid|earnings|income|inflow|outflow|cash|cost|current|days|over90|difference|receivable|payable|unapplied/i;
 
+// Spreadsheets run a cell that starts with one of these as a formula.
+const FORMULA_START = /^[=+\-@\t\r]/;
+const PLAIN_NUMBER = /^-?\d+(\.\d+)?$/;
+
 function csvValue(value: unknown) {
   const raw = value === null || value === undefined ? '' : value instanceof Date ? formatDate(value) : String(value);
-  return `"${raw.replaceAll('"', '""')}"`;
+  // Such text is exported with a leading quote, so it stays text; numbers like -100.00 stay numbers.
+  const text = FORMULA_START.test(raw) && !PLAIN_NUMBER.test(raw) ? `'${raw}` : raw;
+  return `"${text.replaceAll('"', '""')}"`;
 }
 
 type ReportRow = Record<string, unknown>;

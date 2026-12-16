@@ -152,4 +152,28 @@ describe('ReportsPage tables and export', () => {
 
     expect(column('Issue Date')).toEqual(['Nov 10, 2026']);
   });
+
+  it('exports text that a spreadsheet would run as a formula as plain text, and numbers as numbers', () => {
+    openLedger([
+      ledgerLine('=HYPERLINK("https://example.test","Open")', '-100.0000'),
+      ledgerLine('+1+2', '-200'),
+      ledgerLine('-3+4', '0.5'),
+      ledgerLine('@SUM(A1)', '1'),
+      ledgerLine('\tTabbed', '2'),
+      ledgerLine('\rReturned', '3'),
+      ledgerLine('Ordinary text', '4'),
+    ]);
+
+    const csv = exportCsv();
+    expect(csv('Description')).toEqual([
+      '\'=HYPERLINK("https://example.test","Open")',
+      '\'+1+2',
+      '\'-3+4',
+      '\'@SUM(A1)',
+      '\'\tTabbed',
+      '\'\rReturned',
+      'Ordinary text',
+    ]);
+    expect(csv('Running Balance')).toEqual(['-100.0000', '-200', '0.5', '1', '2', '3', '4']);
+  });
 });

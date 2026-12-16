@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient, type AccountType } from '@prisma/client';
 import bcrypt from 'bcryptjs';
+import { passwordStrengthError } from '../src/core/auth/password';
 
 const prisma = new PrismaClient();
 
@@ -21,7 +22,10 @@ async function main() {
   const password = process.env.SEED_ADMIN_PASSWORD ?? (process.env.NODE_ENV === 'production' ? undefined : 'SAPSucks-Demo-2026!');
   const ownerEmail = (process.env.SEED_ADMIN_EMAIL ?? 'owner@example.com').trim().toLowerCase();
   if (!password) throw new Error('SEED_ADMIN_PASSWORD is required when seeding in production');
-  if (password.length < 12) throw new Error('SEED_ADMIN_PASSWORD must contain at least 12 characters');
+  // The same rules as registration and password changes, so the seeded owner can sign in and keep
+  // the password.
+  const weakness = passwordStrengthError(password);
+  if (weakness) throw new Error(`SEED_ADMIN_PASSWORD is too weak: ${weakness}`);
   if (!ownerEmail) throw new Error('SEED_ADMIN_EMAIL cannot be empty');
 
   const organization = await prisma.organization.upsert({

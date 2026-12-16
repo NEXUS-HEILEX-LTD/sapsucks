@@ -93,4 +93,52 @@ describe('useAuth', () => {
     await expect(result.current.refreshAuth()).resolves.toBe(true);
     await waitFor(() => expect(result.current.user).toEqual(session.user));
   });
+
+  it('never lets two tabs refresh at the same time', async () => {
+    // Tabs share the refresh cookie, and the server revokes the whole session when a rotated
+    // token is presented again, so concurrent refreshes from two tabs would log both out.
+    // A FIFO lock manager standing in for the browser's Web Locks API, shared by both "tabs".
+    let tail: Promise<unknown> = Promise.resolve();
+    const request = vi.fn((_name: string, callback: () => Promise<unknown>) => {
+      const run = tail.then(() => callback());
+      tail = run.catch(() => undefined);
+      return run;
+    });
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } });
+
+    let active = 0;
+    let maxActive = 0;
+    refreshMutation.mockImplementation(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      active -= 1;
+      return session;
+    });
+
+    try {
+      // Each tab has its own copy of the module (its own in-flight refresh and access token).
+      vi.resetModules();
+      const tabA = await import('./useAuth');
+      vi.resetModules();
+      const tabB = await import('./useAuth');
+      const tab = (module: typeof tabA) =>
+        renderHook(() => module.useAuth(), {
+          wrapper: ({ children }: { children: React.ReactNode }) =>
+            React.createElement(module.AuthProvider, null, children),
+        });
+
+      const [a, b] = [tab(tabA), tab(tabB)];
+      await waitFor(() => {
+        expect(a.result.current.isAuthenticated).toBe(true);
+        expect(b.result.current.isAuthenticated).toBe(true);
+      });
+
+      expect(refreshMutation).toHaveBeenCalledTimes(2);
+      expect(maxActive).toBe(1);
+      expect(request).toHaveBeenCalledWith('sapsucks-session-refresh', expect.any(Function));
+    } finally {
+      Reflect.deleteProperty(navigator, 'locks');
+    }
+  });
 });

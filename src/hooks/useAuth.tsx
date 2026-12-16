@@ -43,13 +43,26 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 let refreshInFlight: Promise<AuthResult> | null = null;
 
+const REFRESH_LOCK = 'sapsucks-session-refresh';
+
+/**
+ * All tabs share one refresh cookie, and the server rotates it on every refresh and revokes the
+ * whole session when a rotated token is presented again. Two tabs refreshing at the same moment
+ * (both opened at once, or restored together) would send the same token twice and log every tab
+ * out. A browser-wide lock makes tabs refresh one after another, so each request carries the
+ * cookie the previous one set.
+ */
+async function refreshAcrossTabs(): Promise<AuthResult> {
+  const refresh = () => getSessionClient().auth.refresh.mutate();
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  return locks ? await locks.request(REFRESH_LOCK, refresh) : refresh();
+}
+
 function requestSessionRefresh(): Promise<AuthResult> {
   if (!refreshInFlight) {
-    refreshInFlight = getSessionClient()
-      .auth.refresh.mutate()
-      .finally(() => {
-        refreshInFlight = null;
-      });
+    refreshInFlight = refreshAcrossTabs().finally(() => {
+      refreshInFlight = null;
+    });
   }
   return refreshInFlight;
 }

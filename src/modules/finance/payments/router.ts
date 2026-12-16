@@ -63,6 +63,8 @@ export const paymentsRouter = createTRPCRouter({
       method: z.string().trim().min(1),
       reference: z.string().trim().min(1).optional(),
       date: z.date().optional(),
+      // Another active cash or bank account than the payment's (for example when it was closed).
+      accountId: z.string().optional(),
     }))
     .mutation(({ ctx, input }) => service.refund(ctx.user.orgId, input.id, input, ctx.user.id)),
   reverse: permissionProcedure('finance.payments.reverse')

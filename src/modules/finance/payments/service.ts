@@ -62,6 +62,8 @@ export interface RefundInput {
   reference?: string;
   /** Defaults to the organization's current day, or the payment's date if that is later. */
   date?: Date;
+  /** The cash or bank account the refund is paid from or into; defaults to the payment's. */
+  accountId?: string;
 }
 
 const transactionOptions = {
@@ -367,6 +369,17 @@ export class PaymentService {
         const today = await businessDateFor(tx, orgId);
         date = today > payment.date ? today : payment.date;
       }
+      // The refund is new cash movement: it may go through another active cash or bank account,
+      // which it must when the payment's account has been deactivated (a closed bank account).
+      if (!input.accountId && payment.account && !payment.account.isActive) {
+        throw new DomainError(
+          `The payment's account ${payment.account.code} ${payment.account.name} is inactive; choose an active cash or bank account for the refund`,
+          'CONFLICT'
+        );
+      }
+      const cashAccountId = input.accountId
+        ? await this.resolveCashAccount(tx, orgId, input.accountId)
+        : payment.accountId ?? (await this.resolveCashAccount(tx, orgId));
       const refund = await tx.finPaymentRefund.create({
         data: {
           orgId,
@@ -378,7 +391,6 @@ export class PaymentService {
           createdBy: actorId,
         },
       });
-      const cashAccountId = payment.accountId ?? (await this.resolveCashAccount(tx, orgId));
       const customer = payment.type === 'CUSTOMER_PAYMENT';
       const controlCode = customer ? '1100' : '2000';
       const controlAccountId = (await getAccountsByCode(tx, orgId, [controlCode])).get(controlCode)!.id;

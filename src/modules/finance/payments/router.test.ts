@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ apply: vi.fn(), createCustomer: vi.fn() }));
+const mocks = vi.hoisted(() => ({ apply: vi.fn(), createCustomer: vi.fn(), refund: vi.fn() }));
 
 vi.mock('./service', () => ({
   PaymentService: class {
     apply = mocks.apply;
     createCustomer = mocks.createCustomer;
+    refund = mocks.refund;
   },
 }));
 
@@ -58,6 +59,24 @@ describe('paymentsRouter', () => {
       applications: [{ invoiceId: 'invoice-1', billId: 'bill-1', amount: 10 }],
     })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mocks.apply).not.toHaveBeenCalled();
+  });
+
+  it('passes a chosen refund account to the service', async () => {
+    mocks.refund.mockResolvedValue({ id: 'payment-1' });
+
+    await createCaller({ user: accountant }).finance.payments.refund({
+      id: 'payment-1',
+      amount: 5,
+      method: 'Check',
+      accountId: 'bank-2',
+    });
+
+    expect(mocks.refund).toHaveBeenCalledWith(
+      'org-1',
+      'payment-1',
+      expect.objectContaining({ amount: 5, accountId: 'bank-2' }),
+      'user-1'
+    );
   });
 
   it('keeps applying payments away from read-only users', async () => {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const helpers = vi.hoisted(() => ({
   assertAccounts: vi.fn(),
@@ -70,7 +70,8 @@ describe('finance posting engine', () => {
     expect(helpers.assertAccounts).toHaveBeenCalledWith(
       tx,
       'org-a',
-      ['receivables', 'revenue', 'tax-payable']
+      ['receivables', 'revenue', 'tax-payable'],
+      { allowInactive: false }
     );
     expect(helpers.nextDocumentNumber).toHaveBeenCalledWith(tx, 'org-a', 'FIN_JOURNAL', 'JE');
     expect(tx.finJournal.create).toHaveBeenCalledWith({
@@ -276,6 +277,90 @@ describe('finance posting engine', () => {
       await reverseJournal(tx as never, 'org-a', 'journal-1', 'user-a', 'Duplicate');
 
       expect(tx.finJournal.create.mock.calls[0][0].data.date).toEqual(new Date('2026-11-17T00:00:00.000Z'));
+    });
+  });
+
+  describe('inactive accounts', () => {
+    /** A transaction whose accounts are filtered like the database would filter them. */
+    function txWithAccounts(accounts: Array<{ id: string; code: string; name: string; isActive: boolean }>) {
+      const matching = ({ where }: { where: { id: { in: string[] }; orgId: string; isActive?: boolean } }) =>
+        accounts.filter((account) =>
+          where.orgId === 'org-a' &&
+          where.id.in.includes(account.id) &&
+          (where.isActive === undefined || account.isActive === where.isActive));
+      return {
+        ...makeTx(),
+        finAccount: {
+          findMany: vi.fn(async (args: Parameters<typeof matching>[0]) => matching(args)),
+          count: vi.fn(async (args: Parameters<typeof matching>[0]) => matching(args).length),
+        },
+      };
+    }
+    const accounts = [
+      { id: 'cash', code: '1000', name: 'Cash', isActive: true },
+      { id: 'old-bank', code: '1010', name: 'Old Bank', isActive: false },
+    ];
+
+    beforeEach(async () => {
+      const actual = await vi.importActual<typeof import('@/shared/db/erp')>('@/shared/db/erp');
+      helpers.assertAccounts.mockImplementation(actual.assertAccounts);
+    });
+    afterEach(() => helpers.assertAccounts.mockReset());
+
+    it('reports an inactive account as inactive, by name, not as foreign', async () => {
+      const tx = txWithAccounts(accounts);
+
+      await expect(postJournal(tx as never, {
+        orgId: 'org-a',
+        createdBy: 'user-a',
+        description: 'Transfer',
+        lines: [{ accountId: 'old-bank', debit: 10 }, { accountId: 'cash', credit: 10 }],
+      })).rejects.toMatchObject({ code: 'CONFLICT', message: 'Account 1010 Old Bank is inactive' });
+      expect(tx.finJournal.create).not.toHaveBeenCalled();
+    });
+
+    it('still refuses an account of another organization', async () => {
+      const tx = txWithAccounts(accounts);
+
+      await expect(postJournal(tx as never, {
+        orgId: 'org-a',
+        createdBy: 'user-a',
+        description: 'Transfer',
+        lines: [{ accountId: 'foreign', debit: 10 }, { accountId: 'old-bank', credit: 10 }],
+      })).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'One or more accounts do not belong to this organization' });
+    });
+
+    it('reverses a journal whose account was deactivated after it was posted', async () => {
+      const tx = txWithAccounts(accounts);
+      tx.finJournal.findFirst.mockResolvedValue({
+        id: 'payment-journal',
+        journalNumber: 'JE-000100',
+        status: 'POSTED',
+        date: new Date('2026-11-02T00:00:00.000Z'),
+        lines: [
+          { accountId: 'old-bank', debit: 100, credit: 0, description: 'Cash received' },
+          { accountId: 'cash', debit: 0, credit: 100, description: 'Other side' },
+        ],
+      });
+      tx.finJournal.create.mockResolvedValue({ id: 'reversal' });
+
+      await reverseJournal(tx as never, 'org-a', 'payment-journal', 'user-a', 'Chargeback');
+
+      expect(tx.finJournal.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({
+          reversalOfId: 'payment-journal',
+          lines: {
+            create: [
+              expect.objectContaining({ accountId: 'old-bank', debit: 0, credit: 100 }),
+              expect.objectContaining({ accountId: 'cash', debit: 100, credit: 0 }),
+            ],
+          },
+        }),
+      }));
+      expect(tx.finJournal.update).toHaveBeenCalledWith({
+        where: { id: 'payment-journal' },
+        data: { status: 'REVERSED', reversedAt: expect.any(Date) },
+      });
     });
   });
 });

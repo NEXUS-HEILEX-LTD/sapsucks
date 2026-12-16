@@ -105,7 +105,10 @@ export async function postJournal(
 ) {
   const lines = normalizePostingLines(input.lines);
   const { totalDebits, totalCredits } = journalTotals(lines);
-  await assertAccounts(tx, input.orgId, lines.map((line) => line.accountId));
+  // A reversal only undoes postings already made, so it may post to accounts deactivated since.
+  await assertAccounts(tx, input.orgId, lines.map((line) => line.accountId), {
+    allowInactive: Boolean(input.reversalOfId),
+  });
   const journalNumber = await nextDocumentNumber(tx, input.orgId, 'FIN_JOURNAL', 'JE');
   const status = input.status ?? 'POSTED';
   // Journal dates are calendar days; without one, use today in the organization's time zone.

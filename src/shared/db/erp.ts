@@ -150,12 +150,28 @@ export async function assertVendor(tx: TransactionClient, orgId: string, id: str
   return vendor;
 }
 
-export async function assertAccounts(tx: TransactionClient, orgId: string, ids: string[]) {
+/**
+ * Checks that the accounts belong to the organization and are active. A reversal passes
+ * `allowInactive`: it only undoes postings already made, so it may post to accounts deactivated
+ * since.
+ */
+export async function assertAccounts(
+  tx: TransactionClient,
+  orgId: string,
+  ids: string[],
+  options: { allowInactive?: boolean } = {}
+) {
   const uniqueIds = [...new Set(ids)];
-  const count = await tx.finAccount.count({
-    where: { id: { in: uniqueIds }, orgId, isActive: true },
+  const accounts = await tx.finAccount.findMany({
+    where: { id: { in: uniqueIds }, orgId },
+    select: { code: true, name: true, isActive: true },
+    orderBy: { code: 'asc' },
   });
-  if (count !== uniqueIds.length) {
+  if (accounts.length !== uniqueIds.length) {
     throw new DomainError('One or more accounts do not belong to this organization', 'NOT_FOUND');
+  }
+  const inactive = options.allowInactive ? undefined : accounts.find((account) => !account.isActive);
+  if (inactive) {
+    throw new DomainError(`Account ${inactive.code} ${inactive.name} is inactive`, 'CONFLICT');
   }
 }

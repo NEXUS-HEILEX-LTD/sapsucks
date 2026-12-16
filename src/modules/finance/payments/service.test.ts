@@ -603,5 +603,39 @@ describe('PaymentService', () => {
         date: new Date('2026-11-17T00:00:00.000Z'),
       }));
     });
+
+    it('refunds from another active cash account when one is chosen', async () => {
+      tx.finPayment.findFirst.mockResolvedValue(onAccount('CUSTOMER_PAYMENT'));
+      tx.finPayment.findUniqueOrThrow.mockResolvedValue(onAccount('CUSTOMER_PAYMENT'));
+      tx.finAccount.findFirst.mockResolvedValue({ id: 'bank-2' });
+
+      await service.refund(orgId, 'payment-1', { amount: 5, method: 'Check', accountId: 'bank-2' }, actorId);
+
+      expect(tx.finAccount.findFirst).toHaveBeenCalledWith({
+        where: { id: 'bank-2', orgId, isActive: true, type: 'ASSET', code: { startsWith: '10' } },
+        select: { id: true },
+      });
+      expect(posting.postJournal).toHaveBeenCalledWith(tx, expect.objectContaining({
+        lines: [
+          { accountId: 'ar', debit: 5, description: 'Customer credit refunded' },
+          { accountId: 'bank-2', credit: 5, description: 'Refund paid' },
+        ],
+      }));
+    });
+
+    it("names the payment's deactivated account instead of refunding through it", async () => {
+      tx.finPayment.findFirst.mockResolvedValue({
+        ...onAccount('CUSTOMER_PAYMENT'),
+        account: { id: 'cash', code: '1010', name: 'Old Bank', isActive: false },
+      });
+
+      await expect(service.refund(orgId, 'payment-1', { amount: 5, method: 'Check' }, actorId))
+        .rejects.toMatchObject({
+          code: 'CONFLICT',
+          message: "The payment's account 1010 Old Bank is inactive; choose an active cash or bank account for the refund",
+        });
+      expect(tx.finPaymentRefund.create).not.toHaveBeenCalled();
+      expect(posting.postJournal).not.toHaveBeenCalled();
+    });
   });
 });

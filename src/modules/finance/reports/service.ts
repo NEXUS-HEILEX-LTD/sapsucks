@@ -467,7 +467,12 @@ export class ReportsService {
     };
   }
 
-  /** On-hand stock rows (zero quantities omitted) valued at moving-average cost. */
+  /**
+   * On-hand stock rows (zero quantities omitted) valued at moving-average cost. Row values are
+   * exact (quantity x cost, unrounded) and the total is their sum rounded once to cents, as in
+   * reconciliation, the valuation adjustment and the dashboard: rounding each row first could
+   * total cents more or less than those figures.
+   */
   async inventoryValuation(orgId: string) {
     const stock = await db.invStock.findMany({
       where: { orgId, quantity: { gt: 0 } },
@@ -483,9 +488,9 @@ export class ReportsService {
     });
     const rows = stock.map((row) => ({
       ...row,
-      value: roundMoney(row.quantity.times(row.product.cost)),
+      value: row.quantity.times(row.product.cost),
     }));
-    return { rows, totalValue: sumDecimals(rows.map((row) => row.value)) };
+    return { rows, totalValue: roundMoney(sumDecimals(rows.map((row) => row.value))) };
   }
 
   /**

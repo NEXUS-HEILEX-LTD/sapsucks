@@ -301,8 +301,21 @@ describe('ReportsService', () => {
     expect(db.invStock.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { orgId: 'org-a', quantity: { gt: 0 } },
     }));
-    expect(result.rows.map((row) => row.value)).toEqual([59.99, 20]);
+    expect(result.rows.map((row) => row.value)).toEqual([59.985, 20]);
     expect(result.totalValue).toEqual(79.99);
+  });
+
+  it('totals inventory value like the ledger figures: the exact row values, rounded once', async () => {
+    vi.mocked(db.invStock.findMany).mockResolvedValue(prismaDecimals([
+      { id: 'stock-1', quantity: 1, product: { cost: 0.005 }, warehouse: {} },
+      { id: 'stock-2', quantity: 1, product: { cost: 0.005 }, warehouse: {} },
+    ]) as never);
+
+    const result = await new ReportsService().inventoryValuation('org-a');
+
+    // Reconciliation, the valuation adjustment and the dashboard all round the sum: 0.01, not 0.02.
+    expect(result.rows.map((row) => row.value)).toEqual([0.005, 0.005]);
+    expect(result.totalValue).toEqual(0.01);
   });
 
   it('nets ledger-backed output and input tax and details it by rate', async () => {

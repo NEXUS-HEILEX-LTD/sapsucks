@@ -244,4 +244,38 @@ describe('finance posting engine', () => {
     ).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(tx.finJournal.create).not.toHaveBeenCalled();
   });
+
+  describe('reversal date', () => {
+    const postedJournal = (date: string) => ({
+      id: 'journal-1',
+      journalNumber: 'JE-000100',
+      status: 'POSTED',
+      date: new Date(date),
+      lines: [
+        { accountId: 'ar', debit: 0, credit: 100, description: null },
+        { accountId: 'cash', debit: 100, credit: 0, description: null },
+      ],
+    });
+
+    it('dates the reversal of a future-dated journal on its own date, never before it', async () => {
+      // A post-dated cheque dated 5 January 2027, stopped on 17 November 2026 (today).
+      const tx = makeTx();
+      tx.finJournal.findFirst.mockResolvedValue(postedJournal('2027-01-05T00:00:00.000Z'));
+      tx.finJournal.create.mockResolvedValue({ id: 'journal-2' });
+
+      await reverseJournal(tx as never, 'org-a', 'journal-1', 'user-a', 'Cheque stopped');
+
+      expect(tx.finJournal.create.mock.calls[0][0].data.date).toEqual(new Date('2027-01-05T00:00:00.000Z'));
+    });
+
+    it('dates the reversal of an earlier journal today', async () => {
+      const tx = makeTx();
+      tx.finJournal.findFirst.mockResolvedValue(postedJournal('2026-08-27T00:00:00.000Z'));
+      tx.finJournal.create.mockResolvedValue({ id: 'journal-2' });
+
+      await reverseJournal(tx as never, 'org-a', 'journal-1', 'user-a', 'Duplicate');
+
+      expect(tx.finJournal.create.mock.calls[0][0].data.date).toEqual(new Date('2026-11-17T00:00:00.000Z'));
+    });
+  });
 });

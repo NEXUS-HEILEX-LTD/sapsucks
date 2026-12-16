@@ -164,9 +164,13 @@ export async function reverseJournal(
   });
   if (!original) throw new DomainError('Journal not found', 'NOT_FOUND');
   if (original.status !== 'POSTED') throw new DomainError('Only posted journals can be reversed', 'CONFLICT');
+  // Dated today, but never before the original: a future-dated original (a post-dated cheque, a
+  // bill dated next month) is reversed on its own date, so no period shows the reversal without it.
+  const today = await businessDateFor(tx, orgId);
   const reversal = await postJournal(tx, {
     orgId,
     createdBy,
+    date: original.date > today ? original.date : today,
     description: `Reversal of ${original.journalNumber}: ${reason}`,
     referenceType: 'JOURNAL_REVERSAL',
     referenceId: original.id,

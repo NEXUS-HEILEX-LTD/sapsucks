@@ -8,6 +8,7 @@ import {
 } from '../stock/operations';
 import { postInventoryAdjustmentJournal } from '../accounting';
 import { writeAudit } from '@/shared/db/erp';
+import { roundUnit } from '@/shared/money';
 
 type AdjustmentReason =
   | 'CYCLE_COUNT'
@@ -57,6 +58,10 @@ export class AdjustmentService {
     ) {
       throw new DomainError('New quantity must be zero or greater');
     }
+    // Stock is kept to four decimals: count, move and value exactly what is stored.
+    const targetByProduct = new Map(
+      input.lines.map((line) => [line.productId, roundUnit(line.newQuantity)])
+    );
 
     return db.$transaction(async (tx) => {
       const user = await tx.user.findFirst({
@@ -100,7 +105,7 @@ export class AdjustmentService {
       );
 
       for (const line of input.lines) {
-        const target = decimal(line.newQuantity);
+        const target = targetByProduct.get(line.productId)!;
         const reserved = stockByProduct.get(line.productId)?.reserved ?? decimal(0);
         if (target.lessThan(reserved)) {
           throw new DomainError(
@@ -122,7 +127,7 @@ export class AdjustmentService {
               productId: line.productId,
               oldQty:
                 stockByProduct.get(line.productId)?.quantity ?? decimal(0),
-              newQty: decimal(line.newQuantity),
+              newQty: targetByProduct.get(line.productId)!,
             })),
           },
         },
@@ -136,7 +141,7 @@ export class AdjustmentService {
       for (const line of input.lines) {
         const oldQuantity =
           stockByProduct.get(line.productId)?.quantity ?? decimal(0);
-        const delta = decimal(line.newQuantity).minus(oldQuantity);
+        const delta = targetByProduct.get(line.productId)!.minus(oldQuantity);
         if (delta.isZero()) continue;
         valuedDeltas.push({
           productId: line.productId,

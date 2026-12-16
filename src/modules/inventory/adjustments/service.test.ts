@@ -133,6 +133,31 @@ describe('AdjustmentService', () => {
     );
   });
 
+  it('counts the new quantity to the four decimals stock is kept in', async () => {
+    await service.create('org-1', 'user-1', {
+      warehouseId: 'warehouse-1',
+      reason: 'CYCLE_COUNT',
+      lines: [{ productId: 'product-1', newQuantity: 7.00005 }],
+    });
+
+    const line = mocks.tx.invAdjustment.create.mock.calls[0][0].data.lines.create[0];
+    expect(line.newQty.toString()).toBe('7.0001');
+    const delta = inventoryMocks.applyOnHandDelta.mock.calls[0][1].delta;
+    expect(delta.toString()).toBe('-2.9999');
+  });
+
+  it('moves no stock for a count that differs by less than 0.0001', async () => {
+    // Unrounded, the 0.00004 movement was stored as 0 and broke inv_movements_nonzero (a 500).
+    await service.create('org-1', 'user-1', {
+      warehouseId: 'warehouse-1',
+      reason: 'CYCLE_COUNT',
+      lines: [{ productId: 'product-1', newQuantity: 10.00004 }],
+    });
+
+    expect(inventoryMocks.applyOnHandDelta).not.toHaveBeenCalled();
+    const line = mocks.tx.invAdjustment.create.mock.calls[0][0].data.lines.create[0];
+    expect(line.newQty.toString()).toBe('10');
+  });
   it('does not allow an adjustment below reserved quantity', async () => {
     await expect(
       service.create('org-1', 'user-1', {

@@ -1,11 +1,11 @@
 import { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
+import { roundUnit } from '@/shared/money';
 import {
   applyOnHandDelta,
   assertInventoryOwnership,
   assertPositiveQuantity,
-  decimal,
   type StockMovementKind,
 } from './operations';
 import { postInventoryAdjustmentJournal } from '../accounting';
@@ -86,7 +86,11 @@ export class StockService {
       throw new DomainError(`${input.type} quantity must be greater than zero`);
     }
 
-    const requested = decimal(input.quantity);
+    // Stock is kept to four decimals: move and value exactly what is stored, never zero.
+    const requested = roundUnit(input.quantity);
+    if (requested.isZero()) {
+      throw new DomainError('Quantity must be non-zero at four decimal places');
+    }
     const delta = input.type === 'OUT' ? requested.negated() : requested;
     const referenceId = input.referenceId ?? crypto.randomUUID();
     const referenceType = 'STOCK_ADJUSTMENT';
@@ -253,7 +257,9 @@ export class StockService {
   }
 
   async transfer(orgId: string, input: TransferInput) {
-    const amount = assertPositiveQuantity(input.quantity);
+    // Stock is kept to four decimals: move exactly what is stored, never zero.
+    const amount = roundUnit(assertPositiveQuantity(input.quantity));
+    if (amount.isZero()) throw new DomainError('Quantity must be at least 0.0001');
     if (input.fromWarehouseId === input.toWarehouseId) {
       throw new DomainError('Cannot transfer to the same warehouse');
     }

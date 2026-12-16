@@ -49,6 +49,7 @@ vi.mock('@/shared/db/erp', () => ({
   writeAudit: accountingMocks.writeAudit,
 }));
 
+import { DomainError } from '@/shared/domain';
 import { StockService } from './service';
 
 const d = (value: number) => new Prisma.Decimal(value);
@@ -143,6 +144,77 @@ describe('StockService', () => {
         action: 'ADJUST',
       })
     );
+  });
+
+  it('adjusts by the quantity rounded to the four decimals stock is kept in', async () => {
+    mocks.tx.invStock.findUnique.mockResolvedValue({
+      quantity: d(10),
+      reserved: d(0),
+      available: d(10),
+    });
+    mocks.tx.invStock.upsert.mockResolvedValue({ id: 'stock-1', quantity: d(11.0001) });
+
+    await service.adjustStock(orgId, 'user-1', {
+      warehouseId,
+      productId,
+      quantity: 1.00005,
+      type: 'IN',
+    });
+
+    // Unrounded, PostgreSQL rounded the stock and the movement columns independently.
+    const movement = mocks.tx.invMovement.create.mock.calls[0][0].data;
+    expect(movement.quantity.toString()).toBe('1.0001');
+    expect(movement.quantityAfter.toString()).toBe('11.0001');
+    expect(mocks.tx.invStock.upsert.mock.calls[0][0].update.quantity.toString()).toBe('11.0001');
+    const valued = accountingMocks.postInventoryAdjustmentJournal.mock.calls[0][1].values[0];
+    expect(valued.delta.toString()).toBe('1.0001');
+  });
+
+  it('refuses an adjustment that rounds to zero', async () => {
+    await expect(
+      service.adjustStock(orgId, 'user-1', {
+        warehouseId,
+        productId,
+        quantity: -0.00004,
+        type: 'ADJUSTMENT',
+      })
+    ).rejects.toThrow(new DomainError('Quantity must be non-zero at four decimal places'));
+
+    expect(mocks.tx.invStock.upsert).not.toHaveBeenCalled();
+    expect(mocks.tx.invMovement.create).not.toHaveBeenCalled();
+  });
+
+  it('transfers the quantity rounded to four decimals, and refuses one that rounds to zero', async () => {
+    mocks.tx.invWarehouse.findMany.mockResolvedValue([
+      { id: 'warehouse-1' },
+      { id: 'warehouse-2' },
+    ]);
+    mocks.tx.invStock.findUnique
+      .mockResolvedValueOnce({ quantity: d(10), reserved: d(0), available: d(10) })
+      .mockResolvedValueOnce(null);
+    mocks.tx.invStock.upsert.mockResolvedValue({});
+
+    await service.transfer(orgId, {
+      fromWarehouseId: 'warehouse-1',
+      toWarehouseId: 'warehouse-2',
+      productId,
+      quantity: 2.00005,
+    });
+
+    expect(
+      mocks.tx.invMovement.create.mock.calls.map(([call]) => call.data.quantity.toString())
+    ).toEqual(['-2.0001', '2.0001']);
+
+    vi.clearAllMocks();
+    await expect(
+      service.transfer(orgId, {
+        fromWarehouseId: 'warehouse-1',
+        toWarehouseId: 'warehouse-2',
+        productId,
+        quantity: 0.00004,
+      })
+    ).rejects.toThrow('Quantity must be at least 0.0001');
+    expect(mocks.tx.invMovement.create).not.toHaveBeenCalled();
   });
 
   it('rejects a cross-tenant or inactive product before changing stock', async () => {

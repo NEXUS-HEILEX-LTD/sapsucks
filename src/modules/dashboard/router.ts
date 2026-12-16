@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { getEffectivePermissions, hasPermission } from '@/core/permissions';
 import { db } from '@/shared/db/client';
-import { roundMoney, toDecimal, type Decimal } from '@/shared/money';
+import { roundMoney, sumDecimals, toDecimal, type Decimal } from '@/shared/money';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 import { businessDateFor } from '@/shared/db/erp';
 import { endOfDayInTimeZone, organizationTimeZone, startOfDayInTimeZone } from '@/shared/business-date';
@@ -20,15 +20,27 @@ async function inventoryValue(orgId: string): Promise<Decimal> {
   return roundMoney(row?.value ?? 0);
 }
 
-/** Net sales of issued invoices per issue month (YYYY-MM), oldest first. */
+const LEDGER_STATUSES: Array<'POSTED' | 'REVERSED'> = ['POSTED', 'REVERSED'];
+
+/**
+ * Net sales per month (YYYY-MM), oldest first: sales revenue (4000) in the ledger, as in the
+ * profit and loss and the sales summary. An invoice counts in the month it was issued and its
+ * cancellation (a reversal journal) subtracts in the month it was cancelled, so a later
+ * cancellation never rewrites an earlier month.
+ */
 async function monthlyNetSales(orgId: string, fromDate?: Date, toDate?: Date) {
   const rows = await db.$queryRaw<Array<{ month: string; value: Prisma.Decimal }>>(Prisma.sql`
-    SELECT to_char(date_trunc('month', "issue_date"), 'YYYY-MM') AS "month", SUM("subtotal") AS "value"
-    FROM "sales_invoices"
-    WHERE "org_id" = ${orgId}
-      AND "status" NOT IN ('DRAFT', 'CANCELLED')
-      ${fromDate ? Prisma.sql`AND "issue_date" >= CAST(${fromDate.toISOString()} AS timestamptz) AT TIME ZONE 'UTC'` : Prisma.empty}
-      ${toDate ? Prisma.sql`AND "issue_date" <= CAST(${toDate.toISOString()} AS timestamptz) AT TIME ZONE 'UTC'` : Prisma.empty}
+    SELECT to_char(date_trunc('month', journal."date"::timestamp), 'YYYY-MM') AS "month",
+      SUM(line."credit" - line."debit") AS "value"
+    FROM "fin_journal_lines" AS line
+    JOIN "fin_journals" AS journal ON journal."id" = line."journal_id"
+    JOIN "fin_accounts" AS account ON account."id" = line."account_id"
+    WHERE journal."org_id" = ${orgId}
+      AND account."org_id" = ${orgId}
+      AND account."code" = '4000'
+      AND journal."status" IN ('POSTED', 'REVERSED')
+      ${fromDate ? Prisma.sql`AND journal."date" >= CAST(${fromDate.toISOString()} AS timestamptz) AT TIME ZONE 'UTC'` : Prisma.empty}
+      ${toDate ? Prisma.sql`AND journal."date" <= CAST(${toDate.toISOString()} AS timestamptz) AT TIME ZONE 'UTC'` : Prisma.empty}
     GROUP BY 1
     ORDER BY 1
   `);
@@ -91,13 +103,16 @@ export const dashboardRouter = createTRPCRouter({
             ...(input.toDate ? { lte: endOfDayInTimeZone(input.toDate, timeZone) } : {}),
           }
         : undefined;
-      const issuedInvoices: Prisma.SalesInvoiceWhereInput = {
+      // As in the reports, a document or payment counts on its own date and its cancellation,
+      // reversal or refund on theirs (journal dates), so later events never rewrite a period.
+      const periodJournals: Prisma.FinJournalWhereInput = {
         orgId,
-        status: { notIn: ['DRAFT', 'CANCELLED'] },
-        ...(date ? { issueDate: date } : {}),
+        status: { in: LEDGER_STATUSES },
+        ...(date ? { date } : {}),
       };
       const [
-        invoiceTotals,
+        issuedInvoices,
+        cancelledInvoices,
         revenueTrend,
         overdueInvoices,
         orderCount,
@@ -115,8 +130,11 @@ export const dashboardRouter = createTRPCRouter({
         stockValue,
       ] = await Promise.all([
         canReadInvoices
-          ? db.salesInvoice.aggregate({ where: issuedInvoices, _sum: { subtotal: true }, _count: { _all: true } })
-          : Promise.resolve({ _sum: { subtotal: null }, _count: { _all: 0 } }),
+          ? db.finJournal.count({ where: { ...periodJournals, referenceType: 'SALES_INVOICE' } })
+          : Promise.resolve(0),
+        canReadInvoices
+          ? db.finJournal.count({ where: { ...periodJournals, reversalOf: { referenceType: 'SALES_INVOICE' } } })
+          : Promise.resolve(0),
         canReadInvoices ? monthlyNetSales(orgId, input.fromDate, input.toDate) : Promise.resolve([]),
         canReadInvoices
           ? db.salesInvoice.count({ where: { orgId, status: 'OVERDUE' } })
@@ -136,15 +154,21 @@ export const dashboardRouter = createTRPCRouter({
         canReadProducts
           ? db.invProduct.count({ where: { orgId, deletedAt: null, isActive: true } })
           : Promise.resolve(0),
-        canReadPayments ? db.finPayment.aggregate({
+        // Customer receipts credit receivables (1100); their reversals and refunds debit it. Of the
+        // payment journals, only customer ones touch 1100 (vendor ones post to payables).
+        canReadPayments ? db.finJournalLine.aggregate({
           where: {
-            orgId,
-            type: 'CUSTOMER_PAYMENT',
-            reversedAt: null,
-            ...(date ? { date } : {}),
+            account: { orgId, code: '1100' },
+            journal: {
+              ...periodJournals,
+              OR: [
+                { referenceType: { in: ['FIN_PAYMENT', 'FIN_PAYMENT_REFUND'] } },
+                { reversalOf: { referenceType: 'FIN_PAYMENT' } },
+              ],
+            },
           },
-          _sum: { amount: true },
-        }) : Promise.resolve({ _sum: { amount: null } }),
+          _sum: { debit: true, credit: true },
+        }) : Promise.resolve({ _sum: { debit: null, credit: null } }),
         canReadReceivables
           ? db.finArEntry.aggregate({ where: { orgId, balance: { gt: 0 } }, _sum: { balance: true } })
           : Promise.resolve({ _sum: { balance: null } }),
@@ -164,9 +188,12 @@ export const dashboardRouter = createTRPCRouter({
         canReadStock ? inventoryValue(orgId) : Promise.resolve(toDecimal(0)),
       ]);
       return {
-        netSales: canReadInvoices ? toDecimal(invoiceTotals._sum.subtotal) : null,
-        cashCollected: canReadPayments ? toDecimal(customerPayments._sum.amount) : null,
-        invoiceCount: canReadInvoices ? invoiceTotals._count._all : null,
+        netSales: canReadInvoices ? sumDecimals(revenueTrend.map((month) => month.value)) : null,
+        cashCollected: canReadPayments
+          ? toDecimal(customerPayments._sum.credit).minus(toDecimal(customerPayments._sum.debit))
+          : null,
+        // Issued less cancelled in the period.
+        invoiceCount: canReadInvoices ? issuedInvoices - cancelledInvoices : null,
         orderCount: canReadOrders ? orderCount : null,
         openOrderCount: canReadOrders ? openOrderCount : null,
         ordersToFulfill: canReadOrders ? openOrderCount : null,

@@ -5,12 +5,14 @@ vi.mock('@/shared/db/automatic-statuses', () => automaticStatuses);
 
 vi.mock('@/shared/db/client', () => ({
   db: {
-    salesInvoice: { findMany: vi.fn(), aggregate: vi.fn(), count: vi.fn() },
+    salesInvoice: { findMany: vi.fn(), count: vi.fn() },
     salesOrder: { count: vi.fn() },
     salesQuote: { count: vi.fn() },
     salesCustomer: { count: vi.fn() },
     invProduct: { count: vi.fn() },
     finPayment: { aggregate: vi.fn() },
+    finJournal: { count: vi.fn() },
+    finJournalLine: { aggregate: vi.fn() },
     finArEntry: { aggregate: vi.fn() },
     finApEntry: { aggregate: vi.fn(), count: vi.fn() },
     purOrder: { count: vi.fn() },
@@ -60,13 +62,13 @@ function context(role: string, permissions: string[] = []): Context {
 describe('dashboardRouter.summary', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(db.salesInvoice.aggregate).mockResolvedValue({ _sum: { subtotal: null }, _count: { _all: 0 } } as never);
     vi.mocked(db.salesInvoice.count).mockResolvedValue(0);
     vi.mocked(db.salesOrder.count).mockResolvedValue(0);
     vi.mocked(db.salesQuote.count).mockResolvedValue(0);
     vi.mocked(db.salesCustomer.count).mockResolvedValue(0);
     vi.mocked(db.invProduct.count).mockResolvedValue(4);
-    vi.mocked(db.finPayment.aggregate).mockResolvedValue(prismaDecimals({ _sum: { amount: null } } as never));
+    vi.mocked(db.finJournal.count).mockResolvedValue(0);
+    vi.mocked(db.finJournalLine.aggregate).mockResolvedValue({ _sum: { debit: null, credit: null } } as never);
     vi.mocked(db.finArEntry.aggregate).mockResolvedValue(prismaDecimals({ _sum: { balance: null } } as never));
     vi.mocked(db.finApEntry.aggregate).mockResolvedValue(prismaDecimals({ _sum: { balance: null } } as never));
     vi.mocked(db.finApEntry.count).mockResolvedValue(0);
@@ -89,10 +91,12 @@ describe('dashboardRouter.summary', () => {
       lowStockCount: 2,
       pendingPurchaseOrders: 3,
     });
-    expect(db.salesInvoice.aggregate).not.toHaveBeenCalled();
+    expect(db.finJournal.count).not.toHaveBeenCalled();
     expect(db.salesInvoice.count).not.toHaveBeenCalled();
     expect(db.salesOrder.count).not.toHaveBeenCalled();
-    expect(db.finPayment.aggregate).not.toHaveBeenCalled();
+    expect(db.finJournalLine.aggregate).not.toHaveBeenCalled();
+    expect(vi.mocked(db.$queryRaw).mock.calls.some(([query]) => (query as unknown as { sql: string }).sql.includes('date_trunc')))
+      .toBe(false);
     expect(db.finArEntry.aggregate).not.toHaveBeenCalled();
     expect(db.finApEntry.aggregate).not.toHaveBeenCalled();
     expect(db.finApEntry.count).not.toHaveBeenCalled();
@@ -102,16 +106,15 @@ describe('dashboardRouter.summary', () => {
   });
 
   it('returns tenant-scoped metrics to an administrator', async () => {
-    vi.mocked(db.salesInvoice.aggregate).mockResolvedValue({
-      _sum: { subtotal: new Prisma.Decimal(100) },
-      _count: { _all: 2 },
-    } as never);
+    // Two invoices issued in the period, none cancelled.
+    vi.mocked(db.finJournal.count).mockImplementation((async ({ where }: { where: { referenceType?: string } }) =>
+      where.referenceType === 'SALES_INVOICE' ? 2 : 0) as never);
     vi.mocked(db.salesInvoice.count).mockResolvedValue(1);
     rawResults({ lowStock: 2, stockValue: 60, trend: [{ month: '2026-08', value: 100 }] });
     vi.mocked(db.salesOrder.count).mockResolvedValueOnce(7).mockResolvedValueOnce(2);
     vi.mocked(db.salesQuote.count).mockResolvedValue(1);
     vi.mocked(db.salesCustomer.count).mockResolvedValue(5);
-    vi.mocked(db.finPayment.aggregate).mockResolvedValue(prismaDecimals({ _sum: { amount: 50 } } as never));
+    vi.mocked(db.finJournalLine.aggregate).mockResolvedValue(prismaDecimals({ _sum: { debit: 0, credit: 50 } } as never));
     vi.mocked(db.finArEntry.aggregate)
       .mockResolvedValueOnce(prismaDecimals({ _sum: { balance: 110 } } as never))
       .mockResolvedValueOnce(prismaDecimals({ _sum: { balance: 30 } } as never));
@@ -138,20 +141,76 @@ describe('dashboardRouter.summary', () => {
       overdueInvoices: 1,
       revenueTrend: [{ month: '2026-08', value: 100 }],
     });
-    expect(db.salesInvoice.aggregate).toHaveBeenCalledWith({
-      where: {
-        orgId: 'org-1',
-        status: { notIn: ['DRAFT', 'CANCELLED'] },
-        issueDate: { gte: new Date('2026-08-01T00:00:00.000Z'), lte: new Date('2026-08-31T23:59:59.000Z') },
-      },
-      _sum: { subtotal: true },
-      _count: { _all: true },
+    // Invoices count when issued and, negatively, when cancelled: neither rewrites the other's period.
+    const period = { gte: new Date('2026-08-01T00:00:00.000Z'), lte: new Date('2026-08-31T23:59:59.000Z') };
+    expect(db.finJournal.count).toHaveBeenCalledWith({
+      where: { orgId: 'org-1', status: { in: ['POSTED', 'REVERSED'] }, referenceType: 'SALES_INVOICE', date: period },
+    });
+    expect(db.finJournal.count).toHaveBeenCalledWith({
+      where: { orgId: 'org-1', status: { in: ['POSTED', 'REVERSED'] }, reversalOf: { referenceType: 'SALES_INVOICE' }, date: period },
     });
     // Overdue invoices are counted across all periods.
     expect(db.salesInvoice.count).toHaveBeenCalledWith({ where: { orgId: 'org-1', status: 'OVERDUE' } });
-    expect(db.finPayment.aggregate).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ orgId: 'org-1' }),
+    expect(db.finJournalLine.aggregate).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ account: { orgId: 'org-1', code: '1100' } }),
     }));
+  });
+
+  it('keeps an invoice in the month it was issued and subtracts its cancellation in the month it was cancelled', async () => {
+    // November: a 1,000 invoice. December: a 400 invoice, and the November invoice cancelled.
+    rawResults({ trend: [{ month: '2026-11', value: 1000 }, { month: '2026-12', value: -600 }] });
+    vi.mocked(db.finJournal.count).mockImplementation((async ({ where }: { where: { referenceType?: string } }) =>
+      where.referenceType === 'SALES_INVOICE' ? 2 : 1) as never);
+
+    const result = await createCaller(context('ADMIN')).summary({
+      fromDate: new Date('2026-11-01T00:00:00.000Z'),
+      toDate: new Date('2026-12-31T23:59:59.999Z'),
+    });
+
+    expect(result).toMatchObject({
+      netSales: 400,
+      invoiceCount: 1,
+      revenueTrend: [{ month: '2026-11', value: 1000 }, { month: '2026-12', value: -600 }],
+    });
+    // Net sales come from sales revenue (4000) in the ledger, as in the profit and loss and the
+    // sales summary, not from the invoices' current status.
+    const trend = vi.mocked(db.$queryRaw).mock.calls
+      .map(([call]) => call as unknown as { sql: string; values: unknown[] })
+      .find((call) => call.sql.includes('date_trunc'))!;
+    expect(trend.sql).toContain('FROM "fin_journal_lines" AS line');
+    expect(trend.sql).toContain('account."code" = \'4000\'');
+    expect(trend.sql).toContain('journal."status" IN (\'POSTED\', \'REVERSED\')');
+    expect(trend.sql).not.toContain('CANCELLED');
+    expect(trend.values).toEqual(['org-1', 'org-1', '2026-11-01T00:00:00.000Z', '2026-12-31T23:59:59.999Z']);
+  });
+
+  it('counts payments on their date and subtracts reversals and refunds on theirs', async () => {
+    // 150 received; 30 of it reversed or refunded within the period.
+    vi.mocked(db.finJournalLine.aggregate).mockResolvedValue(prismaDecimals({ _sum: { debit: 30, credit: 150 } } as never));
+
+    const result = await createCaller(context('ADMIN')).summary({
+      fromDate: new Date('2026-12-01T00:00:00.000Z'),
+      toDate: new Date('2026-12-31T23:59:59.999Z'),
+    });
+
+    expect(result.cashCollected).toEqual(120);
+    // Customer receipts, their reversals and refunds are the payment journals that touch receivables.
+    expect(db.finJournalLine.aggregate).toHaveBeenCalledWith({
+      where: {
+        account: { orgId: 'org-1', code: '1100' },
+        journal: {
+          orgId: 'org-1',
+          status: { in: ['POSTED', 'REVERSED'] },
+          date: { gte: new Date('2026-12-01T00:00:00.000Z'), lte: new Date('2026-12-31T23:59:59.999Z') },
+          OR: [
+            { referenceType: { in: ['FIN_PAYMENT', 'FIN_PAYMENT_REFUND'] } },
+            { reversalOf: { referenceType: 'FIN_PAYMENT' } },
+          ],
+        },
+      },
+      _sum: { debit: true, credit: true },
+    });
+    expect(db.finPayment.aggregate).not.toHaveBeenCalled();
   });
 
   it('applies automatic document statuses before counting', async () => {

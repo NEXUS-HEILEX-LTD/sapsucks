@@ -15,11 +15,15 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],
+      // The business modules and shared helpers are where most defects have been found; measure
+      // them too, so a coverage drop there fails the build.
       include: [
         'src/core/auth/**/*.ts',
         'src/core/permissions/**/*.ts',
         'src/core/security/**/*.ts',
         'src/server/trpc/**/*.ts',
+        'src/modules/**/*.ts',
+        'src/shared/**/*.ts',
       ],
       exclude: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
       thresholds: {

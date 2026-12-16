@@ -38,7 +38,7 @@ const mocks = vi.hoisted(() => {
     purOrderLine: { update: vi.fn() },
     invProduct: { findMany: vi.fn(), update: vi.fn() },
     invStock: { findMany: vi.fn() },
-    invMovement: { findFirst: vi.fn() },
+    invMovement: { findFirst: vi.fn(), aggregate: vi.fn() },
     finJournal: { findUnique: vi.fn() },
   };
   return {
@@ -137,6 +137,7 @@ describe('ReceiptService', () => {
       ])
     );
     mocks.tx.invMovement.findFirst.mockResolvedValue(null);
+    mocks.tx.invMovement.aggregate.mockResolvedValue({ _sum: { quantity: null } });
   });
 
   it('values each received line in cents, as a bill for the same lines will', async () => {
@@ -389,14 +390,71 @@ describe('ReceiptService', () => {
     mocks.tx.invStock.findMany.mockResolvedValue([
       { productId: 'product-1', quantity: d(19), reserved: d(0) },
     ]);
+    // A later shipment of 2 units that was not reversed.
     mocks.tx.invMovement.findFirst.mockResolvedValue({ id: 'sale-movement' });
+    mocks.tx.invMovement.aggregate.mockResolvedValue({ _sum: { quantity: d(-2) } });
     mocks.tx.finJournal.findUnique.mockResolvedValue({ id: 'journal-1' });
 
     await expect(
       service.reverse('org-1', 'user-1', 'receipt-1', 'Wrong receipt')
-    ).rejects.toThrow('later valued stock movement');
+    ).rejects.toMatchObject({
+      message: 'Later stock movements of this product must be reversed first',
+      code: 'CONFLICT',
+    });
     expect(inventoryMocks.applyOnHandDelta).not.toHaveBeenCalled();
     expect(accountingMocks.reverseJournal).not.toHaveBeenCalled();
+  });
+
+  it('reverses an earlier receipt once the later movements of its product are reversed', async () => {
+    mocks.tx.purReceipt.findFirst
+      .mockResolvedValueOnce(reversibleReceipt)
+      .mockResolvedValueOnce({ id: 'receipt-1' });
+    mocks.tx.invProduct.findMany.mockResolvedValue([
+      { id: 'product-1', cost: d(9.6842) },
+    ]);
+    mocks.tx.invStock.findMany.mockResolvedValue([
+      { productId: 'product-1', quantity: d(19), reserved: d(0) },
+    ]);
+    mocks.tx.finJournal.findUnique.mockResolvedValue({ id: 'journal-1' });
+    mocks.tx.purReceipt.findUniqueOrThrow.mockResolvedValue({ id: 'receipt-1' });
+    // Receipt 2 of the same product came later and was reversed. Its receipt and reversal
+    // movements still exist, which used to block this reversal for good, but they net to zero,
+    // so restoring receipt 1's cost snapshot is exact again.
+    mocks.tx.invMovement.findFirst.mockResolvedValue({ id: 'receipt-2-in' });
+    mocks.tx.invMovement.aggregate.mockResolvedValue({ _sum: { quantity: d(0) } });
+
+    await service.reverse('org-1', 'user-1', 'receipt-1', 'Wrong supplier');
+
+    // Valued movements of every warehouse count; transfers only move stock between them.
+    expect(mocks.tx.invMovement.aggregate).toHaveBeenCalledWith({
+      where: {
+        orgId: 'org-1',
+        productId: 'product-1',
+        createdAt: { gt: reversibleReceipt.createdAt },
+        type: { in: ['IN', 'OUT', 'ADJUSTMENT'] },
+        NOT: { referenceType: 'PURCHASE_RECEIPT', referenceId: 'receipt-1' },
+      },
+      _sum: { quantity: true },
+    });
+    expect(mocks.tx.purOrderLine.update).toHaveBeenCalledWith({
+      where: { id: 'line-1' },
+      data: { quantityReceived: d(2) },
+    });
+    expect(inventoryMocks.applyOnHandDelta).toHaveBeenCalledWith(
+      mocks.tx,
+      expect.objectContaining({ productId: 'product-1', delta: d(-3), type: 'OUT' })
+    );
+    expect(mocks.tx.invProduct.update).toHaveBeenCalledWith({
+      where: { id: 'product-1', orgId: 'org-1' },
+      data: { cost: d(10) },
+    });
+    expect(accountingMocks.reverseJournal).toHaveBeenCalledWith(
+      mocks.tx,
+      'org-1',
+      'journal-1',
+      'user-1',
+      'Purchase receipt reversed: Wrong supplier'
+    );
   });
 
   it('dates a receipt without a received date on the organization\'s calendar day', async () => {

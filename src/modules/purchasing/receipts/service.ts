@@ -416,7 +416,7 @@ export class ReceiptService {
 
       const stockByProduct = new Map(stockRows.map((stock) => [stock.productId, stock]));
       for (const productId of productIds) {
-        const [latestReceipt, laterValuedMovement] = await Promise.all([
+        const [latestReceipt, laterMovements] = await Promise.all([
           tx.purReceipt.findFirst({
             where: {
               orgId,
@@ -426,7 +426,11 @@ export class ReceiptService {
             orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             select: { id: true },
           }),
-          tx.invMovement.findFirst({
+          // Later movements that changed the product's stock, in every warehouse (transfers only
+          // move it between warehouses). Movements that were reversed themselves, such as a later
+          // receipt or shipment and its reversal, net to zero; then the stock is what this receipt
+          // left, and restoring its cost snapshot is exact.
+          tx.invMovement.aggregate({
             where: {
               orgId,
               productId,
@@ -437,7 +441,7 @@ export class ReceiptService {
                 referenceId: receipt.id,
               },
             },
-            select: { id: true },
+            _sum: { quantity: true },
           }),
         ]);
         if (latestReceipt?.id !== receipt.id) {
@@ -446,9 +450,9 @@ export class ReceiptService {
             'CONFLICT'
           );
         }
-        if (laterValuedMovement) {
+        if (!(laterMovements._sum.quantity ?? decimal(0)).isZero()) {
           throw new DomainError(
-            'A later valued stock movement exists for this product; reverse it first',
+            'Later stock movements of this product must be reversed first',
             'CONFLICT'
           );
         }

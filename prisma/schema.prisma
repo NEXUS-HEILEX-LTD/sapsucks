@@ -688,7 +688,8 @@ model PurBill {
   apEntries           FinApEntry[]
   paymentApplications FinPaymentApplication[]
 
-  @@unique([orgId, billNumber])
+  // The bill number is the vendor's own invoice number, so two vendors may use the same one.
+  @@unique([orgId, vendorId, billNumber])
   @@index([orgId, status])
   @@map("pur_bills")
 }

@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => {
     transaction: vi.fn(async (callback: (value: typeof tx) => unknown) =>
       callback(tx)
     ),
+    findMany: vi.fn(),
+    count: vi.fn(),
   };
 });
 
@@ -36,7 +38,14 @@ const automaticStatuses = vi.hoisted(() => ({ refreshAutomaticStatuses: vi.fn(as
 vi.mock('@/shared/db/automatic-statuses', () => automaticStatuses);
 
 vi.mock('@/shared/db/client', () => ({
-  db: { $transaction: mocks.transaction, purBill: { findUnique: mocks.tx.purBill.findUnique } },
+  db: {
+    $transaction: mocks.transaction,
+    purBill: {
+      findUnique: mocks.tx.purBill.findUnique,
+      findMany: mocks.findMany,
+      count: mocks.count,
+    },
+  },
 }));
 
 vi.mock('@/modules/finance/posting', () => ({
@@ -84,6 +93,7 @@ describe('BillService', () => {
     mocks.tx.purOrder.findUnique.mockResolvedValue(receivedOrder());
     mocks.tx.purOrderLine.update.mockResolvedValue({});
     mocks.tx.purOrderLine.updateMany.mockResolvedValue({ count: 1 });
+    mocks.tx.purBill.findUnique.mockResolvedValue(null);
     mocks.tx.purBill.create.mockResolvedValue({
       id: 'bill-1',
       billNumber: 'B-100',
@@ -245,6 +255,62 @@ describe('BillService', () => {
         action: 'CREATE',
       })
     );
+  });
+
+  it('refuses a bill number the vendor has already used', async () => {
+    mocks.tx.purBill.findUnique.mockResolvedValue({ id: 'bill-0' });
+
+    await expect(
+      service.create(
+        'org-1',
+        {
+          vendorId: 'vendor-1',
+          orderId: 'po-1',
+          billNumber: ' INV-1001 ',
+          dueDate: new Date('2099-01-31'),
+          lines: [{ orderLineId: 'order-line-1', quantity: 1, unitCost: 10 }],
+        },
+        'actor-1'
+      )
+    ).rejects.toMatchObject({
+      message: 'This vendor already has a bill numbered INV-1001',
+      code: 'CONFLICT',
+    });
+
+    // Bill numbers are the vendor's own invoice numbers: unique per vendor, not per organization.
+    expect(mocks.tx.purBill.findUnique).toHaveBeenCalledWith({
+      where: {
+        orgId_vendorId_billNumber: { orgId: 'org-1', vendorId: 'vendor-1', billNumber: 'INV-1001' },
+      },
+      select: { id: true },
+    });
+    expect(mocks.tx.purBill.create).not.toHaveBeenCalled();
+  });
+
+  it('looks a bill up by its vendor and number', async () => {
+    mocks.tx.purBill.findUnique.mockResolvedValue({ id: 'bill-1' });
+
+    await service.getByNumber('org-1', 'vendor-1', 'INV-1001');
+
+    expect(mocks.tx.purBill.findUnique).toHaveBeenCalledWith({
+      where: {
+        orgId_vendorId_billNumber: { orgId: 'org-1', vendorId: 'vendor-1', billNumber: 'INV-1001' },
+      },
+      include: expect.any(Object),
+    });
+  });
+
+  it('breaks due-date ties by id, since vendors can share bill numbers', async () => {
+    mocks.findMany.mockResolvedValue([]);
+    mocks.count.mockResolvedValue(0);
+
+    await service.list('org-1', { page: 2, pageSize: 10, sort: 'dueDate' });
+
+    expect(mocks.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [{ dueDate: 'asc' }, { billNumber: 'asc' }, { id: 'asc' }],
+      skip: 10,
+      take: 10,
+    }));
   });
 
   it('rejects billing more than the received-unbilled PO quantity', async () => {

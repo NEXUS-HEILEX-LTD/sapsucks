@@ -89,13 +89,14 @@ export class BillService {
       throw new DomainError('Due date cannot be before issue date');
     }
 
+    const billNumber = input.billNumber.trim();
     return db.$transaction(async (tx) => {
       // Bill dates are calendar days; the default issue date is today in the organization's zone.
       const issueDate = input.issueDate ? calendarDay(input.issueDate) : await businessDateFor(tx, orgId);
       if (dueDate < issueDate) {
         throw new DomainError('Due date cannot be before issue date');
       }
-      const [vendor, order] = await Promise.all([
+      const [vendor, order, duplicate] = await Promise.all([
         tx.purVendor.findFirst({
           where: {
             id: input.vendorId,
@@ -119,12 +120,22 @@ export class BillService {
             },
           },
         }),
+        // The bill number is the vendor's own invoice number, unique per vendor.
+        tx.purBill.findUnique({
+          where: {
+            orgId_vendorId_billNumber: { orgId, vendorId: input.vendorId, billNumber },
+          },
+          select: { id: true },
+        }),
       ]);
 
       if (!vendor) throw new DomainError('Vendor not found or inactive', 'NOT_FOUND');
       if (!order) throw new DomainError('Purchase order not found', 'NOT_FOUND');
       if (order.vendorId !== input.vendorId) {
         throw new DomainError('Bill vendor must match the purchase order vendor');
+      }
+      if (duplicate) {
+        throw new DomainError(`This vendor already has a bill numbered ${billNumber}`, 'CONFLICT');
       }
       if (!['PARTIAL', 'RECEIVED', 'CANCELLED'].includes(order.status)) {
         throw new DomainError(
@@ -187,7 +198,7 @@ export class BillService {
           orgId,
           vendorId: input.vendorId,
           orderId: order.id,
-          billNumber: input.billNumber.trim(),
+          billNumber,
           status: 'RECEIVED',
           subtotal,
           taxAmount,
@@ -306,10 +317,11 @@ export class BillService {
     return bill;
   }
 
-  async getByNumber(orgId: string, billNumber: string) {
+  /** Bill numbers are the vendors' own, so they identify a bill only together with its vendor. */
+  async getByNumber(orgId: string, vendorId: string, billNumber: string) {
     await refreshAutomaticStatuses(orgId);
     const bill = await db.purBill.findUnique({
-      where: { orgId_billNumber: { orgId, billNumber } },
+      where: { orgId_vendorId_billNumber: { orgId, vendorId, billNumber } },
       include: billInclude,
     });
     if (!bill) throw new DomainError('Bill not found', 'NOT_FOUND');
@@ -345,8 +357,9 @@ export class BillService {
           order: true,
           _count: { select: { lines: true, paymentApplications: true } },
         },
+        // Different vendors' bills can share a number: the id breaks the remaining ties.
         orderBy: sort === 'dueDate'
-          ? [{ dueDate: 'asc' }, { billNumber: 'asc' }]
+          ? [{ dueDate: 'asc' }, { billNumber: 'asc' }, { id: 'asc' }]
           : [{ issueDate: 'desc' }, { id: 'desc' }],
         skip: (page - 1) * pageSize,
         take: pageSize,

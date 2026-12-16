@@ -48,6 +48,17 @@ describe('billsRouter', () => {
     expect(mocks.create).toHaveBeenCalledWith(user.orgId, input, user.id);
   });
 
+  it('looks a bill number up within its vendor', async () => {
+    mocks.getByNumber.mockResolvedValue({ id: 'bill-1' });
+
+    await createCaller({ user }).purchasing.bills.getByNumber({
+      vendorId: 'vendor-1',
+      billNumber: 'INV-1001',
+    });
+
+    expect(mocks.getByNumber).toHaveBeenCalledWith(user.orgId, 'vendor-1', 'INV-1001');
+  });
+
   it('passes status changes through the tenant boundary', async () => {
     mocks.updateStatus.mockResolvedValue({ id: 'bill-1', status: 'OVERDUE' });
 

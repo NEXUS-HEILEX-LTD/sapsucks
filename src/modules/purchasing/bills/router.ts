@@ -44,9 +44,9 @@ export const billsRouter = createTRPCRouter({
     .query(({ ctx, input }) => billService.getById(ctx.user.orgId, input.id)),
 
   getByNumber: permissionProcedure('purchasing.bills.read')
-    .input(z.object({ billNumber: z.string().min(1) }))
+    .input(z.object({ vendorId: z.string().min(1), billNumber: z.string().min(1) }))
     .query(({ ctx, input }) =>
-      billService.getByNumber(ctx.user.orgId, input.billNumber)
+      billService.getByNumber(ctx.user.orgId, input.vendorId, input.billNumber)
     ),
 
   list: permissionProcedure('purchasing.bills.read')

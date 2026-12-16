@@ -560,5 +560,48 @@ describe('PaymentService', () => {
         .rejects.toThrow('exceeds the unapplied amount of 20.00');
       expect(tx.finPaymentRefund.create).not.toHaveBeenCalled();
     });
+
+    it('refuses a refund dated before its payment', async () => {
+      tx.finPayment.findFirst.mockResolvedValue(onAccount('CUSTOMER_PAYMENT'));
+
+      await expect(service.refund(
+        orgId,
+        'payment-1',
+        { amount: 5, method: 'Check', date: new Date('2026-08-26T00:00:00.000Z') },
+        actorId
+      )).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'A refund cannot be dated before its payment (2026-08-27)',
+      });
+      expect(tx.finPaymentRefund.create).not.toHaveBeenCalled();
+      expect(posting.postJournal).not.toHaveBeenCalled();
+    });
+
+    it('dates a refund of a post-dated payment on the payment date by default', async () => {
+      // Today is 17 November 2026; the cheque is dated 5 January 2027.
+      const postDated = { ...onAccount('CUSTOMER_PAYMENT'), date: new Date('2027-01-05T00:00:00.000Z') };
+      tx.finPayment.findFirst.mockResolvedValue(postDated);
+      tx.finPayment.findUniqueOrThrow.mockResolvedValue(postDated);
+
+      await service.refund(orgId, 'payment-1', { amount: 5, method: 'Check' }, actorId);
+
+      expect(tx.finPaymentRefund.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ date: new Date('2027-01-05T00:00:00.000Z') }),
+      });
+      expect(posting.postJournal).toHaveBeenCalledWith(tx, expect.objectContaining({
+        date: new Date('2027-01-05T00:00:00.000Z'),
+      }));
+    });
+
+    it('dates a refund of an earlier payment today by default', async () => {
+      tx.finPayment.findFirst.mockResolvedValue(onAccount('CUSTOMER_PAYMENT'));
+      tx.finPayment.findUniqueOrThrow.mockResolvedValue(onAccount('CUSTOMER_PAYMENT'));
+
+      await service.refund(orgId, 'payment-1', { amount: 5, method: 'Check' }, actorId);
+
+      expect(posting.postJournal).toHaveBeenCalledWith(tx, expect.objectContaining({
+        date: new Date('2026-11-17T00:00:00.000Z'),
+      }));
+    });
   });
 });

@@ -60,7 +60,7 @@ export interface RefundInput {
   amount: DecimalValue;
   method: string;
   reference?: string;
-  /** Defaults to the organization's current day. */
+  /** Defaults to the organization's current day, or the payment's date if that is later. */
   date?: Date;
 }
 
@@ -353,7 +353,20 @@ export class PaymentService {
       if (amount.greaterThan(unappliedAmount)) {
         throw new DomainError(`The refund exceeds the unapplied amount of ${unappliedAmount.toFixed(2)}`);
       }
-      const date = input.date ? calendarDay(input.date) : await businessDateFor(tx, orgId);
+      // A refund pays back money the payment brought in, so it is never dated before the payment
+      // (a post-dated cheque is refunded on its date at the earliest).
+      let date: Date;
+      if (input.date) {
+        date = calendarDay(input.date);
+        if (date < payment.date) {
+          throw new DomainError(
+            `A refund cannot be dated before its payment (${payment.date.toISOString().slice(0, 10)})`
+          );
+        }
+      } else {
+        const today = await businessDateFor(tx, orgId);
+        date = today > payment.date ? today : payment.date;
+      }
       const refund = await tx.finPaymentRefund.create({
         data: {
           orgId,

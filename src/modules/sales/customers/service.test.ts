@@ -277,4 +277,31 @@ describe('CustomerService', () => {
     expect(tx.salesCustomer.update).toHaveBeenCalledTimes(3);
     expect(tx.salesInvoice.count).not.toHaveBeenCalled();
   });
+
+  it('clears optional fields sent as null and leaves omitted ones unchanged', async () => {
+    tx.salesCustomer.findFirst.mockResolvedValue({ id: 'customer-1', isActive: true });
+    tx.salesCustomer.update.mockResolvedValue({ id: 'customer-1' });
+    const optionalFields = [
+      'email', 'phone', 'taxId', 'notes', 'billingAddress', 'shippingAddress', 'priceListId',
+    ] as const;
+
+    await service.update(orgId, 'customer-1', {
+      email: null,
+      phone: null,
+      taxId: null,
+      notes: null,
+      billingAddress: null,
+      shippingAddress: null,
+      priceListId: null,
+    }, actorId);
+    await service.update(orgId, 'customer-1', { name: 'Acme' }, actorId);
+
+    const cleared = tx.salesCustomer.update.mock.calls[0][0].data;
+    expect(cleared).toMatchObject({ email: null, phone: null, taxId: null, notes: null, priceListId: null });
+    // Json columns take DbNull, not null, to store SQL NULL.
+    expect(cleared.billingAddress).toBe(Prisma.DbNull);
+    expect(cleared.shippingAddress).toBe(Prisma.DbNull);
+    const unchanged = tx.salesCustomer.update.mock.calls[1][0].data;
+    for (const field of optionalFields) expect(unchanged[field]).toBeUndefined();
+  });
 });

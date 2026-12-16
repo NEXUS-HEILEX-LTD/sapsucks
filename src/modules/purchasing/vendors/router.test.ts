@@ -211,6 +211,30 @@ describe('vendorsRouter', () => {
       }, 'user-123');
     });
 
+    it('accepts null to clear an emptied optional field', async () => {
+      const caller = createCaller({ user: authenticatedUser });
+      mockUpdate.mockResolvedValue({ id: 'vendor-1' });
+
+      await caller.purchasing.vendors.update({
+        id: 'vendor-1',
+        email: null,
+        phone: null,
+        address: null,
+        paymentTerms: null,
+        taxId: null,
+        notes: null,
+      });
+
+      expect(mockUpdate).toHaveBeenCalledWith(orgId, 'vendor-1', {
+        email: null,
+        phone: null,
+        address: null,
+        paymentTerms: null,
+        taxId: null,
+        notes: null,
+      }, 'user-123');
+    });
+
     it('deactivates vendor', async () => {
       const caller = createCaller({ user: authenticatedUser });
       const mockUpdated = {

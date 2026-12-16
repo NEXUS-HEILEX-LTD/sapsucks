@@ -325,6 +325,21 @@ describe('ProductService', () => {
       });
     });
 
+    it('clears optional fields set to null and leaves omitted ones unchanged', async () => {
+      vi.mocked(db.invProduct.update).mockResolvedValue({ id: 'prod-1', orgId } as never);
+
+      await service.update(orgId, 'prod-1', {
+        description: null,
+        category: null,
+        reorderLevel: null,
+      });
+
+      expect(db.invProduct.update).toHaveBeenCalledWith({
+        where: { id: 'prod-1', orgId },
+        data: { description: null, category: null, reorderLevel: null },
+      });
+    });
+
     it('can deactivate a product', async () => {
       const mockUpdated = {
         id: 'prod-1',

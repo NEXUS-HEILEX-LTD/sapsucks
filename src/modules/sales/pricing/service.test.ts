@@ -75,6 +75,31 @@ describe('PricingService', () => {
     expect(tx.salesPriceList.create).not.toHaveBeenCalled();
   });
 
+  it('clears validity dates sent as null, keeps omitted ones and checks the dates that remain', async () => {
+    tx.salesPriceList.findFirst.mockResolvedValue({
+      id: 'list-1',
+      isActive: true,
+      isDefault: false,
+      validFrom: new Date('2026-01-01'),
+      validTo: new Date('2026-06-30'),
+    });
+    tx.salesPriceList.findUniqueOrThrow.mockResolvedValue({ id: 'list-1' });
+
+    // A start after the kept end is refused, but allowed when the same change clears the end.
+    await expect(service.updatePriceList(orgId, 'list-1', { validFrom: new Date('2026-09-01') }, actorId))
+      .rejects.toThrow('Valid-from date must precede');
+    await service.updatePriceList(orgId, 'list-1', { validFrom: new Date('2026-09-01'), validTo: null }, actorId);
+    await service.updatePriceList(orgId, 'list-1', { validFrom: null }, actorId);
+
+    expect(tx.salesPriceList.update).toHaveBeenNthCalledWith(1, {
+      where: { id: 'list-1' },
+      data: expect.objectContaining({ validFrom: new Date('2026-09-01'), validTo: null }),
+    });
+    const startCleared = tx.salesPriceList.update.mock.calls[1][0].data;
+    expect(startCleared.validFrom).toBeNull();
+    expect(startCleared.validTo).toBeUndefined();
+  });
+
   it('scopes list lookup and the default lookup to the tenant', async () => {
     vi.mocked(db.salesPriceList.findMany).mockResolvedValue([]);
     vi.mocked(db.salesPriceList.count).mockResolvedValue(0);

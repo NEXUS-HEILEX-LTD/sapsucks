@@ -197,6 +197,21 @@ describe('AccountService', () => {
     expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
     expect(tx.finAccount.update).toHaveBeenCalledWith({ where: { id: 'account-a' }, data: { parentId: 'account-b' } });
   });
+
+  it('clears the parent and description set to null and leaves fields left out unchanged', async () => {
+    tx.finAccount.findFirst.mockResolvedValue({ id: 'account-1', type: 'ASSET', isSystem: false, parentId: 'parent-1' });
+    tx.finAccount.update.mockResolvedValue({ id: 'account-1', parentId: null, description: null });
+
+    await service.update(orgId, 'account-1', { parentId: null, description: null }, actorId);
+
+    // No parent to look up or walk.
+    expect(tx.finAccount.findFirst).toHaveBeenCalledTimes(1);
+    expect(tx.finAccount.update).toHaveBeenCalledWith({
+      where: { id: 'account-1' },
+      data: { parentId: null, description: null },
+    });
+  });
+
   it('updates a tenant-owned account and records an audit event', async () => {
     tx.finAccount.findFirst.mockResolvedValue({ id: 'account-1', type: 'ASSET', isSystem: false });
     tx.finAccount.update.mockResolvedValue({ id: 'account-1', name: 'Operating Cash' });

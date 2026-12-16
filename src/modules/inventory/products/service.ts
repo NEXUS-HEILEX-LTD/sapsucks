@@ -14,13 +14,14 @@ interface CreateProductInput {
   category?: string;
 }
 
+/** null clears an optional field; undefined leaves it unchanged. */
 interface UpdateProductInput {
   name?: string;
-  description?: string;
+  description?: string | null;
   unit?: string;
   cost?: number;
   reorderLevel?: number | null;
-  category?: string;
+  category?: string | null;
   isActive?: boolean;
 }
 

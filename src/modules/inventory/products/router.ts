@@ -61,11 +61,12 @@ export const productsRouter = createTRPCRouter({
       z.object({
         id: z.string(),
         name: z.string().min(1).optional(),
-        description: z.string().optional(),
+        // null clears an optional field; omitting it leaves the value unchanged.
+        description: z.string().nullable().optional(),
         unit: z.string().optional(),
         cost: z.number().min(0).optional(),
         reorderLevel: z.number().finite().min(0).nullable().optional(),
-        category: z.string().optional(),
+        category: z.string().nullable().optional(),
         isActive: z.boolean().optional(),
       })
     )

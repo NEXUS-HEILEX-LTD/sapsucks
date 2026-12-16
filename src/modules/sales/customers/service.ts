@@ -23,7 +23,16 @@ export interface CreateCustomerInput {
   priceListId?: string | null;
 }
 
-export interface UpdateCustomerInput extends Partial<CreateCustomerInput> {
+/** An optional field sent as null is cleared; one left out stays unchanged. */
+export interface UpdateCustomerInput {
+  name?: string;
+  email?: string | null;
+  phone?: string | null;
+  billingAddress?: Address | null;
+  shippingAddress?: Address | null;
+  taxId?: string | null;
+  notes?: string | null;
+  priceListId?: string | null;
   isActive?: boolean;
 }
 
@@ -41,6 +50,11 @@ async function assertPriceList(tx: TransactionClient, orgId: string, priceListId
   if (!priceListId) return;
   const list = await tx.salesPriceList.findFirst({ where: { id: priceListId, orgId }, select: { id: true } });
   if (!list) throw new DomainError('Price list not found', 'NOT_FOUND');
+}
+
+/** A Json column update: null stores SQL NULL (Prisma refuses a plain null for Json fields). */
+function addressUpdate(address: Address | null | undefined) {
+  return address === null ? Prisma.DbNull : (address as Prisma.InputJsonValue | undefined);
 }
 
 /**
@@ -192,10 +206,10 @@ export class CustomerService {
         data: {
           ...input,
           name: input.name?.trim(),
-          email: input.email?.trim().toLowerCase(),
-          phone: input.phone?.trim(),
-          billingAddress: input.billingAddress as Prisma.InputJsonValue | undefined,
-          shippingAddress: input.shippingAddress as Prisma.InputJsonValue | undefined,
+          email: input.email === null ? null : input.email?.trim().toLowerCase(),
+          phone: input.phone === null ? null : input.phone?.trim(),
+          billingAddress: addressUpdate(input.billingAddress),
+          shippingAddress: addressUpdate(input.shippingAddress),
         },
       });
       await writeAudit(tx, {

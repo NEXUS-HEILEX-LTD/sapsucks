@@ -17,12 +17,13 @@ const poStatuses: SelectOption[] = ['DRAFT', 'PENDING', 'APPROVED', 'SENT', 'PAR
 const billStatuses: SelectOption[] = ['DRAFT', 'RECEIVED', 'PARTIAL', 'PAID', 'OVERDUE', 'CANCELLED']
   .map((value) => ({ label: value.replaceAll('_', ' '), value }));
 
+// Nullable: emptying every line of an address clears the address when editing.
 const addressFields = (prefix: string): FieldConfig[] => [
-  { name: `${prefix}.street`, label: `${prefix === 'billingAddress' ? 'Billing' : prefix === 'shippingAddress' ? 'Shipping' : ''} street`.trim(), placeholder: '123 Business Way', fullWidth: true },
-  { name: `${prefix}.city`, label: 'City' },
-  { name: `${prefix}.state`, label: 'State / region' },
-  { name: `${prefix}.zip`, label: 'Postal code' },
-  { name: `${prefix}.country`, label: 'Country', defaultValue: 'US' },
+  { name: `${prefix}.street`, label: `${prefix === 'billingAddress' ? 'Billing' : prefix === 'shippingAddress' ? 'Shipping' : ''} street`.trim(), placeholder: '123 Business Way', fullWidth: true, nullable: true },
+  { name: `${prefix}.city`, label: 'City', nullable: true },
+  { name: `${prefix}.state`, label: 'State / region', nullable: true },
+  { name: `${prefix}.zip`, label: 'Postal code', nullable: true },
+  { name: `${prefix}.country`, label: 'Country', defaultValue: 'US', nullable: true },
 ];
 
 const productLineFields = (priceLabel = 'Unit price'): FieldConfig[] => [
@@ -57,14 +58,14 @@ export const resourceConfigs = {
     statusParam: 'isActive',
     fields: [
       { name: 'name', label: 'Customer name', required: true, placeholder: 'Acme Corporation', fullWidth: true },
-      { name: 'email', label: 'Email', kind: 'email', placeholder: 'billing@example.com' },
-      { name: 'phone', label: 'Phone', kind: 'tel', placeholder: '+1 555 0100' },
-      { name: 'taxId', label: 'Tax ID' },
+      { name: 'email', label: 'Email', kind: 'email', placeholder: 'billing@example.com', nullable: true },
+      { name: 'phone', label: 'Phone', kind: 'tel', placeholder: '+1 555 0100', nullable: true },
+      { name: 'taxId', label: 'Tax ID', nullable: true },
       { name: 'priceListId', label: 'Price list', kind: 'lookup', lookupPath: 'sales.pricing.priceLists.list', lookupSecondary: 'currency', nullable: true, help: 'Default prices for this customer. Products it does not price use the organization default list.' },
       { name: 'isActive', label: 'Active account', kind: 'boolean', defaultValue: true, updateOnly: true },
       ...addressFields('billingAddress'),
       ...addressFields('shippingAddress'),
-      { name: 'notes', label: 'Internal notes', kind: 'textarea', fullWidth: true },
+      { name: 'notes', label: 'Internal notes', kind: 'textarea', fullWidth: true, nullable: true },
     ],
     columns: [
       { key: 'name', label: 'Customer', secondaryKey: 'email' },
@@ -192,8 +193,8 @@ export const resourceConfigs = {
     fields: [
       { name: 'name', label: 'Price list name', required: true, fullWidth: true },
       { name: 'isDefault', label: 'Default list', kind: 'boolean' },
-      { name: 'validFrom', label: 'Valid from', kind: 'date' },
-      { name: 'validTo', label: 'Valid to', kind: 'date' },
+      { name: 'validFrom', label: 'Valid from', kind: 'date', nullable: true },
+      { name: 'validTo', label: 'Valid to', kind: 'date', nullable: true },
       { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true, updateOnly: true },
     ],
     columns: [
@@ -224,9 +225,9 @@ export const resourceConfigs = {
       { name: 'unit', label: 'Unit', defaultValue: 'EA', required: true },
       { name: 'cost', label: 'Standard cost', kind: 'number', min: 0, step: 0.0001, defaultValue: 0 },
       { name: 'reorderLevel', label: 'Reorder level', kind: 'number', min: 0, step: 0.0001, nullable: true, help: 'The product counts as low stock when the quantity available across all warehouses is at or below this level. Leave empty to not track it.' },
-      { name: 'category', label: 'Category' },
+      { name: 'category', label: 'Category', nullable: true },
       { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true, updateOnly: true },
-      { name: 'description', label: 'Description', kind: 'textarea', fullWidth: true },
+      { name: 'description', label: 'Description', kind: 'textarea', fullWidth: true, nullable: true },
     ],
     columns: [
       { key: 'sku', label: 'SKU' },
@@ -307,10 +308,10 @@ export const resourceConfigs = {
     fields: [
       { name: 'code', label: 'Vendor code', required: true, placeholder: 'V-1001', createOnly: true },
       { name: 'name', label: 'Vendor name', required: true },
-      { name: 'email', label: 'Email', kind: 'email' },
-      { name: 'phone', label: 'Phone', kind: 'tel' },
-      { name: 'taxId', label: 'Tax ID' },
-      { name: 'paymentTerms', label: 'Payment terms', placeholder: 'Net 30', defaultValue: 'Net 30' },
+      { name: 'email', label: 'Email', kind: 'email', nullable: true },
+      { name: 'phone', label: 'Phone', kind: 'tel', nullable: true },
+      { name: 'taxId', label: 'Tax ID', nullable: true },
+      { name: 'paymentTerms', label: 'Payment terms', placeholder: 'Net 30', defaultValue: 'Net 30', nullable: true },
       { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true, updateOnly: true },
       ...addressFields('address'),
     ],
@@ -449,8 +450,8 @@ export const resourceConfigs = {
       { name: 'code', label: 'Account code', required: true, placeholder: '1000', createOnly: true },
       { name: 'name', label: 'Account name', required: true },
       { name: 'type', label: 'Account type', kind: 'select', required: true, createOnly: true, options: ['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE'].map((value) => ({ label: value, value })) },
-      { name: 'parentId', label: 'Parent account', kind: 'lookup', lookupPath: 'finance.accounts.list', lookupLabel: 'name', lookupSecondary: 'code' },
-      { name: 'description', label: 'Description', kind: 'textarea', fullWidth: true },
+      { name: 'parentId', label: 'Parent account', kind: 'lookup', lookupPath: 'finance.accounts.list', lookupLabel: 'name', lookupSecondary: 'code', nullable: true },
+      { name: 'description', label: 'Description', kind: 'textarea', fullWidth: true, nullable: true },
       { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true, updateOnly: true },
     ],
     columns: [

@@ -190,6 +190,24 @@ describe('customers router', () => {
         'user-123'
       );
     });
+
+    it('accepts null for emptied optional fields so they can be cleared', async () => {
+      const caller = createCaller({ user: authenticatedUser });
+      mockUpdate.mockResolvedValue({ id: 'cust-123' });
+      const cleared = {
+        email: null,
+        phone: null,
+        billingAddress: null,
+        shippingAddress: null,
+        taxId: null,
+        notes: null,
+        priceListId: null,
+      };
+
+      await caller.sales.customers.update({ id: 'cust-123', ...cleared });
+
+      expect(mockUpdate).toHaveBeenCalledWith('org-456', 'cust-123', cleared, 'user-123');
+    });
   });
 
   describe('delete', () => {

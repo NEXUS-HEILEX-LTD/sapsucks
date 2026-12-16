@@ -173,6 +173,41 @@ describe('VendorService', () => {
     });
   });
 
+  it('clears optional fields set to null and leaves omitted ones unchanged', async () => {
+    mocks.update.mockResolvedValue({ id: 'vendor-1', code: 'V-1', name: 'Vendor', isActive: true });
+
+    await service.update(orgId, 'vendor-1', {
+      email: null,
+      phone: null,
+      address: null,
+      paymentTerms: null,
+      taxId: null,
+      notes: null,
+    });
+    await service.update(orgId, 'vendor-1', { name: 'Vendor' });
+
+    expect(mocks.update.mock.calls[0][0].data).toEqual({
+      name: undefined,
+      email: null,
+      phone: null,
+      address: Prisma.JsonNull,
+      paymentTerms: null,
+      taxId: null,
+      notes: null,
+      isActive: undefined,
+    });
+    expect(mocks.update.mock.calls[1][0].data).toEqual({
+      name: 'Vendor',
+      email: undefined,
+      phone: undefined,
+      address: undefined,
+      paymentTerms: undefined,
+      taxId: undefined,
+      notes: undefined,
+      isActive: undefined,
+    });
+  });
+
   it('reports updating an unknown vendor as not found', async () => {
     mocks.findFirst.mockResolvedValue(null);
 

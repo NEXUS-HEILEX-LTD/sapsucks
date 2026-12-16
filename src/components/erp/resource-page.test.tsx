@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const trpcCalls = vi.hoisted(() => ({
@@ -102,6 +102,13 @@ function pick(container: HTMLElement, selector: string, value: string) {
 function serve(data: Record<string, unknown>) {
   trpcCalls.query.mockImplementation((path: string, input: Record<string, unknown> | undefined, options?: { enabled?: boolean }) =>
     options?.enabled !== false && path in data ? result(data[path]) : respond(path, input, options));
+}
+
+/** The table row whose text contains the given text. */
+function rowWith(text: string) {
+  const row = screen.getAllByRole('row').find((candidate) => candidate.textContent?.includes(text));
+  expect(row, text).toBeDefined();
+  return row!;
 }
 
 describe('receipt and bill forms', () => {
@@ -484,6 +491,152 @@ describe('four-decimal amounts', () => {
     fireEvent.click(screen.getAllByRole('button', { name: button })[0]);
 
     expect((pick(container, selector, value) as HTMLInputElement).checkValidity()).toBe(false);
+  });
+});
+
+describe('clearing optional master data', () => {
+  beforeEach(() => {
+    trpcCalls.query.mockReset().mockImplementation(respond);
+    trpcCalls.mutate.mockReset().mockResolvedValue({});
+  });
+
+  async function saved(container: HTMLElement) {
+    fireEvent.submit(container.querySelector('form')!);
+    await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalled());
+    return trpcCalls.mutate.mock.calls[0];
+  }
+
+  function empty(container: HTMLElement, fields: string[]) {
+    fields.forEach((field) => pick(container, `#resource-${field}`, ''));
+  }
+
+  const addressParts = (prefix: string) => ['street', 'city', 'state', 'zip', 'country'].map((part) => `${prefix}-${part}`);
+
+  it('clears the emptied details, price list, notes and billing address of a customer', async () => {
+    const customer = {
+      id: 'customer-1', name: 'Northwind', email: 'ap@northwind.test', phone: '+1 555 0100', taxId: 'US-1',
+      notes: 'Key account', priceListId: 'list-1', isActive: true,
+      billingAddress: { street: '1 Main St', city: 'Springfield', state: 'IL', zip: '62701', country: 'US' },
+      shippingAddress: { street: '2 Dock Rd', city: 'Springfield', state: 'IL', zip: '62702', country: 'US' },
+    };
+    serve({
+      'sales.customers.list': page([customer]),
+      'sales.customers.getById': customer,
+      'sales.pricing.priceLists.list': page([{ id: 'list-1', name: 'Wholesale', currency: 'USD' }]),
+    });
+    const { container } = render(<ResourcePage config={resourceConfigs.customers} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit customer' }));
+
+    empty(container, ['email', 'phone', 'taxId', 'priceListId', 'notes', ...addressParts('billingAddress'), 'shippingAddress-city']);
+
+    expect(await saved(container)).toEqual(['sales.customers.update', {
+      id: 'customer-1',
+      name: 'Northwind',
+      email: null,
+      phone: null,
+      taxId: null,
+      priceListId: null,
+      isActive: true,
+      // An address is saved whole: an emptied line is left out, an emptied address is cleared.
+      billingAddress: null,
+      shippingAddress: { street: '2 Dock Rd', state: 'IL', zip: '62702', country: 'US' },
+      notes: null,
+    }]);
+  });
+
+  it('clears the emptied details and address of a vendor', async () => {
+    const vendor = {
+      id: 'vendor-1', code: 'ACME', name: 'Acme Supply', email: 'ap@acme.test', phone: '+1 555 0101', taxId: 'V-1',
+      paymentTerms: 'Net 30', isActive: true, address: { street: '9 Mill Ln', city: 'Dayton', state: 'OH', zip: '45402', country: 'US' },
+    };
+    serve({ 'purchasing.vendors.list': page([vendor]), 'purchasing.vendors.getById': vendor });
+    const { container } = render(<ResourcePage config={resourceConfigs.vendors} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit vendor' }));
+
+    empty(container, ['email', 'phone', 'taxId', 'paymentTerms', ...addressParts('address')]);
+
+    expect(await saved(container)).toEqual(['purchasing.vendors.update', {
+      id: 'vendor-1', name: 'Acme Supply', email: null, phone: null, taxId: null, paymentTerms: null, isActive: true, address: null,
+    }]);
+  });
+
+  it('clears the emptied address of a warehouse', async () => {
+    const warehouse = {
+      id: 'wh-1', code: 'MAIN', name: 'Main', isDefault: true, isActive: true,
+      address: { street: '1 Depot Rd', city: 'Reno', state: 'NV', zip: '89501', country: 'US' },
+    };
+    serve({ 'inventory.warehouses.list': page([warehouse]), 'inventory.warehouses.getById': warehouse });
+    const { container } = render(<ResourcePage config={resourceConfigs.warehouses} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit warehouse' }));
+
+    empty(container, addressParts('address'));
+
+    expect(await saved(container)).toEqual(['inventory.warehouses.update', {
+      id: 'wh-1', name: 'Main', isDefault: true, isActive: true, address: null,
+    }]);
+  });
+
+  it('clears the emptied description, category and reorder level of a product', async () => {
+    const product = {
+      id: 'product-1', sku: 'W-1', name: 'Widget', unit: 'EA', cost: '8', reorderLevel: '5', category: 'Hardware',
+      description: 'Steel widget', isActive: true,
+    };
+    serve({ 'inventory.products.list': page([product]), 'inventory.products.getById': product });
+    const { container } = render(<ResourcePage config={resourceConfigs.products} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit product' }));
+
+    empty(container, ['description', 'category', 'reorderLevel']);
+
+    expect(await saved(container)).toEqual(['inventory.products.update', {
+      id: 'product-1', name: 'Widget', unit: 'EA', cost: 8, reorderLevel: null, category: null, isActive: true, description: null,
+    }]);
+  });
+
+  it('clears the emptied validity dates of a price list', async () => {
+    const priceList = {
+      id: 'list-1', name: 'Wholesale', currency: 'USD', isDefault: false, isActive: true,
+      validFrom: new Date('2026-01-01T00:00:00.000Z'), validTo: new Date('2026-12-31T00:00:00.000Z'),
+    };
+    serve({ 'sales.pricing.priceLists.list': page([priceList]), 'sales.pricing.priceLists.getById': priceList });
+    const { container } = render(<ResourcePage config={resourceConfigs.pricing} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit price list' }));
+
+    expect((container.querySelector('#resource-validTo') as HTMLInputElement).value).toBe('2026-12-31');
+    empty(container, ['validFrom', 'validTo']);
+
+    expect(await saved(container)).toEqual(['sales.pricing.priceLists.update', {
+      id: 'list-1', name: 'Wholesale', isDefault: false, validFrom: null, validTo: null, isActive: true,
+    }]);
+  });
+
+  it('clears the emptied parent and description of an account', async () => {
+    const cash = { id: 'account-1', code: '1000', name: 'Cash', type: 'ASSET', parentId: null, isActive: true };
+    const pettyCash = { id: 'account-2', code: '1010', name: 'Petty cash', type: 'ASSET', parentId: 'account-1', description: 'Office float', isActive: true };
+    serve({ 'finance.accounts.list': page([cash, pettyCash]), 'finance.accounts.getById': pettyCash });
+    const { container } = render(<ResourcePage config={resourceConfigs.accounts} />);
+    fireEvent.click(within(rowWith('Petty cash')).getByRole('button', { name: 'View' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit account' }));
+
+    expect((container.querySelector('#resource-parentId') as HTMLSelectElement).value).toBe('account-1');
+    empty(container, ['parentId', 'description']);
+
+    expect(await saved(container)).toEqual(['finance.accounts.update', {
+      id: 'account-2', name: 'Petty cash', parentId: null, description: null, isActive: true,
+    }]);
+  });
+
+  it('leaves empty fields and addresses out when creating a customer', async () => {
+    const { container } = render(<ResourcePage config={resourceConfigs.customers} />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'New customer' })[0]);
+    pick(container, '#resource-name', 'Contoso');
+    empty(container, ['billingAddress-country', 'shippingAddress-country']);
+
+    expect(await saved(container)).toEqual(['sales.customers.create', { name: 'Contoso' }]);
   });
 });
 

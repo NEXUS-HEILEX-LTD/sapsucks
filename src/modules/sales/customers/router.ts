@@ -62,12 +62,13 @@ export const customersRouter = createTRPCRouter({
       z.object({
         id: z.string(),
         name: z.string().min(1).optional(),
-        email: z.string().email().optional(),
-        phone: z.string().optional(),
-        billingAddress: addressSchema.optional(),
-        shippingAddress: addressSchema.optional(),
-        taxId: z.string().optional(),
-        notes: z.string().optional(),
+        // null clears an optional field; omitting it leaves it unchanged.
+        email: z.string().email().nullable().optional(),
+        phone: z.string().nullable().optional(),
+        billingAddress: addressSchema.nullable().optional(),
+        shippingAddress: addressSchema.nullable().optional(),
+        taxId: z.string().nullable().optional(),
+        notes: z.string().nullable().optional(),
         priceListId: z.string().min(1).nullable().optional(),
         isActive: z.boolean().optional(),
       })

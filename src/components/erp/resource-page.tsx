@@ -100,8 +100,9 @@ function parsedValue(field: FieldConfig, raw: string | number | boolean, editing
     return String(raw ?? '').split(/[\s,]+/).map((item) => item.trim()).filter(Boolean);
   }
   // An emptied field is left out when creating; when editing, a nullable one is sent as null so
-  // the saved value is cleared rather than kept.
-  if (raw === '' || raw === undefined) return editing && field.nullable ? null : undefined;
+  // the saved value is cleared rather than kept. A part of an object (an address line) is left
+  // out instead: the object is saved whole, and buildPayload clears it once every part is empty.
+  if (raw === '' || raw === undefined) return editing && field.nullable && !field.name.includes('.') ? null : undefined;
   if (field.kind === 'number') return Number(raw);
   // Date fields are calendar dates, sent as UTC midnight of the chosen day.
   if (field.kind === 'date') return calendarDate(String(raw));
@@ -120,6 +121,13 @@ function buildPayload(
     const value = parsedValue(field, values[field.name], editing);
     if (value !== undefined) setDeep(payload, field.name, value);
   });
+  if (editing) {
+    // An object of nullable parts (an address) whose parts were all emptied is cleared.
+    fields.forEach((field) => {
+      const [object, ...part] = field.name.split('.');
+      if (part.length && field.nullable && !(object in payload)) payload[object] = null;
+    });
+  }
 
   if (lines && lineFields) {
     payload.lines = lines.map((line) => {

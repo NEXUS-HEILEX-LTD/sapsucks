@@ -237,6 +237,24 @@ describe('products router', () => {
         cost: 29.99,
       }, 'user-123');
     });
+
+    it('accepts null to clear an emptied optional field', async () => {
+      const caller = createCaller({ user: authenticatedUser });
+      mockUpdate.mockResolvedValue({ id: 'prod-123' });
+
+      await caller.inventory.products.update({
+        id: 'prod-123',
+        description: null,
+        category: null,
+        reorderLevel: null,
+      });
+
+      expect(mockUpdate).toHaveBeenCalledWith('org-456', 'prod-123', {
+        description: null,
+        category: null,
+        reorderLevel: null,
+      }, 'user-123');
+    });
   });
 
   describe('delete', () => {

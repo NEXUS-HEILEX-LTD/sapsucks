@@ -190,6 +190,20 @@ describe('pricing router', () => {
           'user-123'
         );
       });
+
+      it('accepts null validity dates so they can be cleared', async () => {
+        const caller = createCaller({ user: authenticatedUser });
+        mockUpdatePriceList.mockResolvedValue({ id: 'pl-123' });
+
+        await caller.sales.pricing.priceLists.update({ id: 'pl-123', validFrom: null, validTo: null });
+
+        expect(mockUpdatePriceList).toHaveBeenCalledWith(
+          'org-456',
+          'pl-123',
+          { validFrom: null, validTo: null },
+          'user-123'
+        );
+      });
     });
 
     describe('delete', () => {

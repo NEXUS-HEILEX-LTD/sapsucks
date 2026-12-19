@@ -1,54 +1,12 @@
 # sapsucks: remaining work
 
-Updated 2026-12-14. The branch `claude/fixes-2026-11-16` is pushed to origin, 49 commits ahead of `main`, with no pull request yet. Its commits:
-- 5 from 2026-11-16;
-- 23 from 2026-11-17;
-- 20 from 2026-11-18, fixing the code review's 15 findings and 4 smaller items, plus one more draft-edit race. Every fix has a test that fails without it.
+Updated 2026-12-19. What was already done is in the commit history. Every fix there has a test that fails without it.
 
-The 2026-11-17 work did the following:
-- Organization routes now return only explicit fields.
-- All money arithmetic uses exact decimals.
-- Master data and purchase orders are audited, and deleting stocked items is guarded.
-- Pickers search and page on the server.
-- Receipts and bills select purchase-order lines.
-- Drafts can be edited, and draft purchase orders and journals can be deleted.
-- Line prices come from the price list.
-- Expiry and overdue statuses update automatically.
-- Payments can be split across invoices or recorded on account.
-- Control accounts are reconciled, cash flow is grouped, and tax is detailed.
-- Products have reorder levels.
-- Locale, time zone, fiscal year and default settings now take effect.
-- User permissions can be edited.
-- A bug review fixed 8 issues:
-  - reports loaded whole tables into memory;
-  - general-ledger opening balances were wrong;
-  - duplicate values returned 500;
-  - drafts could post to deactivated accounts;
-  - line counts were missing;
-  - business dates used UTC instead of the organization's date;
-  - the default price list was wrong;
-  - date cutoffs were wrong.
-
-On 2026-11-18, 702 tests passed, including the database integration tests. Lint, typecheck and build passed, and the migrations showed no drift.
-
-A full review on 2026-12-14 covered auth, tRPC, the UI and all modules. Every confirmed finding was fixed except those listed below, each with a test that fails without the fix. Highlights:
-- **Sessions:** two tabs refreshing at once no longer log the user out.
-- **Signing out:** clears cached data, so the next user doesn't see it.
-- **Errors:** production responses hide internal error details.
-- **Receipts:** an earlier receipt can be reversed once later movements of its product are.
-- **Retiring partners:** customers and vendors can't be deactivated while they have open documents.
-- **Bill numbers:** unique per vendor.
-- **Zero totals:** zero-total invoices can be issued.
-- **Reversals:** never dated before the original.
-- **Trial balance:** shows balances, not just period movements.
-- **Dashboard:** follows the ledger.
-- **UI:** fixes to 4-decimal inputs, clearing fields, dates in reports and panels, action visibility and CSV formula escaping.
-
-After those fixes, 836 unit tests, lint, typecheck, `prisma validate` and the build pass, and the coverage gate now includes the modules. The 35 PostgreSQL integration tests were **not** run on 2026-12-14, because that machine had no database.
+CI passes on PostgreSQL 16: migrations, seed, lint, types, all unit and database tests, the build, the dependency audit, and the Docker images started with Compose.
 
 ## Verify
-- [ ] Open a pull request so CI runs the Docker targets, `compose up --wait`, `/api/ready` and `pnpm audit`. The branch is pushed, but CI runs only for pull requests and `main`, so it has never run on this branch.
-- [ ] Run the integration tests against PostgreSQL (`DATABASE_URL` set). The 2026-12-14 fixes also need these database-backed checks:
+- [x] Run CI on this code, including the Docker targets, `compose up --wait`, `/api/ready` and `pnpm audit`.
+- [ ] Add database-backed tests for the 2026-12-14 fixes (the existing database tests pass with them):
   - the vendor guard's "billed less than received" column comparison;
   - the orders list's count of active invoices;
   - migration `20261214120000_bill_numbers_per_vendor`, with duplicate bill numbers both within and across vendors;
@@ -147,4 +105,3 @@ After those fixes, 836 unit tests, lint, typecheck, `prisma validate` and the bu
 - [ ] **Rate limits:** with `TRUST_PROXY=false` every client is "unknown", so 10 bad logins lock an account for 15 minutes, and 5 bad recoveries block recovery for 30 minutes. The 10,000-key cap also lets a flood of requests evict counters. Edge rate limiting is the fix.
 - [ ] **Email enumeration:** login timing reveals whether an email is registered, which registration's "Email already registered" also reveals.
 - [ ] **Default checkbox (suspected, not reproduced):** warehouse and price-list edit forms resend "Default". If settings changed the default while the form was open, saving can clear it.
-- [ ] Two commit messages give the wrong test counts. dc04df8 says 580 (actual 577) and 81c0ca1 says 703 (actual 702). This is cosmetic, and fixing it would need a history rewrite before pushing.

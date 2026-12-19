@@ -2,6 +2,9 @@
 
 Open source ERP that doesn't suck (or cost a fortune).
 
+> **Preview release.** SAPSucks has not run a real company's books yet, so try it
+> with sample data first. [TODO.md](TODO.md) lists what is left before that.
+
 ## What is this?
 
 SAPSucks is a free, open-source ERP system for small and mid-market businesses. It includes:
@@ -23,7 +26,7 @@ SAPSucks is a free, open-source ERP system for small and mid-market businesses. 
 
 ```bash
 # Clone the repo
-git clone https://github.com/sapsucks/sapsucks.git
+git clone https://github.com/NEXUS-HEILEX-LTD/sapsucks.git
 cd sapsucks
 
 # Install dependencies
@@ -52,12 +55,20 @@ after confirming the current password.
 
 ### Docker
 
-```bash
-# Start everything
-docker-compose up -d
+Docker Compose runs the production image with PostgreSQL. It needs two secrets:
 
-# The app will be available at http://localhost:8877
+```bash
+# Creates .env. If you already have one, set these two values in it instead.
+echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env
+echo "JWT_SECRET=$(openssl rand -base64 48)" >> .env
+
+docker compose up -d --build
 ```
+
+The app listens on port 8877. Production sign-in only works over HTTPS, so put an
+HTTPS proxy in front of it; [docs/PRODUCTION.md](docs/PRODUCTION.md) lists
+everything a live deployment needs. To try SAPSucks on your own computer, use the
+development setup above.
 
 ## Tech Stack
 

@@ -112,6 +112,34 @@ function rowWith(text: string) {
   return row!;
 }
 
+describe('links that open the create form', () => {
+  beforeEach(() => {
+    trpcCalls.query.mockReset().mockImplementation(respond);
+    window.history.replaceState(null, '', '/sales/customers?new=1');
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+    authState.user = { id: 'user-1', role: 'OWNER', permissions: ['*'] };
+  });
+
+  it('shows the form on arrival and closes it normally', () => {
+    render(<ResourcePage config={resourceConfigs.customers} />);
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: 'New customer' })).toBeDefined();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('shows no form to people who cannot create the record', () => {
+    authState.user = { id: 'user-1', role: 'VIEWER', permissions: ['sales.customers.read'] };
+    render(<ResourcePage config={resourceConfigs.customers} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
 describe('receipt and bill forms', () => {
   beforeEach(() => {
     trpcCalls.query.mockReset().mockImplementation(respond);

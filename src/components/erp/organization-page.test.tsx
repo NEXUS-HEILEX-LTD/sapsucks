@@ -53,4 +53,16 @@ describe('OrganizationPage', () => {
       settings: expect.objectContaining({ defaultWarehouseId: 'wh-1', defaultPriceListId: 'list-p', taxRate: 8 }),
     }));
   });
+
+  it('drops unsaved edits when reset, even when the saved settings have not changed', async () => {
+    render(<OrganizationPage />);
+    const name = () => screen.getByLabelText(/Organization name/i) as HTMLInputElement;
+    await waitFor(() => expect(name().value).toBe('Acme'));
+    fireEvent.change(name(), { target: { value: 'Typo' } });
+    expect(name().value).toBe('Typo');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+
+    expect(name().value).toBe('Acme');
+  });
 });

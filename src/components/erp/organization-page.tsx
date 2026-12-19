@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useState } from 'react';
 import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
 import { hasPermission } from '@/core/permissions';
@@ -21,6 +21,30 @@ const timezones = [
   'UTC',
 ];
 
+function settingsForm(data: unknown) {
+  const value = (data ?? {}) as Record<string, any>;
+  const settings = value.settings ?? {};
+  return {
+    name: String(value.name ?? ''),
+    slug: String(value.slug ?? ''),
+    currency: String(settings.currency ?? value.currency ?? 'USD'),
+    locale: String(settings.locale ?? value.locale ?? 'en-US'),
+    timezone: String(settings.timezone ?? value.timezone ?? 'America/Los_Angeles'),
+    fiscalYearStart: String(settings.fiscalYearStartMonth ?? settings.fiscalYearStart ?? 1),
+    quotePrefix: String(settings.documentPrefixes?.quote ?? 'QT'),
+    orderPrefix: String(settings.documentPrefixes?.order ?? 'SO'),
+    invoicePrefix: String(settings.documentPrefixes?.invoice ?? 'INV'),
+    purchaseOrderPrefix: String(settings.documentPrefixes?.purchaseOrder ?? 'PO'),
+    taxRate: String(settings.taxRate ?? 0),
+    // The configured defaults, which settings own: saving resends them unchanged even while the
+    // record is inactive, so other settings can be saved without clearing them.
+    defaultWarehouseId: String(settings.defaultWarehouseId ?? ''),
+    defaultPriceListId: String(settings.defaultPriceListId ?? ''),
+  };
+}
+
+type SettingsForm = ReturnType<typeof settingsForm>;
+
 export function OrganizationPage() {
   const { user } = useAuth();
   const getProcedure = resolvePath(trpc, 'admin.organization.get') as any;
@@ -30,44 +54,9 @@ export function OrganizationPage() {
   const utils = trpc.useUtils();
   const [saved, setSaved] = useState(false);
   const canUpdate = hasPermission(user?.permissions ?? [], 'settings.update');
-  const [form, setForm] = useState({
-    name: '',
-    slug: '',
-    currency: 'USD',
-    locale: 'en-US',
-    timezone: 'America/Los_Angeles',
-    fiscalYearStart: '1',
-    quotePrefix: 'QT',
-    orderPrefix: 'SO',
-    invoicePrefix: 'INV',
-    purchaseOrderPrefix: 'PO',
-    taxRate: '0',
-    defaultWarehouseId: '',
-    defaultPriceListId: '',
-  });
-
-  useEffect(() => {
-    if (!organization.data) return;
-    const value = organization.data as Record<string, any>;
-    const settings = value.settings ?? {};
-    setForm({
-      name: String(value.name ?? ''),
-      slug: String(value.slug ?? ''),
-      currency: String(settings.currency ?? value.currency ?? 'USD'),
-      locale: String(settings.locale ?? value.locale ?? 'en-US'),
-      timezone: String(settings.timezone ?? value.timezone ?? 'America/Los_Angeles'),
-      fiscalYearStart: String(settings.fiscalYearStartMonth ?? settings.fiscalYearStart ?? 1),
-      quotePrefix: String(settings.documentPrefixes?.quote ?? 'QT'),
-      orderPrefix: String(settings.documentPrefixes?.order ?? 'SO'),
-      invoicePrefix: String(settings.documentPrefixes?.invoice ?? 'INV'),
-      purchaseOrderPrefix: String(settings.documentPrefixes?.purchaseOrder ?? 'PO'),
-      taxRate: String(settings.taxRate ?? 0),
-      // The configured defaults, which settings own: saving resends them unchanged even while the
-      // record is inactive, so other settings can be saved without clearing them.
-      defaultWarehouseId: String(settings.defaultWarehouseId ?? ''),
-      defaultPriceListId: String(settings.defaultPriceListId ?? ''),
-    });
-  }, [organization.data]);
+  // Unsaved edits; without any, the form shows the saved settings.
+  const [edits, setForm] = useState<SettingsForm | null>(null);
+  const form = edits ?? settingsForm(organization.data);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -94,6 +83,7 @@ export function OrganizationPage() {
     });
     setSaved(true);
     await organization.refetch();
+    setForm(null);
     // Locale, time zone and defaults apply to the whole workspace.
     await utils.auth.preferences.invalidate();
   };
@@ -158,7 +148,7 @@ export function OrganizationPage() {
               {update.error ? <p className="mt-4 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-800" role="alert">{update.error.message}</p> : null}
               <div className="mt-5 flex gap-2">
                 {canUpdate ? <PrimaryButton type="submit" disabled={update.isPending || organization.isLoading}>{update.isPending ? 'Saving…' : 'Save changes'}</PrimaryButton> : null}
-                <SecondaryButton onClick={() => organization.refetch()}>Reset</SecondaryButton>
+                <SecondaryButton onClick={() => { setForm(null); organization.refetch(); }}>Reset</SecondaryButton>
               </div>
             </section>
           </aside>

@@ -515,6 +515,15 @@ function LineEditor({
   );
 }
 
+function valuesForEdit(fields: FieldConfig[], record: Record<string, any>): FormValues {
+  return Object.fromEntries(fields.map((field) => [field.name, valueForEdit(record, field)]));
+}
+
+/** Links such as the dashboard's "New customer" open a list with its create form showing. */
+function createRequested(): boolean {
+  return typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('new') === '1';
+}
+
 function EditorPanel({
   config,
   editing,
@@ -527,11 +536,20 @@ function EditorPanel({
   onSaved: () => void;
 }) {
   const preferences = useOrganizationPreferences();
-  const [values, setValues] = useState<FormValues>(() => defaultValues(config.fields, {
-    taxRate: preferences.taxRate,
-    defaultWarehouseId: preferences.defaultWarehouseId,
-  }));
-  const [lines, setLines] = useState<LineValues[]>(() => config.lineConfig ? [defaultValues(config.lineConfig.fields)] : []);
+  // Mounted afresh for each record, so the saved values are only read once.
+  const [values, setValues] = useState<FormValues>(() => editing
+    ? valuesForEdit(config.fields, editing)
+    : defaultValues(config.fields, {
+        taxRate: preferences.taxRate,
+        defaultWarehouseId: preferences.defaultWarehouseId,
+      }));
+  const [lines, setLines] = useState<LineValues[]>(() => {
+    if (!config.lineConfig) return [];
+    const { fields, priceDefaults } = config.lineConfig;
+    if (!editing || !Array.isArray(editing.lines)) return [defaultValues(fields)];
+    const savedPrices: LineValues = priceDefaults ? { [PRICE_MODE]: 'saved' } : {};
+    return editing.lines.map((line: Record<string, any>) => ({ ...savedPrices, ...valuesForEdit(fields, line) }));
+  });
   const [message, setMessage] = useState('');
   const { user } = useAuth();
   const visibleFields = config.fields
@@ -543,21 +561,6 @@ function EditorPanel({
   const updateProcedure = resolvePath(trpc, config.updateProcedure ?? 'auth.logoutAll') as any;
   const createMutation = createProcedure.useMutation({ retry: false });
   const updateMutation = updateProcedure.useMutation({ retry: false });
-
-  useEffect(() => {
-    if (!editing) return;
-    setValues(config.fields.reduce<FormValues>((result, field) => {
-      result[field.name] = valueForEdit(editing, field);
-      return result;
-    }, {}));
-    if (config.lineConfig && Array.isArray(editing.lines)) {
-      const savedPrices: LineValues = config.lineConfig.priceDefaults ? { [PRICE_MODE]: 'saved' } : {};
-      setLines(editing.lines.map((line: Record<string, any>) => config.lineConfig!.fields.reduce<LineValues>((result, field) => {
-        result[field.name] = valueForEdit(line, field);
-        return result;
-      }, { ...savedPrices })));
-    }
-  }, [config, editing]);
 
   const pending = createMutation.isPending || updateMutation.isPending;
   const lineSourceField = config.lineConfig?.purchaseOrderSource?.orderField;
@@ -828,7 +831,7 @@ export function ResourcePage({ config }: { config: ResourceConfig }) {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
-  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(createRequested);
   const [editing, setEditing] = useState<Record<string, any> | null>(null);
   const [selected, setSelected] = useState<Record<string, any> | null>(null);
   const utils = trpc.useUtils();
@@ -851,13 +854,6 @@ export function ResourcePage({ config }: { config: ResourceConfig }) {
     can(config.createPermission ?? permissionForProcedure(config.createProcedure));
   const canEdit = config.allowEdit !== false && Boolean(config.updateProcedure) &&
     can(config.updatePermission ?? permissionForProcedure(config.updateProcedure));
-
-  useEffect(() => {
-    if (canCreate && new URLSearchParams(window.location.search).get('new') === '1') {
-      setEditing(null);
-      setEditorOpen(true);
-    }
-  }, [canCreate]);
 
   const refresh = async () => {
     await (utils as any).invalidate();
@@ -957,8 +953,9 @@ export function ResourcePage({ config }: { config: ResourceConfig }) {
         ) : null}
       </section>
 
-      {editorOpen ? (
+      {editorOpen && (editing || canCreate) ? (
         <EditorPanel
+          key={editing ? String(editing.id) : 'new'}
           config={config}
           editing={editing}
           onClose={() => { setEditorOpen(false); setEditing(null); }}

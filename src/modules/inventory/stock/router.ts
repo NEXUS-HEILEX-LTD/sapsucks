@@ -89,7 +89,7 @@ export const stockRouter = createTRPCRouter({
       if (input.fromWarehouseId === input.toWarehouseId) {
         throw new DomainError('Cannot transfer to the same warehouse');
       }
-      return stockService.transfer(ctx.user.orgId, input);
+      return stockService.transfer(ctx.user.orgId, ctx.user.id, input);
     }),
 
   getMovements: permissionProcedure('inventory.stock.read')

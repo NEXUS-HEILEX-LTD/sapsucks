@@ -256,7 +256,7 @@ export class StockService {
     }, transactionOptions);
   }
 
-  async transfer(orgId: string, input: TransferInput) {
+  async transfer(orgId: string, actorId: string, input: TransferInput) {
     // Stock is kept to four decimals: move exactly what is stored, never zero.
     const amount = roundUnit(assertPositiveQuantity(input.quantity));
     if (amount.isZero()) throw new DomainError('Quantity must be at least 0.0001');
@@ -299,6 +299,23 @@ export class StockService {
           referenceType,
           reason: input.reason ?? `Transfer from ${input.fromWarehouseId}`,
           notes: input.notes,
+        },
+      });
+
+      // Movements don't record who made them.
+      await writeAudit(tx, {
+        orgId,
+        userId: actorId,
+        entityType: 'InvStock',
+        entityId: fromStock.id,
+        action: 'TRANSFER',
+        newValues: {
+          fromWarehouseId: input.fromWarehouseId,
+          toWarehouseId: input.toWarehouseId,
+          productId: input.productId,
+          quantity: amount.toNumber(),
+          referenceType,
+          referenceId,
         },
       });
 

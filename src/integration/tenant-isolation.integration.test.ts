@@ -551,6 +551,7 @@ describe.skipIf(!databaseAvailable)('Tenant isolation', () => {
   describe('treats another organization\'s records like records that don\'t exist', () => {
     let own: Tenant;
     let other: Tenant;
+    const ownEvents = () => db.auditLog.count({ where: { orgId: own.orgId, userId: own.registration.user.id } });
 
     beforeAll(async () => {
       // The numbers and codes of the other organization's records don't exist in this one.
@@ -586,8 +587,11 @@ describe.skipIf(!databaseAvailable)('Tenant isolation', () => {
         }
 
         // With only its own records the same call works, so the refusals were about the records.
+        // What it changes is on record in the organization's own audit log, with who made it.
+        const eventsBefore = await ownEvents();
         await call(own, name, ours);
         expect(await rowsOf(other), `${name} with the organization's own records`).toEqual(theirRows);
+        if (!isQuery) expect(await ownEvents(), `${name} leaves no audit event`).toBeGreaterThan(eventsBefore);
       }
 
       expect([...covered].sort(), `The case for ${name} must give each identifier a value`).toEqual(identifiers(name));

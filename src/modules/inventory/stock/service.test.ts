@@ -194,7 +194,7 @@ describe('StockService', () => {
       .mockResolvedValueOnce(null);
     mocks.tx.invStock.upsert.mockResolvedValue({});
 
-    await service.transfer(orgId, {
+    await service.transfer(orgId, 'user-1', {
       fromWarehouseId: 'warehouse-1',
       toWarehouseId: 'warehouse-2',
       productId,
@@ -207,7 +207,7 @@ describe('StockService', () => {
 
     vi.clearAllMocks();
     await expect(
-      service.transfer(orgId, {
+      service.transfer(orgId, 'user-1', {
         fromWarehouseId: 'warehouse-1',
         toWarehouseId: 'warehouse-2',
         productId,
@@ -282,7 +282,7 @@ describe('StockService', () => {
     expect(mocks.tx.invStock.update).not.toHaveBeenCalled();
   });
 
-  it('writes paired transfer movements under one transfer reference', async () => {
+  it('writes paired transfer movements and an audit event under one transfer reference', async () => {
     mocks.tx.invWarehouse.findMany.mockResolvedValue([
       { id: 'warehouse-1' },
       { id: 'warehouse-2' },
@@ -295,10 +295,10 @@ describe('StockService', () => {
       })
       .mockResolvedValueOnce(null);
     mocks.tx.invStock.upsert
-      .mockResolvedValueOnce({ quantity: d(6), available: d(6) })
-      .mockResolvedValueOnce({ quantity: d(4), available: d(4) });
+      .mockResolvedValueOnce({ id: 'stock-1', quantity: d(6), available: d(6) })
+      .mockResolvedValueOnce({ id: 'stock-2', quantity: d(4), available: d(4) });
 
-    const result = await service.transfer(orgId, {
+    const result = await service.transfer(orgId, 'user-1', {
       fromWarehouseId: 'warehouse-1',
       toWarehouseId: 'warehouse-2',
       productId,
@@ -312,7 +312,21 @@ describe('StockService', () => {
     );
     expect(new Set(references).size).toBe(1);
     expect(accountingMocks.postInventoryAdjustmentJournal).not.toHaveBeenCalled();
-    expect(accountingMocks.writeAudit).not.toHaveBeenCalled();
+    expect(accountingMocks.writeAudit).toHaveBeenCalledWith(mocks.tx, {
+      orgId,
+      userId: 'user-1',
+      entityType: 'InvStock',
+      entityId: 'stock-1',
+      action: 'TRANSFER',
+      newValues: {
+        fromWarehouseId: 'warehouse-1',
+        toWarehouseId: 'warehouse-2',
+        productId,
+        quantity: 4,
+        referenceType: 'STOCK_TRANSFER',
+        referenceId: result.transferId,
+      },
+    });
   });
 
   it('reads movement history from the canonical InvMovement delegate', async () => {

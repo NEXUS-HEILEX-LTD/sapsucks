@@ -197,7 +197,7 @@ describe('stockRouter', () => {
 
       expect(result.fromStock.quantity).toBe(50);
       expect(result.toStock.quantity).toBe(150);
-      expect(mockTransfer).toHaveBeenCalledWith(orgId, {
+      expect(mockTransfer).toHaveBeenCalledWith(orgId, authenticatedUser.id, {
         fromWarehouseId: 'wh-1',
         toWarehouseId: 'wh-2',
         productId: 'prod-1',

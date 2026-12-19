@@ -49,6 +49,19 @@ const receiptInclude = {
   },
 } as const;
 
+/**
+ * The status a purchase order had before its goods began to arrive, as recorded by the last receipt
+ * that found nothing received. The receipts after it found the order PARTIAL.
+ */
+async function statusBeforeReceiving(tx: Prisma.TransactionClient, orgId: string, orderId: string) {
+  const receipt = await tx.purReceipt.findFirst({
+    where: { orgId, orderId, orderStatusBefore: { in: ['APPROVED', 'SENT'] } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { orderStatusBefore: true },
+  });
+  return receipt?.orderStatusBefore ?? 'SENT';
+}
+
 export class ReceiptService {
   async create(orgId: string, userId: string, input: CreateReceiptInput) {
     if (input.lines.length === 0) {
@@ -525,15 +538,11 @@ export class ReceiptService {
       const updatedLineQuantities = receipt.order.lines.map(
         (line) => newReceivedByLine.get(line.id) ?? line.quantityReceived
       );
-      const hasAnyReceipt = updatedLineQuantities.some((quantity) => quantity.isPositive());
+      // Not isPositive(), which is true for zero as well.
+      const hasAnyReceipt = updatedLineQuantities.some((quantity) => quantity.greaterThan(0));
       const isFullyReceived = receipt.order.lines.every((line, index) =>
         updatedLineQuantities[index].greaterThanOrEqualTo(line.quantity)
       );
-      const restoredStatus = ['APPROVED', 'SENT'].includes(
-        receipt.orderStatusBefore
-      )
-        ? receipt.orderStatusBefore
-        : 'SENT';
       const orderStatus =
         receipt.order.status === 'CANCELLED'
           ? 'CANCELLED'
@@ -541,7 +550,7 @@ export class ReceiptService {
             ? 'RECEIVED'
             : hasAnyReceipt
               ? 'PARTIAL'
-              : restoredStatus;
+              : await statusBeforeReceiving(tx, orgId, receipt.order.id);
 
       await tx.purReceipt.update({
         where: { id: receipt.id, orgId },

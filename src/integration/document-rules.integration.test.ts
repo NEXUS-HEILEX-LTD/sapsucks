@@ -133,6 +133,33 @@ describe.skipIf(!databaseAvailable)('Document rules on PostgreSQL', () => {
     expect((await caller.finance.reports.reconciliation()).mismatches).toBe(0);
   });
 
+  it.each(['APPROVED', 'SENT'] as const)('returns a purchase order to %s once all its receipts are reversed', async (status) => {
+    const business = await createBusiness('Reversed Order');
+    const { caller, product, vendor, warehouse } = business;
+    const bolts = await caller.inventory.products.create({ sku: 'BOLT', name: 'Bolts' });
+    const order = await caller.purchasing.purchaseOrders.create({
+      vendorId: vendor.id,
+      warehouseId: warehouse.id,
+      lines: [{ productId: product.id, quantity: 1, unitCost: 4 }, { productId: bolts.id, quantity: 1, unitCost: 2 }],
+    });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: order.id, status: 'PENDING' });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: order.id, status: 'APPROVED' });
+    await caller.purchasing.purchaseOrders.updateStatus({ id: order.id, status });
+    const receiveLine = (productId: string) => caller.purchasing.receipts.create({
+      orderId: order.id,
+      lines: [{ orderLineId: order.lines.find((line) => line.productId === productId)!.id, quantity: 1 }],
+    });
+    const first = await receiveLine(product.id);
+    const second = await receiveLine(bolts.id);
+    expect([first.order.status, second.order.status]).toEqual(['PARTIAL', 'RECEIVED']);
+
+    // The receipt that found the order in its earlier status is reversed first.
+    const reverse = async (id: string) =>
+      (await caller.purchasing.receipts.reverse({ id, reason: 'Wrong supplier' })).order.status;
+    expect(await reverse(first.receipt.id)).toBe('PARTIAL');
+    expect(await reverse(second.receipt.id)).toBe(status);
+  });
+
   it.each([
     ['a zero price', { unitPrice: 0, taxRate: 10 }],
     ['a full discount', { unitPrice: 25, discount: 100, taxRate: 10 }],

@@ -298,6 +298,9 @@ describe('ReceiptService', () => {
     );
 
     expect(result.order).toEqual(expect.objectContaining({ status: 'PARTIAL' }));
+    expect(mocks.tx.purOrder.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: 'PARTIAL' } })
+    );
     expect(mocks.tx.purOrderLine.update).toHaveBeenCalledWith({
       where: { id: 'line-1' },
       data: { quantityReceived: d(2) },
@@ -335,6 +338,36 @@ describe('ReceiptService', () => {
     expect(accountingMocks.writeAudit).toHaveBeenCalledWith(
       mocks.tx,
       expect.objectContaining({ action: 'REVERSE', entityId: 'receipt-1' })
+    );
+  });
+
+  it.each(['APPROVED', 'SENT'])('returns the order to %s once nothing is received any more', async (statusBefore) => {
+    // Another receipt began receiving, so it recorded the status before that; it was reversed first.
+    const line = reversibleReceipt.lines[0];
+    mocks.tx.purReceipt.findFirst
+      .mockResolvedValueOnce({
+        ...reversibleReceipt,
+        orderStatusBefore: 'PARTIAL',
+        order: { ...reversibleReceipt.order, status: 'PARTIAL' },
+        lines: [{ ...line, orderLine: { ...line.orderLine, quantityReceived: d(3) } }],
+      })
+      .mockResolvedValueOnce({ id: 'receipt-1' })
+      .mockResolvedValueOnce({ orderStatusBefore: statusBefore });
+    mocks.tx.invProduct.findMany.mockResolvedValue([{ id: 'product-1', cost: d(9.6842) }]);
+    mocks.tx.invStock.findMany.mockResolvedValue([
+      { productId: 'product-1', quantity: d(3), reserved: d(0) },
+    ]);
+    mocks.tx.finJournal.findUnique.mockResolvedValue({ id: 'journal-1' });
+
+    await service.reverse('org-1', 'user-1', 'receipt-1', 'Wrong supplier');
+
+    expect(mocks.tx.purReceipt.findFirst).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { orgId: 'org-1', orderId: 'po-1', orderStatusBefore: { in: ['APPROVED', 'SENT'] } },
+      })
+    );
+    expect(mocks.tx.purOrder.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: statusBefore } })
     );
   });
 

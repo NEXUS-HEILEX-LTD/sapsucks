@@ -101,6 +101,8 @@ export async function writeAudit(
     action: string;
     oldValues?: Prisma.InputJsonValue;
     newValues?: Prisma.InputJsonValue;
+    /** Where the request came from, for events that someone may have to investigate. */
+    origin?: { clientIp?: string; userAgent?: string | null };
   }
 ) {
   await tx.auditLog.create({
@@ -112,6 +114,11 @@ export async function writeAudit(
       action: input.action,
       oldValues: input.oldValues,
       newValues: input.newValues,
+      ...(input.origin && {
+        // "unknown" when there is no trusted proxy.
+        ipAddress: input.origin.clientIp === 'unknown' ? null : input.origin.clientIp,
+        userAgent: input.origin.userAgent?.slice(0, 512),
+      }),
     },
   });
 }

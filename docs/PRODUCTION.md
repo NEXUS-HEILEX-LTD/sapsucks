@@ -88,6 +88,15 @@ site, the command also prints a link that fills in the code.
   support bypass. Follow an approved, audited database recovery procedure rather
   than weakening the public endpoint.
 
+## Exporting, closing and deleting an organization
+
+Under Administration → Organization, an owner can download everything the
+organization has stored as one JSON file. Only password hashes, sessions and the
+digests of recovery and invite codes are left out. An export keeps one database
+connection busy until it is downloaded, for 30 minutes at most, and each
+application process runs two at a time. The audit log records every one as
+`EXPORT`.
+
 ## Database deployment
 
 Never use `prisma db push` in production. Back up the database, review the SQL

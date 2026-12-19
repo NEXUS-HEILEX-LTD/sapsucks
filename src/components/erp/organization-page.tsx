@@ -7,6 +7,7 @@ import { hasPermission } from '@/core/permissions';
 import { organizationFiscalYearStartMonth, organizationTimeZone } from '@/shared/business-date';
 import { CompanyDetailsSection, companyDetailsForm, companyDetailsInput } from './company-details';
 import { LookupSelect } from './lookup-select';
+import { OrganizationDataSection } from './organization-data-section';
 import { ErrorState, PageHeader, PrimaryButton, SecondaryButton } from './page-primitives';
 import { localeOptions, timeZoneOptions } from './regional-options';
 import { resolvePath } from './utils';
@@ -156,6 +157,7 @@ export function OrganizationPage() {
           </aside>
         </form>
       )}
+      {user?.role === 'OWNER' ? <OrganizationDataSection /> : null}
     </>
   );
 }

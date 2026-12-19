@@ -5,7 +5,7 @@ import { assertMoneyAmount, sumDecimals, toDecimal, type Decimal, type DecimalVa
 import { assertCustomer, assertVendor, businessDateFor, type TransactionClient, writeAudit } from '@/shared/db/erp';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
 import { openBalance, settlement } from '@/modules/sales/invoices/settlement';
-import { calendarDay } from '@/shared/business-date';
+import { calendarDay, isoDay } from '@/shared/business-date';
 
 interface BasePaymentInput {
   accountId?: string;
@@ -106,6 +106,16 @@ function netApplications(applications: Array<{ invoiceId: string | null; billId:
     net.set(key, { invoiceId, billId, amount: amount.plus(net.get(key)?.amount ?? 0) });
   }
   return [...net.values()].filter(({ amount }) => !amount.isZero());
+}
+
+/** An opening invoice or bill is what was still open on the cut-over date: what was paid before is off it. */
+function assertNotPaidBefore(document: { openingDate: Date | null }, number: string, appliedOn: Date) {
+  if (!document.openingDate || appliedOn >= document.openingDate) return;
+  const day = isoDay(document.openingDate);
+  throw new DomainError(
+    `${number} was brought over with what was still open on ${day}, so earlier payments are already taken off it. ` +
+      `Date this payment ${day} or later.`
+  );
 }
 
 /** Adds the applied and the unapplied (on-account) amount of a payment to its record. */
@@ -518,6 +528,7 @@ export class PaymentService {
       if (!OPEN_INVOICE_STATUSES.includes(invoice.status)) {
         throw new DomainError(`Invoice ${invoice.invoiceNumber} is not open`, 'CONFLICT');
       }
+      assertNotPaidBefore(invoice, invoice.invoiceNumber, appliedOn);
     }
     await tx.finPaymentApplication.createMany({
       data: [...applicationMap.entries()].map(([invoiceId, amount]) => ({ paymentId, invoiceId, amount, appliedOn })),
@@ -559,6 +570,7 @@ export class PaymentService {
       if (!OPEN_BILL_STATUSES.includes(bill.status)) {
         throw new DomainError(`Bill ${bill.billNumber} is not open`, 'CONFLICT');
       }
+      assertNotPaidBefore(bill, bill.billNumber, appliedOn);
     }
     await tx.finPaymentApplication.createMany({
       data: [...applicationMap.entries()].map(([billId, amount]) => ({ paymentId, billId, amount, appliedOn })),

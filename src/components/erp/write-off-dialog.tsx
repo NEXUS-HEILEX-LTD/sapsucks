@@ -14,9 +14,10 @@ export function WriteOffDialog({ row, onClose, onSaved }: RowDialogProps) {
   const accounts = trpc.sales.invoices.writeOffAccounts.useQuery(undefined, { retry: false });
   const writeOff = trpc.sales.invoices.writeOff.useMutation({ retry: false });
   const open = centsToAmount(openBalanceCents(row));
-  const issuedOn = new Date(row.issueDate as string | Date).toISOString().slice(0, 10);
+  // An opening invoice is only in the books from the cut-over date on.
+  const earliest = new Date((row.openingDate ?? row.issueDate) as string | Date).toISOString().slice(0, 10);
   const today = todayIso();
-  const latest = issuedOn > today ? issuedOn : today;
+  const latest = earliest > today ? earliest : today;
   const [form, setForm] = useState({ amount: open, date: latest, accountId: '', reason: '' });
   const [message, setMessage] = useState('');
   const currency = String(row.currency ?? organizationCurrency);
@@ -60,7 +61,7 @@ export function WriteOffDialog({ row, onClose, onSaved }: RowDialogProps) {
           </label>
           <label>
             <span className="erp-label">Date *</span>
-            <input className="erp-input" required type="date" min={issuedOn} max={latest} value={form.date} onChange={(event) => setForm({ ...form, date: event.target.value })} />
+            <input className="erp-input" required type="date" min={earliest} max={latest} value={form.date} onChange={(event) => setForm({ ...form, date: event.target.value })} />
           </label>
           <label className="sm:col-span-2">
             <span className="erp-label">Expense account *</span>

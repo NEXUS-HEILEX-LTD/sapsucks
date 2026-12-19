@@ -215,7 +215,7 @@ describe.skipIf(!databaseAvailable)('Closing the books on PostgreSQL', () => {
     await db.salesInvoice.update({ where: { id: invoice.id }, data: { issueDate: lastMonth } });
     await expect(caller.sales.invoices.updateStatus({ id: invoice.id, status: 'SENT' })).rejects.toThrow('Cancel this draft');
     await caller.sales.invoices.updateStatus({ id: invoice.id, status: 'CANCELLED' });
-    const replacement = await caller.sales.invoices.createFromOrder({ orderId: invoice.orderId, dueDate: farAway });
+    const replacement = await caller.sales.invoices.createFromOrder({ orderId: invoice.orderId!, dueDate: farAway });
     await caller.sales.invoices.updateStatus({ id: replacement.id, status: 'SENT' });
 
     await caller.purchasing.receipts.reverse({ id: receipt.id, reason: 'Damaged' });

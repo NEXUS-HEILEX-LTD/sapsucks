@@ -128,6 +128,39 @@ describe('PaymentService', () => {
     });
   });
 
+  // What was paid before the cut-over date is off the open amount already, and in the bank balance.
+  it('takes payments on opening invoices and bills from the cut-over date on only', async () => {
+    const opening = { openingDate: new Date('2026-08-31T00:00:00.000Z'), total: 100, paidAmount: 0 };
+    tx.salesInvoice.findMany.mockResolvedValue(prismaDecimals([{ ...opening, id: 'invoice-1', invoiceNumber: 'OLD-1', status: 'SENT' }]));
+    tx.purBill.findMany.mockResolvedValue(prismaDecimals([{ ...opening, id: 'bill-1', billNumber: 'OLD-2', status: 'RECEIVED' }]));
+    tx.finPayment.findUniqueOrThrow.mockResolvedValue(paymentRecord('payment-1'));
+    for (const entries of [tx.finArEntry, tx.finApEntry]) entries.updateMany.mockResolvedValue({ count: 1 });
+    const receive = (day: Date) => {
+      tx.finPayment.create.mockResolvedValue({ id: 'payment-1', date: day });
+      return service.createCustomer(orgId, {
+        customerId: 'customer-1', amount: 100, method: 'ACH', date: day, applications: [{ invoiceId: 'invoice-1', amount: 100 }],
+      }, actorId);
+    };
+    const pay = (day: Date) => {
+      tx.finPayment.create.mockResolvedValue({ id: 'payment-1', date: day });
+      return service.createVendor(orgId, {
+        vendorId: 'vendor-1', amount: 100, method: 'ACH', date: day, applications: [{ billId: 'bill-1', amount: 100 }],
+      }, actorId);
+    };
+    const dayBefore = new Date('2026-08-30T00:00:00.000Z');
+
+    await expect(receive(dayBefore)).rejects.toThrow(
+      'OLD-1 was brought over with what was still open on 2026-08-31, so earlier payments are already taken off it. ' +
+        'Date this payment 2026-08-31 or later.'
+    );
+    await expect(pay(dayBefore)).rejects.toThrow('OLD-2 was brought over with what was still open on 2026-08-31');
+    expect(posting.postJournal).not.toHaveBeenCalled();
+
+    await receive(opening.openingDate);
+    await pay(opening.openingDate);
+    expect(posting.postJournal).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects applications that exceed the payment before starting database work', async () => {
     await expect(
       service.createCustomer(

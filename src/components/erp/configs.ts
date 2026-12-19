@@ -29,6 +29,9 @@ const addressFields = (prefix: string): FieldConfig[] => [
   { name: `${prefix}.country`, label: 'Country', defaultValue: 'US', nullable: true },
 ];
 
+/** Marks the invoices and bills that were brought over from the company's previous system. */
+const openingNote = (document: unknown) =>
+  (document as { openingDate?: unknown } | undefined)?.openingDate ? 'Opening balance' : undefined;
 /** A document with a payment applied cannot be cancelled until the payment is reversed. */
 const hasPayments = (row: Record<string, unknown>) => Number(row.paidAmount ?? 0) > 0;
 /** Nor can an invoice with credit notes or write-offs, until they are undone. */
@@ -168,7 +171,8 @@ export const resourceConfigs = {
     updateProcedure: 'sales.invoices.update',
     detailProcedure: 'sales.invoices.getById',
     editable: (row) => row.status === 'DRAFT',
-    printPath: (row) => `/sales/invoices/${row.invoiceNumber}/print`,
+    // The previous system issued an opening invoice; here there is only its open amount.
+    printPath: (row) => row.openingDate ? undefined : `/sales/invoices/${row.invoiceNumber}/print`,
     paginated: true,
     searchable: true,
     statusOptions: invoiceStatuses,
@@ -179,7 +183,7 @@ export const resourceConfigs = {
       { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, updateOnly: true, nullable: true, help: 'Printed on the invoice.' },
     ],
     columns: [
-      { key: 'invoiceNumber', label: 'Invoice' },
+      { key: 'invoiceNumber', label: 'Invoice', note: openingNote },
       { key: 'customer.name', label: 'Customer' },
       { key: 'status', label: 'Status', format: 'status' },
       { key: 'dueDate', label: 'Due', format: 'date' },
@@ -188,8 +192,8 @@ export const resourceConfigs = {
       { key: 'balance', label: 'To pay', format: 'money', align: 'right' },
     ],
     rowDialogs: [
-      // An invoice with a zero total can have free goods that come back.
-      { label: 'Credit', permission: 'sales.invoices.credit', visible: (row) => !['DRAFT', 'CANCELLED'].includes(String(row.status)) && (Number(row.creditedAmount ?? 0) + Number(row.writtenOffAmount ?? 0) < Number(row.total) || Number(row.total) === 0), dialog: CreditInvoiceDialog },
+      // An opening invoice has no lines to credit. An invoice with a zero total can have free goods that come back.
+      { label: 'Credit', permission: 'sales.invoices.credit', visible: (row) => !row.openingDate && !['DRAFT', 'CANCELLED'].includes(String(row.status)) && (Number(row.creditedAmount ?? 0) + Number(row.writtenOffAmount ?? 0) < Number(row.total) || Number(row.total) === 0), dialog: CreditInvoiceDialog },
       { label: 'Write off', permission: 'sales.invoices.credit', visible: (row) => ['SENT', 'PARTIAL', 'OVERDUE'].includes(String(row.status)), dialog: WriteOffDialog },
     ],
     detailSection: InvoiceCorrections,
@@ -474,7 +478,7 @@ export const resourceConfigs = {
       ],
     },
     columns: [
-      { key: 'billNumber', label: 'Bill' },
+      { key: 'billNumber', label: 'Bill', note: openingNote },
       { key: 'vendor.name', label: 'Vendor' },
       { key: 'status', label: 'Status', format: 'status' },
       { key: 'dueDate', label: 'Due', format: 'date' },
@@ -569,7 +573,7 @@ export const resourceConfigs = {
     fields: [],
     columns: [
       { key: 'customer.name', label: 'Customer' },
-      { key: 'invoice.invoiceNumber', label: 'Invoice' },
+      { key: 'invoice.invoiceNumber', label: 'Invoice', note: (row) => openingNote(row.invoice) },
       { key: 'dueDate', label: 'Due date', format: 'date' },
       { key: 'amount', label: 'Original', format: 'money', align: 'right' },
       { key: 'balance', label: 'Balance', format: 'money', align: 'right' },
@@ -590,7 +594,7 @@ export const resourceConfigs = {
     fields: [],
     columns: [
       { key: 'vendor.name', label: 'Vendor' },
-      { key: 'bill.billNumber', label: 'Bill' },
+      { key: 'bill.billNumber', label: 'Bill', note: (row) => openingNote(row.bill) },
       { key: 'dueDate', label: 'Due date', format: 'date' },
       { key: 'amount', label: 'Original', format: 'money', align: 'right' },
       { key: 'balance', label: 'Balance', format: 'money', align: 'right' },

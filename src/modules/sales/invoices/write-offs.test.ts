@@ -95,12 +95,19 @@ describe('WriteOffService', () => {
     ['anything of a paid invoice', {}, { status: 'PAID', paidAmount: 121 }, 'Nothing is left to pay on this invoice'],
     ['anything of a cancelled invoice', {}, { status: 'CANCELLED' }, 'Nothing is left to pay on this invoice'],
     ['before the invoice', { date: day('2026-11-30') }, {}, 'The date cannot be before the date of the invoice, 2026-12-01'],
+    ['an opening invoice before it was brought over', { date: day('2026-12-09') }, { openingDate: day('2026-12-10') }, 'The date cannot be before the cut-over date, 2026-12-10'],
   ])('does not write off %s', async (_what, input, changes, message) => {
     tx.salesInvoice.findFirst.mockResolvedValue(invoice(changes));
 
     await expect(writeOff(input)).rejects.toThrow(message);
     expect(tx.salesWriteOff.create).not.toHaveBeenCalled();
     expect(posting.postJournal).not.toHaveBeenCalled();
+  });
+
+  it('can be dated back to the cut-over date for an opening invoice', async () => {
+    tx.salesInvoice.findFirst.mockResolvedValue(invoice({ openingDate: day('2026-12-10') }));
+    await writeOff({ date: day('2026-12-10') });
+    expect(posting.postJournal).toHaveBeenCalledWith(tx, expect.objectContaining({ date: day('2026-12-10') }));
   });
 
   it('needs an active expense account of the organization', async () => {

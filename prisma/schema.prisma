@@ -25,6 +25,9 @@ model Organization {
   /// Nothing can be posted on or before this day; null while no period is closed. Changed only by
   /// the books service, which waits for postings in progress (see assertBooksOpen).
   booksLockedThrough         DateTime? @map("books_locked_through") @db.Date
+  /// The cut-over date: the last day the company kept its books in its previous system. Opening
+  /// balances are posted on it. Null while none is chosen, as for a company that starts here.
+  openingDate                DateTime? @map("opening_date") @db.Date
   /// Set while the organization is closed: its data is kept, but nobody can sign in.
   closedAt                   DateTime? @map("closed_at")
   createdAt                  DateTime  @default(now()) @map("created_at")
@@ -335,7 +338,7 @@ model SalesInvoice {
   id            String        @id @default(cuid())
   orgId         String        @map("org_id")
   customerId    String        @map("customer_id")
-  orderId       String        @map("order_id")
+  orderId       String?       @map("order_id")
   invoiceNumber String        @map("invoice_number")
   status        InvoiceStatus @default(DRAFT)
   subtotal      Decimal       @default(0) @db.Decimal(19, 4)
@@ -344,6 +347,9 @@ model SalesInvoice {
   total         Decimal       @default(0) @db.Decimal(19, 4)
   currency      String        @default("USD")
   issueDate     DateTime      @default(now()) @map("issue_date")
+  /// Only on an invoice that was still open in the company's previous system: the cut-over date, on
+  /// which it was posted as an opening balance, not as a sale. It has no order and no lines.
+  openingDate   DateTime?     @map("opening_date") @db.Date
   dueDate       DateTime      @map("due_date")
   paidAmount    Decimal       @default(0) @map("paid_amount") @db.Decimal(19, 4)
   sentAt        DateTime?     @map("sent_at")
@@ -364,7 +370,7 @@ model SalesInvoice {
 
   org                 Organization            @relation(fields: [orgId], references: [id], onDelete: Cascade)
   customer            SalesCustomer           @relation(fields: [customerId], references: [id])
-  order               SalesOrder              @relation(fields: [orderId], references: [id])
+  order               SalesOrder?             @relation(fields: [orderId], references: [id], onDelete: Restrict)
   lines               SalesInvoiceLine[]
   arEntries           FinArEntry[]
   paymentApplications FinPaymentApplication[]
@@ -372,7 +378,9 @@ model SalesInvoice {
   creditNotes SalesCreditNote[]
   writeOffs   SalesWriteOff[]
 
-  @@unique([orgId, invoiceNumber])
+  // Invoice numbers are unique among the invoices made here, and apart from those among the opening
+  // invoices that are not cancelled, which keep the number they had. The migrations create both
+  // indexes, because Prisma can't describe them.
   @@index([orgId, status])
   @@index([customerId])
   @@index([orderId])
@@ -868,28 +876,30 @@ model PurReceiptLine {
 }
 
 model PurBill {
-  id         String     @id @default(cuid())
-  orgId      String     @map("org_id")
-  vendorId   String     @map("vendor_id")
-  orderId    String     @map("order_id")
-  billNumber String     @map("bill_number")
-  status     BillStatus @default(DRAFT)
-  subtotal   Decimal    @default(0) @db.Decimal(19, 4)
-  taxAmount  Decimal    @default(0) @map("tax_amount") @db.Decimal(19, 4)
-  taxRate    Decimal    @default(0) @map("tax_rate") @db.Decimal(7, 4)
-  total      Decimal    @default(0) @db.Decimal(19, 4)
-  currency   String     @default("USD")
-  issueDate  DateTime   @default(now()) @map("issue_date")
-  dueDate    DateTime   @map("due_date")
-  paidAmount Decimal    @default(0) @map("paid_amount") @db.Decimal(19, 4)
-  paidAt     DateTime?  @map("paid_at")
-  notes      String?
-  createdAt  DateTime   @default(now()) @map("created_at")
-  updatedAt  DateTime   @updatedAt @map("updated_at")
+  id          String     @id @default(cuid())
+  orgId       String     @map("org_id")
+  vendorId    String     @map("vendor_id")
+  orderId     String?    @map("order_id")
+  billNumber  String     @map("bill_number")
+  status      BillStatus @default(DRAFT)
+  subtotal    Decimal    @default(0) @db.Decimal(19, 4)
+  taxAmount   Decimal    @default(0) @map("tax_amount") @db.Decimal(19, 4)
+  taxRate     Decimal    @default(0) @map("tax_rate") @db.Decimal(7, 4)
+  total       Decimal    @default(0) @db.Decimal(19, 4)
+  currency    String     @default("USD")
+  issueDate   DateTime   @default(now()) @map("issue_date")
+  /// Only on a bill that was still open in the company's previous system, like an invoice's.
+  openingDate DateTime?  @map("opening_date") @db.Date
+  dueDate     DateTime   @map("due_date")
+  paidAmount  Decimal    @default(0) @map("paid_amount") @db.Decimal(19, 4)
+  paidAt      DateTime?  @map("paid_at")
+  notes       String?
+  createdAt   DateTime   @default(now()) @map("created_at")
+  updatedAt   DateTime   @updatedAt @map("updated_at")
 
   org                 Organization            @relation(fields: [orgId], references: [id], onDelete: Cascade)
   vendor              PurVendor               @relation(fields: [vendorId], references: [id])
-  order               PurOrder                @relation(fields: [orderId], references: [id])
+  order               PurOrder?               @relation(fields: [orderId], references: [id], onDelete: Restrict)
   lines               PurBillLine[]
   apEntries           FinApEntry[]
   paymentApplications FinPaymentApplication[]

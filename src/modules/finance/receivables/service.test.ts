@@ -101,7 +101,8 @@ describe('receivables aging', () => {
     expect(query.sql).toContain('application."applied_on" <= CAST(');
     expect(query.sql).toContain('payment."reversed_at" IS NULL OR payment."reversed_at" >');
     expect(query.sql).toContain('NOT (document."status" = \'CANCELLED\' AND document."updated_at" <=');
-    expect(query.sql).toContain('document."issue_date" < CAST(');
+    // An opening balance counts from the cut-over date, as in the ledger, not from its issue date.
+    expect(query.sql).toContain('COALESCE(document."opening_date", document."issue_date") < CAST(');
     expect(query.sql).toContain('"fin_ar_entries"');
     expect(query.sql).toMatch(/HAVING[\s\S]*> 0/);
     expect(query.values).toContain('org-a');

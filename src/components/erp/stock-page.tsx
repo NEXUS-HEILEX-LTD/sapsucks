@@ -116,7 +116,7 @@ export function StockPage() {
         {!selectedWarehouseId ? <EmptyState title="Choose a warehouse" description="Select a warehouse above to inspect its stock position." />
           : stock.isLoading ? <LoadingTable columns={5} />
             : stock.error ? <ErrorState message={stock.error.message} onRetry={() => stock.refetch()} />
-              : stockRows.length === 0 ? <EmptyState title="No stock in this warehouse" description="Receive goods or create an adjustment to establish an opening quantity." />
+              : stockRows.length === 0 ? <EmptyState title="No stock in this warehouse" description="Receive goods, or enter what you already had under Finance → Opening balances." />
                 : <DataTable columns={[
                   { key: 'product.sku', label: 'SKU' },
                   { key: 'product.name', label: 'Product' },

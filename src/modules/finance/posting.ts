@@ -6,8 +6,10 @@ import {
   assertAccounts,
   businessDateFor,
   nextDocumentNumber,
+  nextDocumentNumbers,
   type TransactionClient,
   writeAudit,
+  writeAudits,
 } from '@/shared/db/erp';
 
 export interface PostingLine {
@@ -69,7 +71,9 @@ export const SYSTEM_REFERENCE_TYPES: ReadonlySet<string> = new Set([
   'INVENTORY_ADJUSTMENT',
   'INVENTORY_REVALUATION',
   'JOURNAL_REVERSAL',
+  'OPENING_BILL',
   'OPENING_INVENTORY',
+  'OPENING_INVOICE',
   'PURCHASE_BILL',
   'PURCHASE_RECEIPT',
   'PURCHASE_RECEIPT_REVERSAL',
@@ -94,15 +98,24 @@ export function journalTotals(lines: ReturnType<typeof normalizePostingLines>) {
 }
 
 /**
- * Refuses to post on or before the day the books are locked through (Finance → Close the books).
+ * The day the books are locked through (Finance → Close the books), or null.
  *
  * The row lock keeps that day from changing until this transaction ends. FOR KEY SHARE is the lock
  * that inserting any record of the organization takes through its foreign key, so postings still
  * run alongside each other and alongside changes to other settings; only changing the day takes
  * FOR UPDATE, which waits for them. A serializable transaction that began before the day changed
  * cannot see the new one: it fails here, with a conflict that is safe to retry.
- *
- * `remedy` tells the user what to do when the date is locked.
+ */
+export async function booksLockedThrough(tx: TransactionClient, orgId: string): Promise<Date | null> {
+  const [organization] = await tx.$queryRaw<Array<{ lockedThrough: Date | null }>>(Prisma.sql`
+    SELECT "books_locked_through" AS "lockedThrough" FROM "organizations" WHERE "id" = ${orgId} FOR KEY SHARE
+  `);
+  return organization?.lockedThrough ?? null;
+}
+
+/**
+ * Refuses to post on or before the day the books are locked through. `remedy` tells the user what to
+ * do when the date is locked.
  */
 export async function assertBooksOpen(
   tx: TransactionClient,
@@ -110,10 +123,7 @@ export async function assertBooksOpen(
   date: Date,
   remedy = 'Use a later date'
 ): Promise<void> {
-  const [organization] = await tx.$queryRaw<Array<{ lockedThrough: Date | null }>>(Prisma.sql`
-    SELECT "books_locked_through" AS "lockedThrough" FROM "organizations" WHERE "id" = ${orgId} FOR KEY SHARE
-  `);
-  const lockedThrough = organization?.lockedThrough;
+  const lockedThrough = await booksLockedThrough(tx, orgId);
   const day = calendarDay(date);
   if (!lockedThrough || day > lockedThrough) return;
   // Shipments, adjustments and reversals are always dated today; no other date can be chosen.
@@ -230,4 +240,116 @@ export async function reverseJournal(
     data: { status: 'REVERSED', reversedAt: new Date() },
   });
   return reversal;
+}
+
+type JournalEntry = Pick<
+  Parameters<typeof postJournal>[1],
+  'description' | 'referenceType' | 'referenceId' | 'reversalOfId' | 'lines'
+>;
+
+/**
+ * Posts many journals dated the same day, such as those of an import. Each one is checked, numbered
+ * and audited as by postJournal, but they are saved together, because thousands of them would take
+ * minutes one after the other.
+ */
+export async function postJournals(
+  tx: TransactionClient,
+  input: { orgId: string; createdBy: string; date: Date; lockedRemedy?: string; journals: JournalEntry[] }
+) {
+  const { orgId, createdBy, date } = input;
+  if (input.journals.length === 0) return;
+  const journals = input.journals.map((journal) => {
+    const lines = normalizePostingLines(journal.lines);
+    return { ...journal, lines, ...journalTotals(lines) };
+  });
+  await assertAccounts(tx, orgId, journals.flatMap(({ lines }) => lines.map((line) => line.accountId)), {
+    allowInactive: journals.every((journal) => journal.reversalOfId),
+  });
+  await assertBooksOpen(tx, orgId, date, input.lockedRemedy);
+  const numbers = await nextDocumentNumbers(tx, orgId, 'FIN_JOURNAL', 'JE', journals.length);
+  const created = await tx.finJournal.createManyAndReturn({
+    data: journals.map(({ description, referenceType, referenceId, reversalOfId, totalDebits, totalCredits }, index) => ({
+      orgId,
+      journalNumber: numbers[index],
+      date,
+      status: 'POSTED' as const,
+      description,
+      referenceType,
+      referenceId,
+      reversalOfId,
+      totalDebits,
+      totalCredits,
+      createdBy,
+      postedAt: new Date(),
+    })),
+    select: { id: true, journalNumber: true },
+  });
+  const ids = new Map(created.map((journal) => [journal.journalNumber, journal.id]));
+  await tx.finJournalLine.createMany({
+    data: journals.flatMap(({ lines }, index) => lines.map((line, position) => ({
+      journalId: ids.get(numbers[index])!,
+      lineNumber: position + 1,
+      accountId: line.accountId,
+      debit: line.debit,
+      credit: line.credit,
+      description: line.description,
+    }))),
+  });
+  await writeAudits(tx, journals.map(({ totalDebits, totalCredits }, index) => ({
+    orgId,
+    userId: createdBy,
+    entityType: 'FinJournal',
+    entityId: ids.get(numbers[index])!,
+    action: 'POST',
+    newValues: {
+      journalNumber: numbers[index],
+      totalDebits: totalDebits.toNumber(),
+      totalCredits: totalCredits.toNumber(),
+    },
+  })));
+}
+
+/**
+ * Reverses many journals at once, all on the given day, whereas reverseJournal dates the reversal
+ * of a single one today.
+ */
+export async function reverseJournals(
+  tx: TransactionClient,
+  input: {
+    orgId: string;
+    createdBy: string;
+    journalIds: string[];
+    date: Date;
+    reason: string;
+    lockedRemedy?: string;
+  }
+) {
+  const { orgId, journalIds } = input;
+  const originals = await tx.finJournal.findMany({
+    where: { orgId, id: { in: journalIds }, status: 'POSTED' },
+    include: { lines: { orderBy: { lineNumber: 'asc' } } },
+    orderBy: { journalNumber: 'asc' },
+  });
+  if (originals.length !== journalIds.length) {
+    throw new DomainError('Only posted journals can be reversed', 'CONFLICT');
+  }
+  await postJournals(tx, {
+    ...input,
+    journals: originals.map((original) => ({
+      description: `Reversal of ${original.journalNumber}: ${input.reason}`,
+      referenceType: 'JOURNAL_REVERSAL',
+      referenceId: original.id,
+      reversalOfId: original.id,
+      lines: original.lines.map((line) => ({
+        accountId: line.accountId,
+        debit: line.credit,
+        credit: line.debit,
+        description: line.description ?? undefined,
+      })),
+    })),
+  });
+  await tx.finJournal.updateMany({
+    where: { orgId, id: { in: journalIds } },
+    data: { status: 'REVERSED', reversedAt: new Date() },
+  });
 }

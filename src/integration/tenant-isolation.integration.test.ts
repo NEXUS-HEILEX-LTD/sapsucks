@@ -216,6 +216,12 @@ async function createTenant(label: string, { price, firstNumber }: { price: numb
       invoiceId: id, reason: 'Returned', lines: [{ invoiceLineId: line.id, quantity: 1, warehouseId: warehouse.id }],
     });
   };
+  const cutOver = new Date('2026-10-31T00:00:00.000Z');
+  const openBefore = { issueDate: cutOver, dueDate: DUE_DATE, amount: price };
+  const newOpeningInvoice = () =>
+    caller.finance.openingBalances.invoices.enter({ customerId: customer.id, invoiceNumber: unique(), ...openBefore });
+  const newOpeningBill = () =>
+    caller.finance.openingBalances.bills.enter({ vendorId: vendor.id, billNumber: unique(), ...openBefore });
   const customerPayment = (applications: Array<{ invoiceId: string; amount: number }> = []) =>
     caller.finance.payments.createCustomer({ customerId: customer.id, amount: price, method: 'ACH', date, applications });
   const vendorPayment = (applications: Array<{ billId: string; amount: number }> = []) =>
@@ -247,6 +253,10 @@ async function createTenant(label: string, { price, firstNumber }: { price: numb
   const bill = await business.bill(purchaseOrder);
   await vendorPayment([{ billId: bill.id, amount: 1 }]);
 
+  await caller.finance.openingBalances.setCutOverDate({ date: cutOver });
+  await newOpeningInvoice();
+  await newOpeningBill();
+
   const expenses = await caller.finance.accounts.create({
     code: `${label}-6000`, name: `${label} rent`, type: 'EXPENSE', parentId: account['5100'],
   });
@@ -262,10 +272,11 @@ async function createTenant(label: string, { price, firstNumber }: { price: numb
 
   return {
     ...business,
-    account, adjustment, bill, colleague, creditNote, date, expenses, invoice, journal, journalLines, lines, order, otherWarehouse,
-    payment, priceList, purchaseLines, purchaseOrder, quote, receipt, secondProduct, terms, unique,
-    acceptedQuote, customerPayment, draftJournal, draftQuote, newBill, newCreditNote, newCustomer, newPriceList, newProduct,
-    newUser, newVendor, newWarehouse, postedJournal, receivedOrder, twoLinePurchaseOrder, vendorPayment,
+    account, adjustment, bill, colleague, creditNote, date, expenses, invoice, journal, journalLines, lines, openBefore, order,
+    otherWarehouse, payment, priceList, purchaseLines, purchaseOrder, quote, receipt, secondProduct, terms, unique,
+    acceptedQuote, customerPayment, draftJournal, draftQuote, newBill, newCreditNote, newCustomer, newOpeningBill,
+    newOpeningInvoice, newPriceList, newProduct, newUser, newVendor, newWarehouse, postedJournal, receivedOrder,
+    twoLinePurchaseOrder, vendorPayment,
   };
 }
 
@@ -508,6 +519,13 @@ const cases: Record<string, BuildInput | BuildInput[]> = {
   'finance.payments.reverse': async (t) => ({
     id: (await t.customerPayment([{ invoiceId: (await t.issuedInvoice(t.terms)).id, amount: 1 }])).id, reason: 'Mistake',
   }),
+
+  'finance.openingBalances.invoices.enter': (t) => ({ customerId: t.customer.id, invoiceNumber: t.unique(), ...t.openBefore }),
+  'finance.openingBalances.invoices.list': (t) => ({ search: t.label }),
+  'finance.openingBalances.invoices.undo': async (t) => ({ id: (await t.newOpeningInvoice()).id }),
+  'finance.openingBalances.bills.enter': (t) => ({ vendorId: t.vendor.id, billNumber: t.unique(), ...t.openBefore }),
+  'finance.openingBalances.bills.list': (t) => ({ search: t.label }),
+  'finance.openingBalances.bills.undo': async (t) => ({ id: (await t.newOpeningBill()).id }),
 
   'finance.reports.generalLedger': (t) => ({ accountId: t.expenses.id }),
   // Names no record, but can't be called without a date: one that takes in every draft.

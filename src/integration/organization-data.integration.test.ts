@@ -60,6 +60,12 @@ async function busyOrganization(label: string) {
     invoiceId: invoice.id, reason: 'Broken', lines: [{ invoiceLineId: invoice.lines[0].id, quantity: 1, warehouseId: warehouse.id }],
   });
 
+  // What it brought over from its previous system has no order and no lines.
+  await caller.finance.openingBalances.setCutOverDate({ date });
+  const open = { issueDate: date, dueDate: DUE_DATE, amount: 12.5 };
+  await caller.finance.openingBalances.invoices.enter({ ...open, customerId: customer.id, invoiceNumber: 'OLD-1' });
+  await caller.finance.openingBalances.bills.enter({ ...open, vendorId: vendor.id, billNumber: 'OLD-2' });
+
   // A journal and its reversal, which refers to it.
   const accounts = await db.finAccount.findMany({ where: { orgId, code: { in: ['1000', '3000'] } }, orderBy: { code: 'asc' } });
   const journal = await caller.finance.journalEntries.create({
@@ -167,10 +173,13 @@ describe.skipIf(!databaseAvailable)('organization data on PostgreSQL', () => {
 
     // Amounts are exact, dates are ISO, and settings and audit values keep their structure.
     expect(tables.SalesOrder).toEqual([expect.objectContaining({ total: '40.5', status: 'SHIPPED' })]);
-    expect(tables.SalesInvoice).toEqual([expect.objectContaining({
-      companyDetails: expect.objectContaining({ name: `Mine Tenant ${mine.runId}` }),
-      customerDetails: expect.objectContaining({ name: 'Mine customer' }),
-    })]);
+    const issued = tables.SalesInvoice.find((invoice) => invoice.openingDate === null);
+    expect(issued).toMatchObject({
+      companyDetails: { name: `Mine Tenant ${mine.runId}` }, customerDetails: { name: 'Mine customer' },
+    });
+    expect(tables.SalesInvoice).toEqual(expect.arrayContaining([issued, expect.objectContaining({
+      invoiceNumber: 'OLD-1', total: '12.5', orderId: null, openingDate: '2026-11-02T00:00:00.000Z',
+    })]));
     expect(tables.SalesInvoiceLine).toEqual([expect.objectContaining({ sku: 'Mine-WIDGET', name: 'Mine widget', unit: 'EA' })]);
     expect(tables.SalesCreditNote).toEqual([expect.objectContaining({
       creditNoteNumber: 'CN-000001', total: '20.25', customerDetails: expect.objectContaining({ name: 'Mine customer' }),

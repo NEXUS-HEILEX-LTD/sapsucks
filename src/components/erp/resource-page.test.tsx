@@ -1016,3 +1016,75 @@ describe('detail panel', () => {
     expect(detail('Created At')).toBe('Nov 10, 2026, 1:00 AM');
   });
 });
+
+describe('opening balances', () => {
+  beforeEach(() => {
+    trpcCalls.query.mockReset().mockImplementation(respond);
+    configureFormatting({ locale: 'en-US', timeZone: 'America/Los_Angeles' });
+  });
+  afterEach(() => configureFormatting({}));
+
+  // Brought over from the previous system: no order, no lines and no tax.
+  const brought = {
+    status: 'OVERDUE', orderId: null, order: null, openingDate: new Date('2026-12-31T00:00:00.000Z'),
+    issueDate: new Date('2026-11-20T00:00:00.000Z'), dueDate: new Date('2026-12-20T00:00:00.000Z'),
+    subtotal: '120.5', taxRate: '0', taxAmount: '0', total: '120.5', paidAmount: '0', lines: [],
+  };
+  const invoice = { ...brought, id: 'invoice-1', invoiceNumber: 'OLD-77', customer: { name: 'Northwind' }, arEntries: [], paymentApplications: [] };
+  const bill = { ...brought, id: 'bill-1', billNumber: 'AC-5', vendor: { name: 'Acme Supply' }, apEntries: [], paymentApplications: [] };
+
+  it.each([
+    ['invoices', 'sales.invoices', invoice, 'OLD-77'],
+    ['bills', 'purchasing.bills', bill, 'AC-5'],
+  ] as const)('are marked in the list of %s, and open without lines, order or tax', (configKey, procedures, record, number) => {
+    const madeHere = { ...record, id: 'own-1', openingDate: null, invoiceNumber: 'OWN-1', billNumber: 'OWN-1' };
+    serve({ [`${procedures}.list`]: page([record, madeHere]), [`${procedures}.getById`]: record });
+    render(<ResourcePage config={resourceConfigs[configKey]} />);
+
+    expect(rowWith(number).textContent).toContain('Opening balance');
+    expect(rowWith('OWN-1').textContent).not.toContain('Opening balance');
+    fireEvent.click(within(rowWith(number)).getByRole('button', { name: 'View' }));
+
+    const dialog = screen.getByRole('dialog');
+    const labels = [...dialog.querySelectorAll('dt')].map((term) => term.textContent);
+    expect(within(dialog).getByText('Opening balance on').nextElementSibling?.textContent).toBe('Dec 31, 2026');
+    expect(labels).toEqual(expect.arrayContaining(['Issue Date', 'Due Date', 'Total']));
+    for (const missing of ['Order', 'Subtotal', 'Tax Rate', 'Tax Amount']) expect(labels).not.toContain(missing);
+    expect(within(dialog).queryByText('Line items')).toBeNull();
+  });
+
+  it('cannot be printed, because the previous system issued the invoice', () => {
+    serve({
+      'sales.invoices.list': page([invoice, { ...invoice, id: 'own-1', invoiceNumber: 'INV-000001', openingDate: null }]),
+      'sales.invoices.getById': invoice,
+    });
+    render(<ResourcePage config={resourceConfigs.invoices} />);
+
+    expect(within(rowWith('OLD-77')).queryByRole('link', { name: 'Print' })).toBeNull();
+    expect(within(rowWith('INV-000001')).getByRole('link', { name: 'Print' })).toBeTruthy();
+    fireEvent.click(within(rowWith('OLD-77')).getByRole('button', { name: 'View' }));
+    expect(within(screen.getByRole('dialog')).queryByRole('link', { name: 'Print' })).toBeNull();
+  });
+
+  it('can be written off and cancelled, but have no lines to credit', () => {
+    serve({ 'sales.invoices.list': page([invoice, { ...invoice, id: 'own-1', invoiceNumber: 'INV-000001', openingDate: null }]) });
+    render(<ResourcePage config={resourceConfigs.invoices} />);
+
+    const offered = (number: string) => within(rowWith(number)).getAllByRole('button').map((button) => button.textContent);
+    expect(offered('OLD-77')).toEqual(['Write off', 'Cancel', 'View']);
+    expect(offered('INV-000001')).toEqual(['Credit', 'Write off', 'Cancel', 'View']);
+  });
+
+  it('are marked among the receivables and payables', () => {
+    const entry = { id: 'entry-1', dueDate: brought.dueDate, amount: '120.5', balance: '120.5' };
+    serve({
+      'finance.receivables.list': page([{ ...entry, customer: { name: 'Northwind' }, invoice }]),
+      'finance.payables.list': page([{ ...entry, vendor: { name: 'Acme Supply' }, bill }]),
+    });
+    const { unmount } = render(<ResourcePage config={resourceConfigs.receivables} />);
+    expect(rowWith('OLD-77').textContent).toContain('Opening balance');
+    unmount();
+    render(<ResourcePage config={resourceConfigs.payables} />);
+    expect(rowWith('AC-5').textContent).toContain('Opening balance');
+  });
+});

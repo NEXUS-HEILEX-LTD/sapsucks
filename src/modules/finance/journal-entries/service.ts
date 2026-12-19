@@ -258,7 +258,8 @@ export class JournalEntryService {
           reversalOf: { select: { journalNumber: true, referenceType: true } },
           _count: { select: { lines: true } },
         },
-        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+        // Journals posted together share both; the number keeps pages from repeating or skipping one.
+        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }, { journalNumber: 'desc' }],
         skip: (options.page - 1) * options.pageSize,
         take: options.pageSize,
       }),

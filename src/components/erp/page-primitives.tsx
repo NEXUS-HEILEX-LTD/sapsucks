@@ -106,7 +106,7 @@ export function StatusBadge({ value }: { value: unknown }) {
 
 function CellValue({ row, column }: { row: Record<string, any>; column: ColumnConfig }) {
   const value = valueAt(row, column.key);
-  const secondary = column.secondaryKey ? valueAt(row, column.secondaryKey) : undefined;
+  const secondary = column.note?.(row) ?? (column.secondaryKey ? valueAt(row, column.secondaryKey) : undefined);
   let display: ReactNode;
 
   switch (column.format) {

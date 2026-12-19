@@ -16,6 +16,7 @@ import {
   writeAudit,
 } from '@/shared/db/erp';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
+import { cancelOpeningDocument } from '@/modules/finance/opening-balances/documents';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 import { LINE_ORDER } from '@/shared/listing';
 import { calendarDay } from '@/shared/business-date';
@@ -203,10 +204,13 @@ export class InvoiceService {
 
   async getByNumber(orgId: string, invoiceNumber: string) {
     await refreshAutomaticStatuses(orgId);
-    const invoice = await db.salesInvoice.findUnique({
-      where: { orgId_invoiceNumber: { orgId, invoiceNumber } },
+    // An opening invoice may have the number of an invoice made here, which then comes first.
+    const latest = (openingDate: null | { not: null }) => db.salesInvoice.findFirst({
+      where: { orgId, invoiceNumber, openingDate },
       include: invoiceInclude,
+      orderBy: { createdAt: 'desc' },
     });
+    const invoice = (await latest(null)) ?? (await latest({ not: null }));
     if (!invoice) throw new DomainError('Invoice not found', 'NOT_FOUND');
     return withBalance(invoice);
   }
@@ -477,7 +481,10 @@ export class InvoiceService {
       if (!['DRAFT', 'SENT', 'OVERDUE'].includes(invoice.status) && !issuedWithNothingToCollect) {
         throw new DomainError('Invoice cannot be cancelled in its current state', 'CONFLICT');
       }
-      if (invoice.status !== 'DRAFT') {
+      const { openingDate } = invoice;
+      if (openingDate) {
+        await cancelOpeningDocument(tx, { ...invoice, openingDate }, { actorId, kind: 'invoices', reason: 'Invoice cancelled' });
+      } else if (invoice.status !== 'DRAFT') {
         const journal = await tx.finJournal.findFirst({
           where: { orgId, referenceType: 'SALES_INVOICE', referenceId: invoice.id, status: 'POSTED' },
         });

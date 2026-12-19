@@ -76,6 +76,18 @@ export async function nextDocumentNumber(
   type: string,
   prefix: string
 ): Promise<string> {
+  const [number] = await nextDocumentNumbers(tx, orgId, type, prefix, 1);
+  return number;
+}
+
+/** The next `count` document numbers of a type, in order. */
+export async function nextDocumentNumbers(
+  tx: TransactionClient,
+  orgId: string,
+  type: string,
+  prefix: string,
+  count: number
+): Promise<string[]> {
   const organization = await tx.organization.findUnique({
     where: { id: orgId },
     select: { settings: true },
@@ -84,12 +96,13 @@ export async function nextDocumentNumber(
   const effectivePrefix = configuredDocumentPrefix(organization.settings, type) ?? prefix;
   const sequence = await tx.documentSequence.upsert({
     where: { orgId_type: { orgId, type } },
-    create: { orgId, type, nextValue: 2 },
-    update: { nextValue: { increment: 1 } },
+    create: { orgId, type, nextValue: count + 1 },
+    update: { nextValue: { increment: count } },
     select: { nextValue: true },
   });
 
-  return `${effectivePrefix}-${String(sequence.nextValue - 1).padStart(6, '0')}`;
+  const first = sequence.nextValue - count;
+  return Array.from({ length: count }, (_, index) => `${effectivePrefix}-${String(first + index).padStart(6, '0')}`);
 }
 
 export async function writeAudit(
@@ -122,6 +135,14 @@ export async function writeAudit(
       }),
     },
   });
+}
+
+/** Writes the audit events of many records at once, as an import needs. */
+export async function writeAudits(
+  tx: TransactionClient,
+  events: Array<Omit<Parameters<typeof writeAudit>[1], 'origin'>>
+) {
+  await tx.auditLog.createMany({ data: events });
 }
 
 export async function assertCustomer(tx: TransactionClient, orgId: string, id: string) {

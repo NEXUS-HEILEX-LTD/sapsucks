@@ -257,7 +257,8 @@ describe('ReportsService', () => {
     const result = await service.salesSummary('org-a', {});
 
     expect(db.salesInvoice.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { orgId: 'org-a', status: { not: 'DRAFT' } } })
+      // Invoices brought over from another system (with an openingDate) were sales there.
+      expect.objectContaining({ where: { orgId: 'org-a', status: { not: 'DRAFT' }, openingDate: null } })
     );
     expect(db.finJournalLine.groupBy).toHaveBeenCalledWith({
       by: ['accountId'],

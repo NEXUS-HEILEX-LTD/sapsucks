@@ -84,12 +84,13 @@ const LEDGERS = {
 
 /**
  * Open receivable or payable items as of a calendar day, computed in the database: documents
- * issued by that day and not cancelled by its end, less the payment applications made by that day
- * whose payment was not reversed by its end, and less the credit notes and write-offs in effect on
- * that day. Calendar dates (those of invoices, payments, credit notes and write-offs) compare with
- * the day; instants (reversals of payments, cancellations of invoices and bills) with the end of the
- * day in the organization's time zone. Only items with a balance are returned, so settled history is
- * never loaded.
+ * issued by that day (opening balances: brought over by that day, on the cut-over date, as in the
+ * ledger) and not cancelled by its end, less the payment applications made by that day whose payment
+ * was not reversed by its end, and less the credit notes and write-offs in effect on that day.
+ * Calendar dates (those of invoices, payments, credit notes and write-offs) compare with the day;
+ * instants (reversals of payments, cancellations of invoices and bills) with the end of the day in
+ * the organization's time zone. Only items with a balance are returned, so settled history is never
+ * loaded.
  */
 export async function openItemsAsOf(
   ledger: keyof typeof LEDGERS,
@@ -132,7 +133,7 @@ export async function openItemsAsOf(
     LEFT JOIN "fin_payment_applications" AS application ON application.${tables.documentKey} = entry.${tables.documentKey}
     LEFT JOIN "fin_payments" AS payment ON payment."id" = application."payment_id"
     WHERE entry."org_id" = ${orgId}
-      AND document."issue_date" < CAST(${nextDayParam} AS timestamp)
+      AND COALESCE(document."opening_date", document."issue_date") < CAST(${nextDayParam} AS timestamp)
       AND NOT (document."status" = 'CANCELLED' AND document."updated_at" <= ${endOfLocalDay})
     GROUP BY entry."id", entry.${tables.partnerKey}, entry."due_date", entry."amount"
     HAVING entry."amount" - ${applied} - ${corrected} > 0

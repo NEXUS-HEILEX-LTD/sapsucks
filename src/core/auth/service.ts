@@ -123,6 +123,7 @@ const SYSTEM_ACCOUNTS: ReadonlyArray<{
   { code: '2100', name: 'Sales Tax Payable', type: 'LIABILITY' },
   { code: '2200', name: 'Goods Received Not Invoiced', type: 'LIABILITY' },
   { code: '3000', name: 'Owner Equity', type: 'EQUITY' },
+  { code: '3900', name: 'Opening Balances', type: 'EQUITY' },
   { code: '4000', name: 'Sales Revenue', type: 'REVENUE' },
   { code: '5000', name: 'Cost of Goods Sold', type: 'EXPENSE' },
   { code: '5100', name: 'Purchases and Operating Expense', type: 'EXPENSE' },

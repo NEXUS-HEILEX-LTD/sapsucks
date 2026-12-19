@@ -35,7 +35,6 @@ vi.mock('@/shared/db/client', () => ({
     $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
     salesInvoice: {
       findFirst: vi.fn(),
-      findUnique: vi.fn(),
       findMany: vi.fn(),
       count: vi.fn(),
     },
@@ -45,6 +44,8 @@ vi.mock('@/shared/db/client', () => ({
 
 vi.mock('@/shared/db/erp', () => erp);
 vi.mock('@/modules/finance/posting', () => posting);
+const openingBalances = vi.hoisted(() => ({ cancelOpeningDocument: vi.fn() }));
+vi.mock('@/modules/finance/opening-balances/documents', () => openingBalances);
 
 import { db } from '@/shared/db/client';
 import { InvoiceService } from './service';
@@ -203,16 +204,16 @@ describe('InvoiceService', () => {
 
   it('uses tenant-scoped lookups for IDs and invoice numbers', async () => {
     vi.mocked(db.salesInvoice.findFirst).mockResolvedValue(prismaDecimals({ id: 'invoice-1', total: 10, paidAmount: 0 } as never));
-    vi.mocked(db.salesInvoice.findUnique).mockResolvedValue(prismaDecimals({ id: 'invoice-1', total: 10, paidAmount: 0 } as never));
 
     await service.getById(orgId, 'invoice-1');
     await service.getByNumber(orgId, 'INV-000009');
 
+    expect(db.salesInvoice.findFirst).toHaveBeenCalledTimes(2);
     expect(db.salesInvoice.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'invoice-1', orgId } })
     );
-    expect(db.salesInvoice.findUnique).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { orgId_invoiceNumber: { orgId, invoiceNumber: 'INV-000009' } } })
+    expect(db.salesInvoice.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { orgId, invoiceNumber: 'INV-000009', openingDate: null } })
     );
   });
 
@@ -256,6 +257,19 @@ describe('InvoiceService', () => {
         },
       }),
     }));
+  });
+
+  it('finds an opening invoice by its number when no invoice made here has that number', async () => {
+    vi.mocked(db.salesInvoice.findFirst)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(prismaDecimals({ id: 'opening-1', total: 10, paidAmount: 0 } as never))
+      .mockResolvedValue(null);
+
+    await expect(service.getByNumber(orgId, 'OLD-77')).resolves.toMatchObject({ id: 'opening-1' });
+    expect(db.salesInvoice.findFirst).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: { orgId, invoiceNumber: 'OLD-77', openingDate: { not: null } } })
+    );
+    await expect(service.getByNumber(orgId, 'OLD-78')).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
   it('issues a draft by posting balanced accounting intent and creating receivables', async () => {
@@ -485,6 +499,25 @@ describe('InvoiceService', () => {
       where: { orgId, invoiceId: 'invoice-1' },
       data: { balance: 0 },
     });
+  });
+
+  it('cancels an opening invoice as the opening balance it is, not as a sale', async () => {
+    const openingDate = new Date('2026-12-31T00:00:00.000Z');
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'invoice-1', orgId, openingDate, status: 'OVERDUE', total: 100, paidAmount: 0, writtenOffAmount: 0, creditNotes: [],
+    }));
+    tx.salesInvoice.update.mockResolvedValue({ id: 'invoice-1', status: 'CANCELLED' });
+
+    await service.updateStatus(orgId, 'invoice-1', 'CANCELLED', actorId);
+
+    expect(openingBalances.cancelOpeningDocument).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ id: 'invoice-1', orgId, openingDate }),
+      { actorId, kind: 'invoices', reason: 'Invoice cancelled' }
+    );
+    expect(posting.reverseJournal).not.toHaveBeenCalled();
+    expect(tx.salesInvoice.update).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'CANCELLED' } }));
+    expect(erp.writeAudit).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'CANCEL', entityId: 'invoice-1' }));
   });
 
   it('never cancels a paid invoice', async () => {

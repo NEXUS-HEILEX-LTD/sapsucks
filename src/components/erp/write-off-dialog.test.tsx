@@ -35,9 +35,9 @@ describe('WriteOffDialog', () => {
     configureFormatting({});
   });
 
-  function open() {
+  function open(changes: Record<string, unknown> = {}) {
     const onSaved = vi.fn(async () => undefined);
-    const { container } = render(<WriteOffDialog row={invoice} onClose={vi.fn()} onSaved={onSaved} />);
+    const { container } = render(<WriteOffDialog row={{ ...invoice, ...changes }} onClose={vi.fn()} onSaved={onSaved} />);
     const field = (label: RegExp) => screen.getByLabelText(label) as HTMLInputElement;
     const enter = (label: RegExp, value: string) => fireEvent.change(field(label), { target: { value } });
     return { onSaved, form: container.querySelector('form')!, field, enter };
@@ -60,6 +60,11 @@ describe('WriteOffDialog', () => {
     expect(trpcCalls.mutate).toHaveBeenCalledWith('sales.invoices.writeOff', {
       invoiceId: 'invoice-1', amount: 21, accountId: 'bad-debts', date: new Date('2026-12-19T00:00:00.000Z'), reason: 'Went out of business',
     });
+  });
+
+  it('offers no date before an opening invoice was brought over', () => {
+    const { field } = open({ openingDate: new Date('2026-12-10T00:00:00.000Z') });
+    expect([field(/^Date/).min, field(/^Date/).max]).toEqual(['2026-12-10', '2026-12-19']);
   });
 
   it('accepts a part of it, but no more than is left', () => {

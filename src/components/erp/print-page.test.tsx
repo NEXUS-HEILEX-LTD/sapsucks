@@ -444,6 +444,17 @@ describe('the print page around the document', () => {
     expect(printButton().disabled).toBe(true);
   });
 
+  // Its number is taken by the invoice that the previous system issued, with lines and tax that are not here.
+  it('refuses to print an opening invoice, and says where its copy is', () => {
+    show('invoice', { record: { openingDate: new Date('2026-11-30T00:00:00.000Z'), orderId: null, order: null, lines: [] } });
+
+    expect(within(screen.getByRole('alert')).getByRole('heading').textContent).toBe('Invoice INV-000012 cannot be printed here');
+    expect(screen.getByRole('alert').textContent).toContain('issued by your previous system');
+    expect(screen.queryByRole('article')).toBeNull();
+    expect(printButton().disabled).toBe(true);
+    expect(document.title).not.toContain('INV-000012');
+  });
+
   it.each(kinds)('says when the reader has no access to %ss', (kind) => {
     show(kind, { results: { [pages[kind].path]: failure('FORBIDDEN', 'Insufficient permissions') } });
 

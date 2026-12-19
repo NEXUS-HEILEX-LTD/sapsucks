@@ -6,6 +6,7 @@ import { roundUnit, sumDecimals } from '@/shared/money';
 import { assertBaseCurrency, businessDateFor, writeAudit } from '@/shared/db/erp';
 import { calendarDay } from '@/shared/business-date';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
+import { cancelOpeningDocument } from '@/modules/finance/opening-balances/documents';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 import { accrualDocuments, valueToClear } from '../accrual';
 
@@ -426,7 +427,10 @@ export class BillService {
         where: { id: bill.id, orgId },
         data: { status },
       });
-      if (status === 'CANCELLED') {
+      const { openingDate } = bill;
+      if (status === 'CANCELLED' && openingDate) {
+        await cancelOpeningDocument(tx, { ...bill, openingDate }, { actorId, kind: 'bills', reason: 'Vendor bill cancelled' });
+      } else if (status === 'CANCELLED') {
         const journal = await tx.finJournal.findFirst({
           where: { orgId, referenceType: 'PURCHASE_BILL', referenceId: bill.id, status: 'POSTED' },
         });
@@ -440,7 +444,7 @@ export class BillService {
           const restored = await tx.purOrderLine.updateMany({
             where: {
               id: line.orderLineId,
-              orderId: bill.orderId,
+              orderId: bill.orderId!,
               quantityBilled: { gte: line.quantity },
             },
             data: { quantityBilled: { decrement: line.quantity } },

@@ -68,6 +68,8 @@ export interface ColumnConfig {
    */
   format?: 'text' | 'code' | 'action' | 'money' | 'exactMoney' | 'date' | 'instantDate' | 'datetime' | 'status' | 'boolean' | 'quantity' | 'list';
   secondaryKey?: string;
+  /** A remark about the record, shown under the value where a secondary value would be. */
+  note?: (row: Record<string, unknown>) => string | undefined;
   align?: 'left' | 'right';
 }
 
@@ -152,8 +154,8 @@ export interface ResourceConfig {
   allowEdit?: boolean;
   /** Restricts editing to some records, for example drafts. */
   editable?: (row: Record<string, unknown>) => boolean;
-  /** The printable page of a record, offered in its row and its detail panel. */
-  printPath?: (row: Record<string, unknown>) => string;
+  /** The printable page of a record, if it has one, offered in its row and its detail panel. */
+  printPath?: (row: Record<string, unknown>) => string | undefined;
   emptyTitle?: string;
   emptyDescription?: string;
   unavailableMessage?: string;

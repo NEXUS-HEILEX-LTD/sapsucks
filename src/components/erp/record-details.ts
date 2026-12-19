@@ -13,16 +13,21 @@ export interface Detail {
   status?: boolean;
 }
 
-/** Related records whose field name is not what people would call them. */
-const RELATION_LABELS: Record<string, string> = {
+/** Fields, and related records, whose name is not what people would call them. */
+const LABELS: Record<string, string> = {
   creator: 'Created by',
   canceller: 'Cancelled by',
   receiver: 'Received by',
   reversalOf: 'Reverses',
   invoice: 'Invoice',
+  openingDate: 'Opening balance on',
 };
 // What an issued document prints about the company and the customer is for its print page.
 const HIDDEN = ['id', 'orgId', 'passwordHash', 'lines', 'companyDetails', 'customerDetails'];
+/** Left out when empty, because most records have none. */
+const ONLY_IF_SET = ['openingDate', 'order'];
+/** An opening invoice or bill is one amount: its tax was recorded in the company's previous system. */
+const NOT_ON_OPENING_BALANCES = ['subtotal', 'taxAmount', 'taxRate'];
 const CODES = ['type', 'method', 'reason', 'referenceType', 'entityType'];
 const AMOUNTS = ['total', 'subtotal', 'cost', 'returnedCost', 'balance', 'totalDebits', 'totalCredits'];
 // Most invoices are never corrected.
@@ -76,7 +81,9 @@ export function recordDetails(record: AnyRecord, currency: string, columns: Colu
   const own: Detail[] = [];
   for (const [key, value] of Object.entries(record)) {
     if (HIDDEN.includes(key) || isInternalId(value) || Array.isArray(value)) continue;
-    const label = RELATION_LABELS[key] ?? humanize(key);
+    if (!value && ONLY_IF_SET.includes(key)) continue;
+    if (record.openingDate && NOT_ON_OPENING_BALANCES.includes(key)) continue;
+    const label = LABELS[key] ?? humanize(key);
     if (key === 'oldValues' || key === 'newValues') {
       const text = auditedValues(value);
       if (text) own.push({ label: key === 'oldValues' ? 'Before' : 'After', text });

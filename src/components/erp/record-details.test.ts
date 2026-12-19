@@ -66,6 +66,11 @@ describe('recordDetails', () => {
     ]);
   });
 
+  it('leaves out the order and cut-over date of records that have none', () => {
+    expect(recordDetails({ invoiceNumber: 'INV-000001', order: null, openingDate: null }, 'USD', []).map(({ label }) => label))
+      .toEqual(['Invoice Number']);
+  });
+
   it('shows what an audited change replaced', () => {
     const details = recordDetails({
       action: 'UPDATE', oldValues: { name: 'Lamp', vendorId: ID }, newValues: { name: 'Desk lamp', lines: [{ quantity: 2 }] },

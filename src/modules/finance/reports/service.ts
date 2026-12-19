@@ -155,7 +155,13 @@ export class ReportsService {
       this.client.finJournalLine.findMany({
         where: { accountId, journal: { orgId, status: { in: LEDGER_STATUSES }, ...dateFilter(range) } },
         include: { journal: true },
-        orderBy: [{ journal: { date: 'asc' } }, { journal: { createdAt: 'asc' } }, { lineNumber: 'asc' }],
+        // Journals posted together share their creation time.
+        orderBy: [
+          { journal: { date: 'asc' } },
+          { journal: { createdAt: 'asc' } },
+          { journal: { journalNumber: 'asc' } },
+          { lineNumber: 'asc' },
+        ],
       }),
       range.fromDate
         ? this.client.finJournalLine.aggregate({
@@ -423,6 +429,8 @@ export class ReportsService {
           // Cancellation is a new-period reversal; it does not erase the
           // original issued document from its historical reporting period.
           status: { not: 'DRAFT' },
+          // Invoices brought over from another system were sales there.
+          openingDate: null,
           ...(range.fromDate || range.toDate
             ? { issueDate: { ...(range.fromDate ? { gte: range.fromDate } : {}), ...(range.toDate ? { lte: range.toDate } : {}) } }
             : {}),

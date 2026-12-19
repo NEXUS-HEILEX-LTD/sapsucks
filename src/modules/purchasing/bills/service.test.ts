@@ -55,6 +55,9 @@ vi.mock('@/modules/finance/posting', () => ({
   reverseJournal: integrationMocks.reverseJournal,
 }));
 
+const openingBalances = vi.hoisted(() => ({ cancelOpeningDocument: vi.fn() }));
+vi.mock('@/modules/finance/opening-balances/documents', () => openingBalances);
+
 vi.mock('@/shared/db/erp', () => ({
   assertBaseCurrency: integrationMocks.assertBaseCurrency,
   businessDateFor: integrationMocks.businessDateFor,
@@ -654,6 +657,23 @@ describe('BillService', () => {
       ).rejects.toMatchObject({ code: 'CONFLICT' });
       expect(mocks.tx.purBill.update).not.toHaveBeenCalled();
     });
+  });
+
+  it('cancels an opening bill as the opening balance it is, not as a purchase', async () => {
+    const openingDate = new Date('2026-12-31T00:00:00.000Z');
+    mocks.tx.purBill.findUnique.mockResolvedValue({
+      id: 'bill-1', orgId: 'org-1', orderId: null, openingDate, status: 'RECEIVED', total: d(50), paidAmount: d(0), lines: [],
+    });
+
+    await service.updateStatus('org-1', 'bill-1', 'CANCELLED', 'actor-1');
+
+    expect(openingBalances.cancelOpeningDocument).toHaveBeenCalledWith(
+      mocks.tx,
+      expect.objectContaining({ id: 'bill-1', orgId: 'org-1', openingDate }),
+      { actorId: 'actor-1', kind: 'bills', reason: 'Vendor bill cancelled' }
+    );
+    expect(integrationMocks.reverseJournal).not.toHaveBeenCalled();
+    expect(mocks.tx.purBill.update).toHaveBeenCalledWith({ where: { id: 'bill-1', orgId: 'org-1' }, data: { status: 'CANCELLED' } });
   });
 
   it('reverses journal, AP, and billed quantities on cancellation', async () => {

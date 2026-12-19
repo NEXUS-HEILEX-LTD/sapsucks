@@ -672,6 +672,7 @@ function DetailPanel({
   const canEditRow = Boolean(onEdit) &&
     (!detailProcedure || Boolean(details.data)) &&
     (!config.editable || config.editable(resolvedRow));
+  const printPath = config.printPath?.(resolvedRow);
   return (
     <div className="fixed inset-0 z-[60] flex justify-end" role="dialog" aria-modal="true" aria-labelledby="detail-title">
       <button type="button" className="absolute inset-0 bg-slate-950/45 backdrop-blur-sm" onClick={onClose} aria-label="Close details" />
@@ -686,10 +687,10 @@ function DetailPanel({
             </div>
             <button type="button" className="erp-icon-button" onClick={onClose}>Close</button>
           </div>
-          {canEditRow || config.printPath ? (
+          {canEditRow || printPath ? (
             <div className="mt-4 flex flex-wrap gap-2">
               {canEditRow ? <PrimaryButton onClick={() => onEdit?.(resolvedRow)}>Edit {config.noun}</PrimaryButton> : null}
-              {config.printPath ? <PrintLink href={config.printPath(resolvedRow)} className="erp-button erp-button-secondary" /> : null}
+              {printPath ? <PrintLink href={printPath} className="erp-button erp-button-secondary" /> : null}
             </div>
           ) : null}
         </div>
@@ -703,7 +704,7 @@ function DetailPanel({
         </dl>
         {details.isLoading ? <p className="px-5 py-4 text-sm text-slate-500">Loading full details…</p> : null}
         {details.error ? <p className="px-5 py-4 text-sm text-rose-700">{details.error.message}</p> : null}
-        {Array.isArray(resolvedRow.lines) ? (
+        {Array.isArray(resolvedRow.lines) && resolvedRow.lines.length > 0 ? (
           <div className="border-t border-slate-200 px-5 py-5 sm:px-7">
             <h3 className="text-sm font-semibold text-slate-950">Line items</h3>
             <div className="mt-3 space-y-2">
@@ -885,7 +886,7 @@ export function ResourcePage({ config }: { config: ResourceConfig }) {
           }
         />
       ))}
-      {config.printPath ? <PrintLink href={config.printPath(row)} className="erp-table-action" /> : null}
+      {config.printPath?.(row) ? <PrintLink href={config.printPath(row)!} className="erp-table-action" /> : null}
     </>
   );
 

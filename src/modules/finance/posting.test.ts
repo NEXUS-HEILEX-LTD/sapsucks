@@ -4,12 +4,14 @@ const helpers = vi.hoisted(() => ({
   assertAccounts: vi.fn(),
   businessDateFor: vi.fn(),
   nextDocumentNumber: vi.fn(),
+  nextDocumentNumbers: vi.fn(),
   writeAudit: vi.fn(),
+  writeAudits: vi.fn(),
 }));
 
 vi.mock('@/shared/db/erp', () => helpers);
 
-import { getAccountsByCode, postJournal, reverseJournal } from './posting';
+import { getAccountsByCode, postJournal, postJournals, reverseJournal, reverseJournals } from './posting';
 
 function makeTx(lockedThrough: string | null = null) {
   return {
@@ -385,6 +387,116 @@ describe('finance posting engine', () => {
       await expect(reverseJournal(tx as never, 'org-a', 'journal-1', 'user-a', 'Duplicate'))
         .rejects.toThrow('The books are locked through 2026-11-17');
       expect(tx.finJournal.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('many journals at once', () => {
+    const CUT_OVER = new Date('2026-10-31T00:00:00.000Z');
+
+    function makeBulkTx(lockedThrough: string | null = null) {
+      const base = makeTx(lockedThrough);
+      return {
+        ...base,
+        finJournal: {
+          ...base.finJournal,
+          findMany: vi.fn(),
+          updateMany: vi.fn(),
+          // The database returns the rows in an order of its own.
+          createManyAndReturn: vi.fn(async ({ data }: { data: Array<{ journalNumber: string }> }) =>
+            data.map(({ journalNumber }) => ({ id: `id-of-${journalNumber}`, journalNumber })).reverse()),
+        },
+        finJournalLine: { createMany: vi.fn() },
+      };
+    }
+    const opening = (amount: number, referenceId: string) => ({
+      description: `Opening balance ${referenceId}`,
+      referenceType: 'OPENING_INVOICE',
+      referenceId,
+      lines: [{ accountId: 'receivables', debit: amount, description: 'Accounts receivable' }, { accountId: 'opening', credit: amount }],
+    });
+    const post = (tx: ReturnType<typeof makeBulkTx>, journals: Parameters<typeof postJournals>[1]['journals'], lockedRemedy?: string) =>
+      postJournals(tx as never, { orgId: 'org-a', createdBy: 'user-a', date: CUT_OVER, lockedRemedy, journals });
+
+    beforeEach(() => helpers.nextDocumentNumbers.mockResolvedValue(['JE-000007', 'JE-000008']));
+
+    it('gives each journal its own number, totals, lines and audit event', async () => {
+      const tx = makeBulkTx();
+
+      await post(tx, [opening(10.005, 'a'), opening(20, 'b')]);
+
+      expect(helpers.nextDocumentNumbers).toHaveBeenCalledWith(tx, 'org-a', 'FIN_JOURNAL', 'JE', 2);
+      expect(tx.finJournal.createManyAndReturn.mock.calls[0][0].data).toEqual([
+        expect.objectContaining({ journalNumber: 'JE-000007', referenceId: 'a', status: 'POSTED', date: CUT_OVER, totalDebits: 10.01, totalCredits: 10.01 }),
+        expect.objectContaining({ journalNumber: 'JE-000008', referenceId: 'b', totalDebits: 20, totalCredits: 20 }),
+      ]);
+      expect(tx.finJournalLine.createMany).toHaveBeenCalledWith({
+        data: [
+          { journalId: 'id-of-JE-000007', lineNumber: 1, accountId: 'receivables', debit: 10.01, credit: 0, description: 'Accounts receivable' },
+          { journalId: 'id-of-JE-000007', lineNumber: 2, accountId: 'opening', debit: 0, credit: 10.01, description: undefined },
+          { journalId: 'id-of-JE-000008', lineNumber: 1, accountId: 'receivables', debit: 20, credit: 0, description: 'Accounts receivable' },
+          { journalId: 'id-of-JE-000008', lineNumber: 2, accountId: 'opening', debit: 0, credit: 20, description: undefined },
+        ],
+      });
+      expect(helpers.writeAudits).toHaveBeenCalledWith(tx, [
+        expect.objectContaining({ action: 'POST', entityId: 'id-of-JE-000007' }),
+        expect.objectContaining({ action: 'POST', entityId: 'id-of-JE-000008' }),
+      ]);
+    });
+
+    it('posts none of them when one does not balance or the day is closed', async () => {
+      const unbalanced = { ...opening(10, 'b'), lines: [{ accountId: 'receivables', debit: 10 }, { accountId: 'opening', credit: 9 }] };
+      const open = makeBulkTx();
+      await expect(post(open, [opening(10, 'a'), unbalanced])).rejects.toThrow('must balance');
+      expect(open.finJournal.createManyAndReturn).not.toHaveBeenCalled();
+
+      const closed = makeBulkTx('2026-10-31');
+      await expect(post(closed, [opening(10, 'a')], 'Wait')).rejects.toThrow(
+        'nothing can be posted on 2026-10-31. Wait, or ask an administrator to reopen the period.'
+      );
+      expect(closed.finJournal.createManyAndReturn).not.toHaveBeenCalled();
+    });
+
+    it('does nothing when there is nothing to post', async () => {
+      const tx = makeBulkTx();
+      await post(tx, []);
+      expect(tx.$queryRaw).not.toHaveBeenCalled();
+      expect(helpers.nextDocumentNumbers).not.toHaveBeenCalled();
+    });
+
+    it('reverses many on the given day, linked to their originals, or none of them', async () => {
+      const tx = makeBulkTx();
+      tx.finJournal.findMany.mockResolvedValue(['a', 'b'].map((id, index) => ({
+        id,
+        journalNumber: `JE-00000${index + 1}`,
+        lines: [
+          { accountId: 'receivables', debit: 10, credit: 0, description: 'Accounts receivable' },
+          { accountId: 'opening', debit: 0, credit: 10, description: null },
+        ],
+      })));
+      const reverse = (journalIds: string[]) =>
+        reverseJournals(tx as never, { orgId: 'org-a', createdBy: 'user-a', journalIds, date: CUT_OVER, reason: 'Mistake' });
+
+      await reverse(['a', 'b']);
+
+      expect(tx.finJournal.createManyAndReturn.mock.calls[0][0].data).toEqual(['a', 'b'].map((id, index) => expect.objectContaining({
+        date: CUT_OVER,
+        description: `Reversal of JE-00000${index + 1}: Mistake`,
+        referenceType: 'JOURNAL_REVERSAL',
+        referenceId: id,
+        reversalOfId: id,
+      })));
+      expect(tx.finJournalLine.createMany.mock.calls[0][0].data.slice(0, 2)).toEqual([
+        expect.objectContaining({ accountId: 'receivables', debit: 0, credit: 10 }),
+        expect.objectContaining({ accountId: 'opening', debit: 10, credit: 0 }),
+      ]);
+      expect(tx.finJournal.updateMany).toHaveBeenCalledWith({
+        where: { orgId: 'org-a', id: { in: ['a', 'b'] } },
+        data: { status: 'REVERSED', reversedAt: expect.any(Date) },
+      });
+
+      // One of these is not posted (any more), so it is not found.
+      await expect(reverse(['a', 'b', 'c'])).rejects.toMatchObject({ code: 'CONFLICT', message: 'Only posted journals can be reversed' });
+      expect(tx.finJournal.updateMany).toHaveBeenCalledTimes(1);
     });
   });
 

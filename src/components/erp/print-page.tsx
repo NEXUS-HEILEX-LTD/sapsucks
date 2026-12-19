@@ -196,19 +196,23 @@ function PrintPage<T>({
   number,
   query,
   toPrintable,
+  refusal,
 }: {
   noun: string;
   listPath: string;
   number: string;
   query: DocumentQuery<T>;
   toPrintable: (record: T) => PrintableDocument;
+  /** Why a record cannot be printed, if it cannot. */
+  refusal?: (record: T) => string | undefined;
 }) {
   const { user } = useAuth();
   const company = trpc.admin.organization.companyDetails.useQuery(undefined, { retry: false });
   const preferences = useOrganizationPreferences();
   // Without the company details or the organization's formats, the document would be wrong.
   const failed = [query, company, preferences].find((request) => request.error);
-  const ready = !failed && query.data && company.data
+  const refused = query.data ? refusal?.(query.data) : undefined;
+  const ready = !failed && !refused && query.data && company.data
     ? { printable: toPrintable(query.data), company: company.data }
     : null;
   const name = ready ? documentName(ready.printable) : '';
@@ -233,6 +237,8 @@ function PrintPage<T>({
         It may have been deleted, or the address of this page may be wrong.
       </PrintMessage>
     );
+  } else if (refused) {
+    content = <PrintMessage title={`${noun.charAt(0).toUpperCase()}${noun.slice(1)} ${number} cannot be printed here`}>{refused}</PrintMessage>;
   } else if (failed?.error) {
     content = (
       <div className="erp-card mx-auto max-w-[210mm] p-1">
@@ -291,9 +297,20 @@ export function PrintQuotePage({ number }: { number: string }) {
   return <PrintPage noun="quote" listPath="/sales/quotes" number={number} query={query} toPrintable={printableQuote} />;
 }
 
+/**
+ * An opening invoice was issued by the company's previous system. Only its open amount was brought
+ * over, so a print from here would be a second, different invoice with the same number.
+ */
+const issuedElsewhere = (invoice: { openingDate: Date | null }) => invoice.openingDate
+  ? 'It was issued by your previous system, and only its open amount was brought over, without its lines and tax. ' +
+    'Send your customer a copy from there or from your files.'
+  : undefined;
+
 export function PrintInvoicePage({ number }: { number: string }) {
   const query = trpc.sales.invoices.getByNumber.useQuery({ invoiceNumber: number }, { retry: false });
-  return <PrintPage noun="invoice" listPath="/sales/invoices" number={number} query={query} toPrintable={printableInvoice} />;
+  return (
+    <PrintPage noun="invoice" listPath="/sales/invoices" number={number} query={query} toPrintable={printableInvoice} refusal={issuedElsewhere} />
+  );
 }
 
 export function PrintCreditNotePage({ number }: { number: string }) {

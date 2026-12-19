@@ -19,6 +19,9 @@ vi.mock('@/hooks/useAuth', () => ({
   useAuth: () => authState,
 }));
 
+const address = vi.hoisted(() => ({ search: '' }));
+vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams(address.search) }));
+
 import { resourceConfigs } from './configs';
 import { ResourcePage } from './resource-page';
 import { configureFormatting } from './utils';
@@ -115,11 +118,12 @@ function rowWith(text: string) {
 describe('links that open the create form', () => {
   beforeEach(() => {
     trpcCalls.query.mockReset().mockImplementation(respond);
-    window.history.replaceState(null, '', '/sales/customers?new=1');
+    // The router knows where a link leads. The browser still shows the previous address meanwhile.
+    address.search = 'new=1';
   });
 
   afterEach(() => {
-    window.history.replaceState(null, '', '/');
+    address.search = '';
     authState.user = { id: 'user-1', role: 'OWNER', permissions: ['*'] };
   });
 

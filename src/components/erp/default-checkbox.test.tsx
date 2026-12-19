@@ -19,6 +19,7 @@ vi.mock('@/lib/trpc/client', async () => ({
 vi.mock('@/hooks/useAuth', () => ({
   useAuth: () => ({ user: { id: 'user-1', role: 'OWNER', permissions: ['*'] } }),
 }));
+vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams() }));
 vi.mock('@/shared/db/client', () => {
   const records = {
     findFirst: async () => stored.record,

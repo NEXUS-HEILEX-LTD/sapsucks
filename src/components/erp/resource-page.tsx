@@ -4,6 +4,7 @@
 
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
@@ -521,11 +522,6 @@ function valuesForEdit(fields: FieldConfig[], record: Record<string, any>): Form
   return Object.fromEntries(fields.map((field) => [field.name, valueForEdit(record, field)]));
 }
 
-/** Links such as the dashboard's "New customer" open a list with its create form showing. */
-function createRequested(): boolean {
-  return typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('new') === '1';
-}
-
 export function EditorPanel({
   config,
   editing,
@@ -827,6 +823,8 @@ export function ResourcePage({ config }: { config: ResourceConfig }) {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
+  // Links such as the dashboard's "New customer" open a list with its create form showing.
+  const createRequested = useSearchParams().get('new') === '1';
   const [editorOpen, setEditorOpen] = useState(createRequested);
   const [editing, setEditing] = useState<Record<string, any> | null>(null);
   const [selected, setSelected] = useState<Record<string, any> | null>(null);

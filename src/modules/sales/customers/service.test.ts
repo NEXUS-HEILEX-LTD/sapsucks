@@ -28,6 +28,8 @@ vi.mock('@/shared/db/client', () => ({
 }));
 
 vi.mock('@/shared/db/erp', () => ({ writeAudit }));
+const automaticStatuses = vi.hoisted(() => ({ refreshAutomaticStatuses: vi.fn() }));
+vi.mock('@/shared/db/automatic-statuses', () => automaticStatuses);
 
 import { db } from '@/shared/db/client';
 import { CustomerService } from './service';
@@ -262,6 +264,20 @@ describe('CustomerService', () => {
     expect(db.$transaction).toHaveBeenNthCalledWith(2, expect.any(Function), {
       isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
     });
+  });
+
+  it.each([
+    ['deactivating', () => service.update(orgId, 'customer-1', { isActive: false }, actorId)],
+    ['deleting', () => service.delete(orgId, 'customer-1', actorId)],
+  ])('refreshes document statuses before %s, in time for the check to see them', async (_action, retire) => {
+    tx.salesCustomer.findFirst.mockResolvedValue({ id: 'customer-1', isActive: true });
+    tx.salesCustomer.update.mockResolvedValue({ id: 'customer-1', isActive: false });
+
+    await retire();
+
+    expect(automaticStatuses.refreshAutomaticStatuses).toHaveBeenCalledWith(orgId);
+    expect(automaticStatuses.refreshAutomaticStatuses.mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(db.$transaction).mock.invocationCallOrder[0]);
   });
 
   it('reactivates, restores and edits other fields without checking open business', async () => {

@@ -1,5 +1,6 @@
 import { Prisma, type PurVendor } from '@prisma/client';
 import { db } from '@/shared/db/client';
+import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 import { writeAudit } from '@/shared/db/erp';
 import { DomainError } from '@/shared/domain';
 import { assertVendorCanBeRetired } from './retirement';
@@ -138,6 +139,8 @@ export class VendorService {
   }
 
   async update(orgId: string, id: string, input: UpdateVendorInput, actorId?: string) {
+    // As for products and customers: documents are checked by their current status.
+    if (input.isActive === false) await refreshAutomaticStatuses(orgId);
     return db.$transaction(async (tx) => {
       const existing = await tx.purVendor.findFirst({ where: { id, orgId, deletedAt: null } });
       if (!existing) throw new DomainError('Vendor not found', 'NOT_FOUND');
@@ -175,6 +178,7 @@ export class VendorService {
   }
 
   async delete(orgId: string, id: string, actorId?: string) {
+    await refreshAutomaticStatuses(orgId);
     return db.$transaction(async (tx) => {
       const existing = await tx.purVendor.findFirst({ where: { id, orgId, deletedAt: null } });
       if (!existing) throw new DomainError('Vendor not found', 'NOT_FOUND');

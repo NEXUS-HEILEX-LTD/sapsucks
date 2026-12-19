@@ -20,6 +20,8 @@ vi.mock('@/shared/db/client', () => ({
 
 const retirement = vi.hoisted(() => ({ assertProductCanBeRetired: vi.fn() }));
 vi.mock('../retirement', () => retirement);
+const automaticStatuses = vi.hoisted(() => ({ refreshAutomaticStatuses: vi.fn() }));
+vi.mock('@/shared/db/automatic-statuses', () => automaticStatuses);
 
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
@@ -426,6 +428,27 @@ describe('ProductService', () => {
       await expect(service.delete(orgId, 'prod-1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
       expect(db.invProduct.update).not.toHaveBeenCalled();
     });
+  });
+
+  it.each([
+    ['deactivating', () => service.update(orgId, 'prod-1', { isActive: false })],
+    ['deleting', () => service.delete(orgId, 'prod-1')],
+  ])('refreshes document statuses before %s, in time for the check to see them', async (_action, retire) => {
+    vi.mocked(db.invProduct.update).mockResolvedValue({ id: 'prod-1', cost: new Prisma.Decimal(0) } as never);
+
+    await retire();
+
+    expect(automaticStatuses.refreshAutomaticStatuses).toHaveBeenCalledWith(orgId);
+    expect(automaticStatuses.refreshAutomaticStatuses.mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(db.$transaction).mock.invocationCallOrder[0]);
+  });
+
+  it('does not refresh document statuses for other edits', async () => {
+    vi.mocked(db.invProduct.update).mockResolvedValue({ id: 'prod-1', cost: new Prisma.Decimal(0) } as never);
+
+    await service.update(orgId, 'prod-1', { name: 'Renamed', isActive: true });
+
+    expect(automaticStatuses.refreshAutomaticStatuses).not.toHaveBeenCalled();
   });
 
   describe('audit trail', () => {

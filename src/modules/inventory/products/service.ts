@@ -1,5 +1,6 @@
 import { Prisma, type InvProduct } from '@prisma/client';
 import { db } from '@/shared/db/client';
+import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 import { writeAudit } from '@/shared/db/erp';
 import { DomainError } from '@/shared/domain';
 import { assertProductCanBeRetired } from '../retirement';
@@ -151,6 +152,8 @@ export class ProductService {
   }
 
   async update(orgId: string, id: string, input: UpdateProductInput, actorId?: string) {
+    // Expired quotes no longer need the product.
+    if (input.isActive === false) await refreshAutomaticStatuses(orgId);
     return db.$transaction(async (tx) => {
       const product = await tx.invProduct.findUnique({
         where: { id, orgId, deletedAt: null },
@@ -194,6 +197,7 @@ export class ProductService {
   }
 
   async delete(orgId: string, id: string, actorId?: string) {
+    await refreshAutomaticStatuses(orgId);
     return db.$transaction(async (tx) => {
       const product = await tx.invProduct.findUnique({
         where: { id, orgId, deletedAt: null },

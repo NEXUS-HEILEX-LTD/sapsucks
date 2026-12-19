@@ -2,6 +2,7 @@ import { Prisma, type InvoiceStatus, type QuoteStatus } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
 import { sumDecimals } from '@/shared/money';
+import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 import { writeAudit, type TransactionClient } from '@/shared/db/erp';
 
 export interface Address {
@@ -194,6 +195,8 @@ export class CustomerService {
   }
 
   async update(orgId: string, id: string, input: UpdateCustomerInput, actorId?: string) {
+    // Expired quotes are no longer open business.
+    if (input.isActive === false) await refreshAutomaticStatuses(orgId);
     return db.$transaction(async (tx) => {
       const existing = await tx.salesCustomer.findFirst({ where: { id, orgId, deletedAt: null } });
       if (!existing) throw new DomainError('Customer not found', 'NOT_FOUND');
@@ -236,6 +239,7 @@ export class CustomerService {
   }
 
   async delete(orgId: string, id: string, actorId?: string) {
+    await refreshAutomaticStatuses(orgId);
     return this.setDeleted(orgId, id, true, actorId);
   }
 

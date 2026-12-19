@@ -17,7 +17,8 @@ platform with an explicit retention policy.
 
 There is no scheduler to run. Quote expiry and overdue invoices and bills are
 applied by the application whenever a tenant's quotes, invoices or bills are
-listed or read, and when the dashboard loads:
+listed or read, when the dashboard loads, and before a product, customer or
+vendor is deactivated or deleted:
 
 - draft and sent quotes whose valid-until date has passed become `EXPIRED`;
 - sent or partially paid invoices, and received or partially paid bills, whose

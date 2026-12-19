@@ -31,6 +31,9 @@ function blockedMessage(subject: string, action: string, reasons: string[]): str
  * A product that is deleted or deactivated disappears from pickers and fails the active-product
  * checks of stock and document workflows, so it must not have stock, reservations or open
  * documents that still need those workflows.
+ *
+ * Call refreshAutomaticStatuses before the transaction: a quote past its valid-until date counts
+ * as open until it is marked as expired. The customer and vendor checks work the same way.
  */
 export async function assertProductCanBeRetired(
   tx: TransactionClient,

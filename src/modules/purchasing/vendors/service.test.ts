@@ -18,6 +18,8 @@ vi.mock('@/shared/db/client', () => {
 
 const retirement = vi.hoisted(() => ({ assertVendorCanBeRetired: vi.fn() }));
 vi.mock('./retirement', () => retirement);
+const automaticStatuses = vi.hoisted(() => ({ refreshAutomaticStatuses: vi.fn() }));
+vi.mock('@/shared/db/automatic-statuses', () => automaticStatuses);
 
 import { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
@@ -70,6 +72,19 @@ describe('VendorService', () => {
       expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
         isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
       });
+    });
+
+    it.each([
+      ['deactivating', () => service.update(orgId, 'vendor-1', { isActive: false }, 'user-1')],
+      ['deleting', () => service.delete(orgId, 'vendor-1', 'user-1')],
+    ])('refreshes document statuses before %s, like products and customers', async (_action, retire) => {
+      mocks.update.mockResolvedValue({ id: 'vendor-1', isActive: false });
+
+      await retire();
+
+      expect(automaticStatuses.refreshAutomaticStatuses).toHaveBeenCalledWith(orgId);
+      expect(automaticStatuses.refreshAutomaticStatuses.mock.invocationCallOrder[0])
+        .toBeLessThan(vi.mocked(db.$transaction).mock.invocationCallOrder[0]);
     });
 
     it('checks only when the vendor is being deactivated', async () => {

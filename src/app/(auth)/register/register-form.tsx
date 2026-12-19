@@ -63,6 +63,8 @@ export function RegisterForm({ inviteRequired }: { inviteRequired: boolean }) {
       password: form.password,
       orgName: form.orgName.trim(),
       ...(inviteRequired ? { inviteCode: inviteCode.trim() } : {}),
+      // Decides which day is "today" for invoices, due dates and journals, until settings change it.
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
   };
 

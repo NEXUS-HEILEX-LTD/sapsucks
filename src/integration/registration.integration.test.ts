@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { createInvite, hashInviteCode } from '@/core/auth/registration-invite';
 import { resetRateLimitsForTests } from '@/core/security/rate-limit';
 import { db } from '@/shared/db/client';
+import { businessDateFor } from '@/shared/db/erp';
 import {
   createCaller,
   createdOrganizationIds,
@@ -15,13 +16,14 @@ import {
 const runId = randomUUID();
 const address = (name: string) => `${name}-${runId}@invites.example`;
 
-async function register(email: string, inviteCode?: string) {
+async function register(email: string, inviteCode?: string, timezone?: string) {
   const registration = await createCaller(requestContext()).auth.register({
     email,
     password: 'Integration-Test-Password-2026!',
-    name: 'Invited Owner',
-    orgName: `Invited ${runId} ${email}`,
+    name: 'New Owner',
+    orgName: `Organization of ${email}`,
     inviteCode,
+    timezone,
   });
   createdOrganizationIds.add(registration.user.orgId);
   return registration;
@@ -61,7 +63,7 @@ describe.skipIf(!databaseAvailable)('registration invites on PostgreSQL', () => 
     // Nothing is left of the others, and the code remembers who used it.
     const users = await db.user.findMany({ where: { email: { in: people } } });
     expect(users).toHaveLength(1);
-    expect(await db.organization.count({ where: { name: { startsWith: `Invited ${runId} race-` } } })).toBe(1);
+    expect(await db.organization.count({ where: { name: { in: people.map((email) => `Organization of ${email}`) } } })).toBe(1);
     expect(await db.registrationInvite.findUniqueOrThrow({ where: { codeHash: hashInviteCode(code) } }))
       .toMatchObject({ orgId: users[0].orgId });
   });
@@ -116,5 +118,23 @@ describe.skipIf(!databaseAvailable)('registration invites on PostgreSQL', () => 
     await db.organization.delete({ where: { id: user.orgId } });
     createdOrganizationIds.delete(user.orgId);
     expect(await db.registrationInvite.count({ where: { codeHash: hashInviteCode(code) } })).toBe(0);
+  });
+});
+
+describe.skipIf(!databaseAvailable)('the first settings of an organization on PostgreSQL', () => {
+  beforeEach(() => resetRateLimitsForTests());
+
+  it.each([
+    ['Pacific/Kiritimati', 'Pacific/Kiritimati', '2026-12-20'],
+    ['Pacific/Pago_Pago', 'Pacific/Pago_Pago', '2026-12-18'],
+    ['Not/A_Zone', 'UTC', '2026-12-19'],
+    [undefined, 'UTC', '2026-12-19'],
+  ])('with the browser in %s, it works in %s', async (timezone, effective, today) => {
+    const { user } = await register(address(`zone-${effective.toLowerCase().replace(/\W/g, '-')}-${timezone ? 1 : 0}`), undefined, timezone);
+
+    expect(await createCaller(requestContext(user)).auth.preferences()).toMatchObject({ timezone: effective, currency: 'USD' });
+    // At half past ten in the morning UTC it is already tomorrow on Kiritimati, and still yesterday in Pago Pago.
+    const date = await businessDateFor(db, user.orgId, new Date('2026-12-19T10:30:00Z'));
+    expect(date.toISOString().slice(0, 10)).toBe(today);
   });
 });

@@ -130,6 +130,19 @@ describe('auth router', () => {
     );
   });
 
+  it.each([['Asia/Tokyo', 'Asia/Tokyo'], [42, undefined], [null, undefined]])(
+    'lets nobody fail to sign up over the time zone %j',
+    async (timezone, passedOn) => {
+      mockRegister.mockResolvedValue({ ...session, recoveryCode: 'recovery-code' });
+
+      await createCaller(context()).auth.register({
+        email: 'test@example.com', password: 'StrongPassword123!', name: 'Test User', orgName: 'Test Org', timezone: timezone as any,
+      });
+
+      expect(mockRegister.mock.calls[0][0].timezone).toBe(passedOn);
+    }
+  );
+
   it('limits wrong invite codes per client, which never hold up a valid one', async () => {
     vi.stubEnv('REGISTRATION_MODE', 'invite');
     const attempt = (email: string, inviteCode = 'guess') => createCaller(context()).auth.register({

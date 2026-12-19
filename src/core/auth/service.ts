@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Prisma, type AccountType } from '@prisma/client';
 import { db } from '@/shared/db/client';
+import { isValidTimeZone } from '@/shared/business-date';
 import { getEffectivePermissions } from '@/core/permissions';
 import { normalizeEmail } from './email';
 import {
@@ -53,6 +54,8 @@ interface RegisterInput {
   orgName: string;
   /** Required while sign-up is by invitation, ignored while it is open. */
   inviteCode?: string;
+  /** Where the organization's days begin and end; UTC when missing or unknown. */
+  timezone?: string;
 }
 
 interface LoginInput {
@@ -242,6 +245,7 @@ export class AuthService {
           data: {
             name: input.orgName.trim(),
             slug: generateSlug(input.orgName),
+            ...(isValidTimeZone(input.timezone) && { settings: { timezone: input.timezone } }),
             ownerRecoveryCodeHash: recoveryCodeHash,
             ownerRecoveryCodeVersion: 1,
             ownerRecoveryCodeRotatedAt: recoveryCodeCreatedAt,

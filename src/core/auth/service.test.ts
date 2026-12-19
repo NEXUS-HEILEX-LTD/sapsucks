@@ -129,6 +129,21 @@ describe('AuthService', () => {
     expect(JSON.stringify(organizationInput)).not.toContain(result.recoveryCode);
   });
 
+  it.each([
+    ['Pacific/Auckland', { timezone: 'Pacific/Auckland' }],
+    ['Mars/Olympus_Mons', undefined],
+    ['', undefined],
+    [undefined, undefined],
+  ])('registers with the time zone %j as the settings %j', async (timezone, settings) => {
+    vi.mocked(db.user.findUnique).mockResolvedValue(null);
+    vi.mocked(db.organization.create).mockResolvedValue({ id: 'org-1' } as any);
+    vi.mocked(db.user.create).mockResolvedValue(user as any);
+
+    await service.register({ email: user.email, password: strongPassword, name: 'Owner', orgName: 'Example Org', timezone });
+
+    expect(vi.mocked(db.organization.create).mock.calls[0][0].data.settings).toEqual(settings);
+  });
+
   it('rejects an email that already belongs to a user', async () => {
     vi.mocked(db.user.findUnique).mockResolvedValue(user as any);
 

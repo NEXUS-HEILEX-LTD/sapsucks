@@ -138,6 +138,8 @@ export const authRouter = createTRPCRouter({
           .min(1, 'Organization name is required')
           .max(120),
         inviteCode: z.string().trim().max(128).optional(),
+        // The browser's. Whatever it sends must not get in the way of signing up.
+        timezone: z.string().optional().catch(undefined),
       })
     )
     .mutation(async ({ ctx, input }) => {

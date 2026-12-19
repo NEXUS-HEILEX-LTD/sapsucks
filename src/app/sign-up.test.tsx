@@ -90,6 +90,17 @@ describe('sign-up on the public pages', () => {
     ));
   });
 
+  it("sends the browser's time zone", async () => {
+    vi.stubEnv('REGISTRATION_MODE', 'open');
+    vi.spyOn(Intl, 'DateTimeFormat').mockReturnValue({ resolvedOptions: () => ({ timeZone: 'Asia/Kathmandu' }) } as Intl.DateTimeFormat);
+    try {
+      fillAndSubmit(render(<RegisterPage />).container);
+      await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalledWith('auth.register', expect.objectContaining({ timezone: 'Asia/Kathmandu' })));
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('asks for no code while sign-up is open', async () => {
     vi.stubEnv('REGISTRATION_MODE', 'open');
     const { container } = render(<RegisterPage />);

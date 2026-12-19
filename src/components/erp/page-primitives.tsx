@@ -159,7 +159,8 @@ export function DataTable({
   rowActions?: (row: Record<string, any>) => ReactNode;
 }) {
   return (
-    <div className="overflow-x-auto">
+    // Positioned, so the screen-reader-only heading scrolls inside it instead of widening the page.
+    <div className="relative overflow-x-auto">
       <table className="erp-table">
         <thead>
           <tr>

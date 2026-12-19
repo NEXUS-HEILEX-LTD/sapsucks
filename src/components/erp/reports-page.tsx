@@ -27,7 +27,7 @@ const reports: ReportDefinition[] = [
   { key: 'incomeStatement', label: 'Profit & loss', description: 'Revenue and expenses across the selected period.' },
   { key: 'cashFlow', label: 'Cash flow', description: 'Cash movement grouped by operating, investing and financing activities.' },
   { key: 'salesSummary', label: 'Sales summary', description: 'Sales volume, customer activity, and document totals.' },
-  { key: 'inventoryValuation', label: 'Inventory valuation', description: 'On-hand inventory value by product and warehouse.', current: true },
+  { key: 'inventoryValuation', label: 'Inventory valuation', description: 'On-hand inventory value by product and warehouse. Rows are exact; only the total is rounded.', current: true },
   { key: 'taxSummary', label: 'Tax summary', description: 'Tax collected and incurred during the period, by rate.' },
   { key: 'arAging', label: 'AR aging', description: 'Customer balances grouped into aging buckets.', asOf: true },
   { key: 'apAging', label: 'AP aging', description: 'Vendor balances grouped into aging buckets.', asOf: true },
@@ -209,6 +209,8 @@ export function ReportsPage() {
   };
   const rows: ReportRow[] = reportRows(selected, report.data).map((row) => ({ ...row, currency }));
   const firstRow = rows[0] ?? {};
+  // Rounded to cents, inventory values would not visibly add up to their total.
+  const moneyFormat = selected === 'inventoryValuation' ? 'exactMoney' : 'money';
   const columns: ColumnConfig[] = Object.keys(firstRow)
     // Dates arrive as Date objects; other objects are not shown.
     .filter((key) => (typeof firstRow[key] !== 'object' || firstRow[key] instanceof Date) && !['id', 'orgId', 'currency'].includes(key))
@@ -216,7 +218,7 @@ export function ReportsPage() {
     .map((key) => ({
       key,
       label: humanize(key),
-      format: MONEY_KEY.test(key) ? 'money' : /date|period/i.test(key) ? 'date' : 'text',
+      format: MONEY_KEY.test(key) ? moneyFormat : /date|period/i.test(key) ? 'date' : 'text',
       align: MONEY_KEY.test(key) || /quantity/i.test(key) ? 'right' : 'left',
     }));
   const summaryEntries = reportSummary(report.data);

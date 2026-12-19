@@ -59,8 +59,11 @@ export interface FieldConfig {
 export interface ColumnConfig {
   key: string;
   label: string;
-  /** 'date' is a calendar date; 'instantDate' is the day of a timestamp in the organization's zone. */
-  format?: 'text' | 'money' | 'date' | 'instantDate' | 'datetime' | 'status' | 'boolean' | 'quantity' | 'list';
+  /**
+   * 'date' is a calendar date; 'instantDate' is the day of a timestamp in the organization's zone.
+   * 'exactMoney' shows every decimal of amounts that are not rounded to cents.
+   */
+  format?: 'text' | 'money' | 'exactMoney' | 'date' | 'instantDate' | 'datetime' | 'status' | 'boolean' | 'quantity' | 'list';
   secondaryKey?: string;
   align?: 'left' | 'right';
 }

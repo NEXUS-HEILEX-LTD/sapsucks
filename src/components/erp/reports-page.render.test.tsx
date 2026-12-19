@@ -153,6 +153,22 @@ describe('ReportsPage tables and export', () => {
     expect(column('Issue Date')).toEqual(['Nov 10, 2026']);
   });
 
+  it('shows every decimal of inventory values, so that the rows add up to the total', () => {
+    const stock = (sku: string, quantity: string, cost: string, value: string) =>
+      ({ id: `stock-${sku}`, quantity, value, product: { id: sku, sku, name: sku, cost }, warehouse: { name: 'Main' } });
+    show('inventoryValuation', {
+      // The exact values are quantity x cost; only their sum is rounded.
+      rows: [stock('A', '3.0000', '1.1111', '3.3333'), stock('B', '0.3333', '10.0003', '3.33309999'), stock('C', '1000.0000', '1.2500', '1250')],
+      totalValue: '1256.67',
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Inventory valuation/ }));
+
+    expect(column('Unit Cost')).toEqual(['$1.1111', '$10.0003', '$1.25']);
+    expect(column('Value')).toEqual(['$3.3333', '$3.33309999', '$1,250.00']);
+    const sum = column('Value').reduce((total, value) => total + Number(value!.replace(/[$,]/g, '')), 0);
+    expect(screen.getByText('Total Value').nextElementSibling!.textContent).toBe(`$${sum.toLocaleString('en-US', { maximumFractionDigits: 2 })}`);
+  });
+
   it('exports text that a spreadsheet would run as a formula as plain text, and numbers as numbers', () => {
     openLedger([
       ledgerLine('=HYPERLINK("https://example.test","Open")', '-100.0000'),

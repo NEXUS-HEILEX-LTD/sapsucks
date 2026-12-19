@@ -112,6 +112,10 @@ function CellValue({ row, column }: { row: Record<string, any>; column: ColumnCo
     case 'money':
       display = formatMoney(value, String(row.currency ?? 'USD'));
       break;
+    case 'exactMoney':
+      // A quantity times a cost, with 4 decimals each, has up to 8.
+      display = formatMoney(value, String(row.currency ?? 'USD'), 8);
+      break;
     case 'quantity':
       display = formatNumber(value, 4);
       break;

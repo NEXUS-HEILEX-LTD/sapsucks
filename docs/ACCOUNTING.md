@@ -16,15 +16,15 @@ your own, such as several bank accounts or a detailed list of expenses.
 | Code | Account | Used for |
 |---|---|---|
 | 1000 | Cash and cash equivalents | Payments that name no other account. Cash and bank accounts are the asset accounts whose code starts with 10. |
-| 1100 | Accounts receivable | Issued invoices, less customer payments, including payments on account |
+| 1100 | Accounts receivable | Issued invoices, less credit notes, write-offs and customer payments, including payments on account |
 | 1200 | Inventory | Goods on hand at moving-average cost |
 | 1300 | Recoverable purchase tax | Tax on vendor bills |
 | 2000 | Accounts payable | Vendor bills, less vendor payments, including prepayments |
-| 2100 | Sales tax payable | Tax on invoices |
+| 2100 | Sales tax payable | Tax on invoices, less tax on credit notes |
 | 2200 | Goods received not invoiced | Goods received until the vendor's bill arrives |
 | 3000 | Owner equity | |
-| 4000 | Sales revenue | Invoices, without tax |
-| 5000 | Cost of goods sold | Goods shipped |
+| 4000 | Sales revenue | Invoices less credit notes, without tax |
+| 5000 | Cost of goods sold | Goods shipped, less goods returned |
 | 5100 | Purchases and operating expense | Stock differences and rounding cents |
 
 1100, 1200 and 2000 always equal the documents behind them. Manual journals can't use them, and
@@ -39,6 +39,9 @@ Finance → Reports → Ledger reconciliation compares both sides.
 | Pay a vendor | 2000 | Cash or bank | The payment date entered |
 | Ship a sales order | 5000 | 1200 | Today |
 | Send an invoice | 1100 | 4000, and 2100 for tax | The day the invoice was created |
+| Credit an invoice | 4000, and 2100 for tax | 1100 | The date entered, or today; never before the invoice |
+| Take goods back with a credit note | 1200 | 5000 | In the same journal |
+| Write off what a customer won't pay | The expense account chosen | 1100 | The date entered, or today; never before the invoice |
 | Receive a customer payment | Cash or bank | 1100 | The payment date entered |
 | Refund money on a customer's account | 1100 | Cash or bank | The date entered, or today |
 | Get a vendor prepayment back | Cash or bank | 2000 | The date entered, or today |
@@ -54,7 +57,7 @@ Finance → Reports → Ledger reconciliation compares both sides.
 ## Stock
 
 Stock is valued at its moving average cost, per product across all warehouses, with four decimals. A
-receipt changes the average; shipments, counts and transfers don't. The cost of a product can be
+receipt or a customer's return changes the average; shipments, counts and transfers don't. The cost of a product can be
 edited only while there is none in stock.
 
 Values are posted in cents, so the posted total can drift a few cents from quantity times average
@@ -88,8 +91,19 @@ its receipts are reversed, in whatever order that happens. Differences of a cent
 
 - A reversal is dated today, or on the original's date if that is later, so it never falls into an
   earlier month than what it corrects.
-- An invoice or bill can be cancelled while nothing is paid on it. A cancelled bill gives its number
-  back, so it can be entered again correctly.
+- An invoice or bill can be cancelled while nothing is paid, credited or written off on it. A cancelled
+  bill gives its number back, so it can be entered again correctly.
+- Later, an invoice is corrected with a **credit note** for some or all of its lines, at the invoiced
+  price or a lower one. Each invoiced unit can be credited once. Crediting everything gives exactly the
+  invoice's amounts, however it is split. Goods come back at the cost they were shipped at.
+- If a credited invoice was already paid, the money becomes available on the customer's account. That
+  posts nothing.
+- **Writing off** settles what is left of an invoice as an expense. It is neither cash nor lower sales.
+  The whole amount, including tax, becomes an expense: the software does not reclaim the tax.
+- Credit notes and write-offs can be cancelled, which reverses their journal. A credit note can't be
+  cancelled any more once its goods or the released money were used.
+- An issued invoice or credit note keeps the company, customer and product details it was sent with, so
+  printing it again later shows the same document.
 - A shipment can be reversed until the order is delivered or invoiced. A receipt can be reversed until
   its goods are billed or used, starting with the product's latest receipt.
 - A payment can be reversed until part of it has been refunded.
@@ -111,17 +125,17 @@ prepayments to vendors as an asset.
 - **Cash flow:** every change of a cash or bank account, grouped by the account on the other side.
   Equity accounts and liabilities 2500–2999 are financing, assets 1500–1999 are investing, and
   everything else is operating.
-- **Aging:** what was open on any past day, by days past due. Reversals and cancellations count from
-  the day they were made.
-- **Tax summary:** tax on invoices and bills by rate, by their posting dates, plus tax posted by
-  manual journals.
+- **Aging:** what was open on any past day, by days past due. Credit notes and write-offs count from
+  their date, and reversals and cancellations from the day they were made.
+- **Tax summary:** tax on invoices, credit notes and bills by rate, by their posting dates, plus tax
+  posted by manual journals.
 - **Dashboard:** net sales come from 4000 and cash collected from customer payments and refunds, both
   by journal date.
 
 ## Numbers
 
-Quotes, orders, invoices, purchase orders and journals are numbered in sequence without reuse.
-Invoices can't be deleted, only cancelled, so their numbers have no gaps. Deleting a draft purchase
+Quotes, orders, invoices, credit notes, purchase orders and journals are numbered in sequence without
+reuse. Invoices and credit notes can't be deleted, only cancelled, so their numbers have no gaps. Deleting a draft purchase
 order or draft journal leaves a gap.
 
 ## What it can't do yet

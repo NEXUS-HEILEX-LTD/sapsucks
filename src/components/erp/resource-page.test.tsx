@@ -604,7 +604,7 @@ describe('clearing optional master data', () => {
     empty(container, addressParts('address'));
 
     expect(await saved(container)).toEqual(['inventory.warehouses.update', {
-      id: 'wh-1', name: 'Main', isDefault: true, isActive: true, address: null,
+      id: 'wh-1', name: 'Main', isActive: true, address: null,
     }]);
   });
 
@@ -639,7 +639,7 @@ describe('clearing optional master data', () => {
     empty(container, ['validFrom', 'validTo']);
 
     expect(await saved(container)).toEqual(['sales.pricing.priceLists.update', {
-      id: 'list-1', name: 'Wholesale', isDefault: false, validFrom: null, validTo: null, isActive: true,
+      id: 'list-1', name: 'Wholesale', validFrom: null, validTo: null, isActive: true,
     }]);
   });
 

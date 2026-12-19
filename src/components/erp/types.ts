@@ -50,6 +50,8 @@ export interface FieldConfig {
   updateOnly?: boolean;
   /** An empty value is sent as null (clears the field) instead of being omitted. */
   nullable?: boolean;
+  /** An edit sends the field only if the user changed it, as its saved value can change elsewhere. */
+  onlyIfChanged?: boolean;
   /** New records start with this organization default (Organization settings). */
   preferenceDefault?: 'taxRate' | 'defaultWarehouseId';
 }

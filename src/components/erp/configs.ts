@@ -202,7 +202,7 @@ export const resourceConfigs = {
     statusParam: 'isActive',
     fields: [
       { name: 'name', label: 'Price list name', required: true, fullWidth: true },
-      { name: 'isDefault', label: 'Default list', kind: 'boolean' },
+      { name: 'isDefault', label: 'Default list', kind: 'boolean', onlyIfChanged: true },
       { name: 'validFrom', label: 'Valid from', kind: 'date', nullable: true },
       { name: 'validTo', label: 'Valid to', kind: 'date', nullable: true },
       { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true, updateOnly: true },
@@ -264,7 +264,7 @@ export const resourceConfigs = {
     fields: [
       { name: 'code', label: 'Warehouse code', required: true, placeholder: 'MAIN', createOnly: true },
       { name: 'name', label: 'Warehouse name', required: true },
-      { name: 'isDefault', label: 'Default warehouse', kind: 'boolean' },
+      { name: 'isDefault', label: 'Default warehouse', kind: 'boolean', onlyIfChanged: true },
       { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true, updateOnly: true },
       ...addressFields('address'),
     ],

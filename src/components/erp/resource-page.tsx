@@ -577,7 +577,9 @@ function EditorPanel({
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setMessage('');
-    const payload = buildPayload(visibleFields, values, lines, config.lineConfig?.fields, Boolean(editing));
+    const sentFields = visibleFields.filter((field) =>
+      !editing || !field.onlyIfChanged || values[field.name] !== valueForEdit(editing, field));
+    const payload = buildPayload(sentFields, values, lines, config.lineConfig?.fields, Boolean(editing));
     if (editing) payload.id = editing.id;
 
     try {

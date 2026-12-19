@@ -4,6 +4,7 @@ import { calendarDay } from '@/shared/business-date';
 import { MAX_PAGE_SIZE, searchSchema } from '@/shared/listing';
 import { openingChecklist, setCutOverDate } from './checklist';
 import { enterOpeningDocument, listOpeningDocuments, undoOpeningDocuments } from './documents';
+import { enterOneOpeningStock, listOpeningStock, undoOpeningStock } from './stock';
 
 const readProcedure = permissionProcedure('finance.opening-balances.read');
 const createProcedure = permissionProcedure('finance.opening-balances.create');
@@ -48,6 +49,24 @@ const billsRouter = createTRPCRouter({
   undoAll: reverseProcedure.mutation(({ ctx }) => undoOpeningDocuments(ctx.user, 'bills')),
 });
 
+const stockRouter = createTRPCRouter({
+  list: readProcedure
+    .input(listInput)
+    .query(({ ctx, input }) => listOpeningStock(ctx.user.orgId, input)),
+  enter: createProcedure
+    .input(z.object({
+      productId: z.string().min(1),
+      warehouseId: z.string().min(1),
+      quantity: z.number().finite(),
+      unitCost: z.number().finite(),
+    }))
+    .mutation(({ ctx, input }) => enterOneOpeningStock(ctx.user, input)),
+  undo: reverseProcedure
+    .input(oneEntry)
+    .mutation(({ ctx, input }) => undoOpeningStock(ctx.user, input.id)),
+  undoAll: reverseProcedure.mutation(({ ctx }) => undoOpeningStock(ctx.user)),
+});
+
 export const openingBalancesRouter = createTRPCRouter({
   checklist: readProcedure.query(({ ctx }) => openingChecklist(ctx.user.orgId)),
   setCutOverDate: createProcedure
@@ -55,4 +74,5 @@ export const openingBalancesRouter = createTRPCRouter({
     .mutation(({ ctx, input }) => setCutOverDate(ctx.user, input.date)),
   invoices: invoicesRouter,
   bills: billsRouter,
+  stock: stockRouter,
 });

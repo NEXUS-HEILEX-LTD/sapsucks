@@ -12,13 +12,15 @@ import { ensureOpeningAccount, findOpeningAccount } from './cut-over';
 /** How many opening balances of each kind are in effect, and what they add up to. */
 async function enteredSoFar(client: TransactionClient, orgId: string) {
   const inEffect = { where: { orgId, openingDate: { not: null }, status: { not: 'CANCELLED' as const } } };
-  const [invoices, bills] = await Promise.all([
+  const [invoices, bills, stock] = await Promise.all([
     client.salesInvoice.aggregate({ ...inEffect, _count: true, _sum: { total: true } }),
     client.purBill.aggregate({ ...inEffect, _count: true, _sum: { total: true } }),
+    client.invOpeningStock.aggregate({ where: { orgId, undoneAt: null }, _count: true, _sum: { value: true } }),
   ]);
   return {
     invoices: { count: invoices._count, total: toDecimal(invoices._sum.total) },
     bills: { count: bills._count, total: toDecimal(bills._sum.total) },
+    stock: { count: stock._count, total: toDecimal(stock._sum.value) },
   };
 }
 
@@ -71,8 +73,8 @@ export async function setCutOverDate({ id: actorId, orgId }: { id: string; orgId
     });
     await ensureOpeningAccount(tx, orgId);
     if (current?.getTime() === day.getTime()) return { date: day };
-    const { invoices, bills } = await enteredSoFar(tx, orgId);
-    if (current && invoices.count + bills.count > 0) {
+    const { invoices, bills, stock } = await enteredSoFar(tx, orgId);
+    if (current && invoices.count + bills.count + stock.count > 0) {
       throw new DomainError(
         `Opening balances have been entered on ${isoDay(current)}. Undo them before you choose another cut-over date.`,
         'CONFLICT'

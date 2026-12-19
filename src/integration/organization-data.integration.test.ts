@@ -65,6 +65,8 @@ async function busyOrganization(label: string) {
   const open = { issueDate: date, dueDate: DUE_DATE, amount: 12.5 };
   await caller.finance.openingBalances.invoices.enter({ ...open, customerId: customer.id, invoiceNumber: 'OLD-1' });
   await caller.finance.openingBalances.bills.enter({ ...open, vendorId: vendor.id, billNumber: 'OLD-2' });
+  const lamp = await caller.inventory.products.create({ sku: 'OLD-3', name: 'Desk lamp' });
+  await caller.finance.openingBalances.stock.enter({ productId: lamp.id, warehouseId: warehouse.id, quantity: 5, unitCost: 2.5 });
 
   // A journal and its reversal, which refers to it.
   const accounts = await db.finAccount.findMany({ where: { orgId, code: { in: ['1000', '3000'] } }, orderBy: { code: 'asc' } });

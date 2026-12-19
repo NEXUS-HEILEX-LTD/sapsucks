@@ -130,6 +130,16 @@ describe('permissions', () => {
       expect(hasPermission(accountant, 'purchasing.vendors.update')).toBe(false);
     });
 
+    it('lets ACCOUNTANT pick the products and warehouses of opening stock, but not change any stock', () => {
+      const accountant = getEffectivePermissions('ACCOUNTANT');
+
+      expect(hasPermission(accountant, 'finance.opening-balances.create')).toBe(true);
+      expect(hasPermission(accountant, 'inventory.products.read')).toBe(true);
+      expect(hasPermission(accountant, 'inventory.warehouses.read')).toBe(true);
+      expect(hasPermission(accountant, 'inventory.products.update')).toBe(false);
+      expect(hasPermission(accountant, 'inventory.adjustments.create')).toBe(false);
+    });
+
     it.each([
       ['OWNER', { read: true, close: true, reopen: true }],
       ['ADMIN', { read: true, close: true, reopen: true }],

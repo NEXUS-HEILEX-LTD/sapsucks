@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { isoDay } from '@/shared/business-date';
 import type { TransactionClient } from '@/shared/db/erp';
 import { DomainError } from '@/shared/domain';
@@ -9,6 +10,28 @@ import { booksLockedThrough } from '@/modules/finance/posting';
  * equity account. All other balances are entered with manual journals against the same account, which
  * then holds the company's equity, until the accountant moves that to the accounts it belongs to.
  */
+
+export interface Actor {
+  id: string;
+  orgId: string;
+}
+
+/** Something that keeps an entry from being saved: its place in the list, and the field at fault. */
+export interface OpeningProblem<Field> {
+  index: number;
+  field: Field;
+  message: string;
+}
+
+/** Far more than any real amount, and few enough digits that sums and JSON numbers stay exact. */
+export const MAX_AMOUNT = 99_999_999_999;
+
+/** Entering or undoing thousands of opening balances takes longer than the 5 seconds Prisma allows. */
+export const bulkTransaction = {
+  isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+  maxWait: 10_000,
+  timeout: 120_000,
+} as const;
 
 /**
  * The account for opening balances: the only system account among the 39xx codes. Its code is 3900,

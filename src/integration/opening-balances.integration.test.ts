@@ -58,6 +58,218 @@ async function movingIn(label: string) {
   };
 }
 
+/** An organization with products to enter opening stock for, and what becomes of them. */
+async function movingStock(label: string) {
+  const business = await movingIn(label);
+  const { caller, warehouse } = business;
+  const second = await caller.inventory.warehouses.create({ code: `${label}-Z`, name: 'Second warehouse' });
+  let products = 0;
+  const newProduct = (cost = 3) => caller.inventory.products.create({ sku: `LAMP-${(products += 1)}`, name: 'Desk lamp', cost });
+  const enter = (productId: string, quantity: number, unitCost: number, warehouseId = warehouse.id) =>
+    caller.finance.openingBalances.stock.enter({ productId, warehouseId, quantity, unitCost });
+  const undo = (id: string) => caller.finance.openingBalances.stock.undo({ id });
+  const cost = async (id: string) => (await db.invProduct.findUniqueOrThrow({ where: { id } })).cost.toString();
+  const onHand = async (productId: string) =>
+    (await db.invStock.findMany({ where: { productId }, include: { warehouse: true }, orderBy: { warehouse: { code: 'asc' } } }))
+      .map((row) => [row.warehouse.code, row.quantity.toNumber(), row.available.toNumber()]);
+  const order = (productId: string, quantity: number) => caller.sales.orders.create({
+    customerId: business.customer.id, warehouseId: warehouse.id, lines: [{ productId, quantity, unitPrice: 20 }],
+  });
+  const setStatus = (id: string, ...statuses: Array<'CONFIRMED' | 'SHIPPED' | 'CANCELLED'>) =>
+    statuses.reduce<Promise<unknown>>((done, status) => done.then(() => caller.sales.orders.updateStatus({ id, status })), Promise.resolve());
+  const reconciled = async () => {
+    const report = await caller.finance.reports.reconciliation();
+    return { mismatches: report.mismatches, difference: report.inventoryValuationDifference.toFixed(2) };
+  };
+  return { ...business, second, newProduct, enter, undo, cost, onHand, order, setStatus, reconciled };
+}
+
+describe.skipIf(!databaseAvailable)('Opening stock on PostgreSQL', () => {
+  it('puts stock on hand at its cost, against opening balances and not as profit', async () => {
+    const { caller, cost, cutOver, debitBalance, enter, journalsOf, newProduct, onHand, orgId, reconciled, registration, warehouse } =
+      await movingStock('Stock Entry');
+    const inventoryBefore = Number(await debitBalance('1200'));
+    const product = await newProduct(3);
+
+    const { id } = await enter(product.id, 12.5, 4.1234);
+
+    expect(await cost(product.id)).toBe('4.1234');
+    expect(await onHand(product.id)).toEqual([[warehouse.code, 12.5, 12.5]]);
+    expect((await journalsOf(id)).map((journal) => [
+      journal.referenceType, isoDay(journal.date), journal.description,
+      ...journal.lines.map((line) => [line.account.code, line.debit.toFixed(2), line.credit.toFixed(2)]),
+    ])).toEqual([[
+      'OPENING_INVENTORY', isoDay(cutOver), `Opening balance: 12.5 ${product.sku} in ${warehouse.code}`,
+      ['1200', '51.54', '0.00'], ['3900', '0.00', '51.54'],
+    ]]);
+    expect(Number(await debitBalance('1200')) - inventoryBefore).toBeCloseTo(51.54, 2);
+    expect((await caller.finance.reports.incomeStatement({ toDate: cutOver })).netIncome.toFixed(2)).toBe('0.00');
+    expect(await reconciled()).toEqual({ mismatches: 0, difference: '0.00' });
+    expect(await caller.inventory.stock.getMovements({ productId: product.id })).toMatchObject([
+      { type: 'IN', referenceType: 'OPENING_INVENTORY', referenceId: id },
+    ]);
+    expect((await caller.finance.openingBalances.stock.list({ search: product.sku })).data).toMatchObject([
+      { id, sku: product.sku, warehouse: warehouse.name },
+    ]);
+    expect(await db.auditLog.findFirst({ where: { orgId, entityType: 'InvOpeningStock', entityId: id } })).toMatchObject({
+      action: 'ENTER_OPENING_BALANCE', userId: registration.user.id,
+      newValues: { sku: product.sku, warehouse: warehouse.code, quantity: 12.5, unitCost: 4.1234, value: 51.54 },
+    });
+  });
+
+  it('averages the cost of a product over its warehouses, and takes each entry out again', async () => {
+    const { cost, debitBalance, enter, newProduct, onHand, reconciled, second, undo, warehouse } = await movingStock('Stock Average');
+    const before = await debitBalance('1200');
+    const product = await newProduct(3);
+    const first = await enter(product.id, 10, 5);
+    const other = await enter(product.id, 20, 8, second.id);
+    expect(await cost(product.id)).toBe('7');
+    await expect(enter(product.id, 1, 5)).rejects.toMatchObject({
+      code: 'CONFLICT', message: `Opening stock of ${product.sku} has already been entered for this warehouse`,
+    });
+
+    await undo(first.id);
+    expect(await cost(product.id)).toBe('8');
+    expect(await onHand(product.id)).toEqual([[warehouse.code, 0, 0], [second.code, 20, 20]]);
+    await undo(other.id);
+    expect(await cost(product.id)).toBe('3');
+    expect(await debitBalance('1200')).toBe(before);
+    await expect(undo(other.id)).rejects.toMatchObject({ message: `The opening stock of ${product.sku} has already been undone` });
+
+    // Entered again, corrected, it starts from scratch.
+    await enter(product.id, 4, 6);
+    expect([await cost(product.id), await onHand(product.id)]).toEqual(['6', [[warehouse.code, 4, 4], [second.code, 0, 0]]]);
+    expect(await reconciled()).toEqual({ mismatches: 0, difference: '0.00' });
+  });
+
+  it('is refused for a product that has stock movements, with the reason', async () => {
+    const { caller, enter, newProduct, warehouse, ...business } = await movingStock('Stock Refused');
+    const moved = (sku: string) => ({
+      code: 'CONFLICT',
+      message: `${sku} already has stock movements here, and its quantity and cost come from them. ` +
+        'Opening stock has to be the first thing entered for a product; use a stock adjustment to correct its quantity instead',
+    });
+    const received = await newProduct();
+    const purchase = await business.approvedPurchaseOrder({ productId: received.id, quantity: 5, unitCost: 2 });
+    const receipt = await business.receive(purchase, 5);
+    await expect(enter(received.id, 1, 5)).rejects.toMatchObject(moved(received.sku));
+    const adjusted = await newProduct();
+    const adjust = (quantity: number) => caller.inventory.stock.adjust({
+      warehouseId: warehouse.id, productId: adjusted.id, quantity, type: quantity > 0 ? 'IN' : 'OUT',
+    });
+    await adjust(6);
+    await expect(enter(adjusted.id, 1, 5)).rejects.toMatchObject(moved(adjusted.sku));
+
+    // Movements that were taken back no longer count: the product is as new.
+    await caller.purchasing.receipts.reverse({ id: receipt.id, reason: 'Mistake' });
+    await enter(received.id, 1, 5);
+    await caller.inventory.stock.adjust({ warehouseId: warehouse.id, productId: adjusted.id, quantity: 6, type: 'OUT' });
+    await enter(adjusted.id, 1, 5);
+    expect(await business.reconciled()).toEqual({ mismatches: 0, difference: '0.00' });
+  });
+
+  it('can be undone until something depends on it, and says what does', async () => {
+    const { caller, cost, enter, newProduct, onHand, order, reconciled, second, setStatus, undo, warehouse, ...business } =
+      await movingStock('Stock Undo');
+    const product = await newProduct();
+    const { id } = await enter(product.id, 10, 5);
+    const refusal = (message: string) => ({ code: 'CONFLICT', message });
+    const used = (what: string) => refusal(`The opening stock of ${product.sku} has been used since: ${what}. Take that back first.`);
+
+    const sale = await order(product.id, 2);
+    await setStatus(sale.id, 'CONFIRMED');
+    await expect(undo(id)).rejects.toMatchObject(refusal(`${product.sku} in ${warehouse.code} is reserved for ${sale.orderNumber}. Cancel that first.`));
+    await setStatus(sale.id, 'SHIPPED');
+    await expect(undo(id)).rejects.toMatchObject(used(`the shipment of ${sale.orderNumber}`));
+    await caller.sales.orders.reverseShipment({ id: sale.id, reason: 'Mistake' });
+    await setStatus(sale.id, 'CANCELLED');
+
+    const purchase = await business.approvedPurchaseOrder({ productId: product.id, quantity: 5, unitCost: 8 });
+    const receipt = await business.receive(purchase, 5);
+    await expect(undo(id)).rejects.toMatchObject(used(`the goods receipt for ${purchase.orderNumber}`));
+    await caller.purchasing.receipts.reverse({ id: receipt.id, reason: 'Mistake' });
+
+    const transfer = (fromWarehouseId: string, toWarehouseId: string) =>
+      caller.inventory.stock.transfer({ fromWarehouseId, toWarehouseId, productId: product.id, quantity: 4 });
+    await transfer(warehouse.id, second.id);
+    await expect(undo(id)).rejects.toMatchObject(
+      refusal(`The opening stock of ${product.sku} has been transferred out of ${warehouse.code} since. Transfer it back first.`)
+    );
+    await transfer(second.id, warehouse.id);
+
+    const count = (newQuantity: number) => caller.inventory.adjustments.create({
+      warehouseId: warehouse.id, reason: 'CYCLE_COUNT', lines: [{ productId: product.id, newQuantity }],
+    });
+    await count(9);
+    await expect(undo(id)).rejects.toMatchObject(used(`a stock adjustment on ${isoDay(business.today)}`));
+    await expect(caller.finance.openingBalances.stock.undoAll()).rejects.toThrow(`Nothing was undone. The opening stock of ${product.sku} has been used since`);
+    await count(10);
+
+    // Everything has been taken back, so nothing depends on it any more.
+    await undo(id);
+    expect([await cost(product.id), await onHand(product.id)]).toEqual(['3', [[warehouse.code, 0, 0], [second.code, 0, 0]]]);
+    await enter(product.id, 11, 5.5);
+    expect(await cost(product.id)).toBe('5.5');
+    expect(await reconciled()).toEqual({ mismatches: 0, difference: '0.00' });
+  });
+
+  it('is valued at its cost when it is sold and comes back, which is named as a use too', async () => {
+    const { caller, cost, enter, newProduct, onHand, order, reconciled, setStatus, undo, warehouse } = await movingStock('Stock Returned');
+    const product = await newProduct();
+    const { id } = await enter(product.id, 10, 5);
+    const sale = await order(product.id, 2);
+    await setStatus(sale.id, 'CONFIRMED', 'SHIPPED');
+    const invoice = await caller.sales.invoices.createFromOrder({ orderId: sale.id, dueDate: DUE_DATE });
+    await caller.sales.invoices.updateStatus({ id: invoice.id, status: 'SENT' });
+    const creditNote = await caller.sales.creditNotes.create({
+      invoiceId: invoice.id, reason: 'Returned', lines: [{ invoiceLineId: invoice.lines[0].id, quantity: 2, warehouseId: warehouse.id }],
+    });
+
+    expect([creditNote.returnedCost.toFixed(2), await cost(product.id), await onHand(product.id)]).toEqual(['10.00', '5', [[warehouse.code, 10, 10]]]);
+    await expect(undo(id)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: `The opening stock of ${product.sku} has been used since: the shipment of ${sale.orderNumber}, ` +
+        `the return with ${creditNote.creditNoteNumber}. Take that back first.`,
+    });
+    expect(await reconciled()).toEqual({ mismatches: 0, difference: '0.00' });
+  });
+
+  it('is undone all at once, also when it cost nothing, but not in a closed period', async () => {
+    const { caller, cutOver, debitBalance, enter, journalsOf, newProduct, orgId, reconciled, undo } = await movingStock('Stock Undo All');
+    const before = await debitBalance('1200');
+    const entries = [];
+    for (const [quantity, unitCost] of [[3, 0.3333], [5, 0], [7, 2]]) entries.push(await enter((await newProduct()).id, quantity, unitCost));
+    expect(await Promise.all(entries.map(async ({ id }) => (await journalsOf(id)).length))).toEqual([1, 0, 1]);
+
+    await caller.finance.books.close({ through: cutOver });
+    await expect(undo(entries[0].id)).rejects.toThrow('Correct the quantity with a stock adjustment instead, or ask an administrator');
+    await expect(enter((await newProduct()).id, 1, 1)).rejects.toThrow('Ask an administrator to reopen the period first');
+    await caller.finance.books.reopen({ through: null });
+
+    expect(await caller.finance.openingBalances.stock.undoAll()).toEqual({ undone: 3 });
+    expect(await debitBalance('1200', cutOver)).toBe('0.00');
+    expect(await debitBalance('1200')).toBe(before);
+    expect((await caller.finance.openingBalances.checklist()).stock).toMatchObject({ count: 0 });
+    expect(await db.invMovement.count({ where: { orgId, referenceType: 'OPENING_INVENTORY_REVERSAL' } })).toBe(3);
+    expect(await reconciled()).toEqual({ mismatches: 0, difference: '0.00' });
+    await expect(caller.finance.openingBalances.stock.undoAll()).rejects.toMatchObject({ message: 'There is no opening stock to undo' });
+  });
+
+  it('never sets the cost of a product that is being received at the same time', async () => {
+    const { enter, newProduct, reconciled, ...business } = await movingStock('Stock Race');
+    const product = await newProduct();
+    const purchase = await business.approvedPurchaseOrder({ productId: product.id, quantity: 5, unitCost: 2 });
+
+    const spy = interleaveBeforeQuery('invOpeningStock', 'createManyAndReturn', () => business.receive(purchase, 5));
+    try {
+      await expect(enter(product.id, 10, 5)).rejects.toMatchObject(RETRYABLE);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await reconciled()).toEqual({ mismatches: 0, difference: '0.00' });
+  });
+});
+
 describe.skipIf(!databaseAvailable)('Opening invoices and bills on PostgreSQL', () => {
   it('posts them on the cut-over date against opening balances, and lists them like any other', async () => {
     const { caller, customer, cutOver, debitBalance, enterBill, enterInvoice, journalsOf, orgId, outOfBalance, registration, vendor } =
@@ -357,7 +569,8 @@ describe.skipIf(!databaseAvailable)('Opening invoices and bills on PostgreSQL', 
     );
 
     expect(await checklist()).toMatchObject({
-      date: addDays(today, -30), invoices: { count: 1 }, bills: { count: 0 }, trialBalance: [{ code: '1100' }, { code: '3900' }],
+      date: addDays(today, -30), invoices: { count: 1 }, bills: { count: 0 }, stock: { count: 0 },
+      trialBalance: [{ code: '1100' }, { code: '3900' }],
     });
     await invoices.undo({ id });
     await setCutOverDate({ date: addDays(today, -20) });

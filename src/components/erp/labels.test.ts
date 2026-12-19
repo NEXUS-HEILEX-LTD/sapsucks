@@ -10,6 +10,7 @@ describe('describeCode', () => {
     ['FIN_PAYMENT', 'Payment'],
     ['OPENING_INVOICE', 'Opening invoice'],
     ['OPENING_INVENTORY', 'Opening stock'],
+    ['InvOpeningStock', 'Opening stock'],
   ])('puts %s into words', (code, words) => {
     expect(describeCode(code)).toBe(words);
   });

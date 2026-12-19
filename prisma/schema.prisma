@@ -51,6 +51,7 @@ model Organization {
   stock            InvStock[]
   stockMovements   InvMovement[]
   stockAdjustments InvAdjustment[]
+  openingStock     InvOpeningStock[]
   // Purchasing
   vendors          PurVendor[]
   purchaseOrders   PurOrder[]
@@ -604,6 +605,7 @@ model InvProduct {
   purchaseLines   PurOrderLine[]
   receiptLines    PurReceiptLine[]
   billLines       PurBillLine[]
+  openingStock    InvOpeningStock[]
 
   creditNoteLines SalesCreditNoteLine[]
 
@@ -625,13 +627,14 @@ model InvWarehouse {
   updatedAt DateTime  @updatedAt @map("updated_at")
   deletedAt DateTime? @map("deleted_at")
 
-  org            Organization    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  org            Organization      @relation(fields: [orgId], references: [id], onDelete: Cascade)
   stock          InvStock[]
   movements      InvMovement[]
   adjustments    InvAdjustment[]
   receipts       PurReceipt[]
   purchaseOrders PurOrder[]
   salesOrders    SalesOrder[]
+  openingStock   InvOpeningStock[]
 
   creditNoteLines SalesCreditNoteLine[]
 
@@ -730,6 +733,34 @@ model InvAdjustmentLine {
   @@index([adjustmentId])
   @@index([productId])
   @@map("inv_adjustment_lines")
+}
+
+/// Stock that a company had on hand on its cut-over date, brought over from its previous system.
+model InvOpeningStock {
+  id          String    @id @default(cuid())
+  orgId       String    @map("org_id")
+  productId   String    @map("product_id")
+  warehouseId String    @map("warehouse_id")
+  /// The cut-over date, on which its value was posted.
+  openingDate DateTime  @map("opening_date") @db.Date
+  quantity    Decimal   @db.Decimal(19, 4)
+  unitCost    Decimal   @map("unit_cost") @db.Decimal(19, 4)
+  /// Quantity times unit cost in cents, as posted to inventory (1200).
+  value       Decimal   @db.Decimal(19, 4)
+  /// The cost of the product before it had any opening stock. Undoing all of it restores this cost.
+  costBefore  Decimal   @map("cost_before") @db.Decimal(19, 4)
+  createdAt   DateTime  @default(now()) @map("created_at")
+  undoneAt    DateTime? @map("undone_at")
+
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  product   InvProduct   @relation(fields: [productId], references: [id])
+  warehouse InvWarehouse @relation(fields: [warehouseId], references: [id])
+
+  // A product has one entry per warehouse, not counting those that were undone. The migration
+  // creates that index, because Prisma can't describe it.
+  @@index([orgId])
+  @@index([productId])
+  @@map("inv_opening_stock")
 }
 
 // ============================================================================

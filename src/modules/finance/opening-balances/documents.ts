@@ -12,7 +12,7 @@ import {
   reverseJournal,
   reverseJournals,
 } from '@/modules/finance/posting';
-import { dateForOpeningEntries, openingAccountId } from './cut-over';
+import { bulkTransaction, dateForOpeningEntries, MAX_AMOUNT, openingAccountId, type Actor, type OpeningProblem } from './cut-over';
 
 export type OpeningDocumentKind = 'invoices' | 'bills';
 
@@ -27,16 +27,6 @@ export interface OpeningDocument {
   /** What was still open at the end of the cut-over date. */
   amount: DecimalValue;
 }
-
-/** Something that keeps a document from being saved: its place in the list, and the field at fault. */
-export interface OpeningProblem<Field> {
-  index: number;
-  field: Field;
-  message: string;
-}
-
-/** Far more than any real amount, and few enough digits that sums and JSON numbers stay exact. */
-export const MAX_AMOUNT = 99_999_999_999;
 
 const KINDS = {
   invoices: {
@@ -56,18 +46,6 @@ const KINDS = {
     list: 'Purchasing → Bills',
   },
 } as const;
-
-/** Entering or undoing thousands of opening balances takes longer than the 5 seconds Prisma allows. */
-export const bulkTransaction = {
-  isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-  maxWait: 10_000,
-  timeout: 120_000,
-} as const;
-
-interface Actor {
-  id: string;
-  orgId: string;
-}
 
 /** Invoice numbers are the company's own; a bill number identifies a bill only with its vendor. */
 export function documentKey(kind: OpeningDocumentKind, document: { partnerId?: string; number?: string }): string {

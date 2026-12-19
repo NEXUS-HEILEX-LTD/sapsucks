@@ -222,6 +222,9 @@ async function createTenant(label: string, { price, firstNumber }: { price: numb
     caller.finance.openingBalances.invoices.enter({ customerId: customer.id, invoiceNumber: unique(), ...openBefore });
   const newOpeningBill = () =>
     caller.finance.openingBalances.bills.enter({ vendorId: vendor.id, billNumber: unique(), ...openBefore });
+  const newOpeningStock = async () => caller.finance.openingBalances.stock.enter({
+    productId: (await newProduct()).id, warehouseId: warehouse.id, quantity: 2, unitCost: price,
+  });
   const customerPayment = (applications: Array<{ invoiceId: string; amount: number }> = []) =>
     caller.finance.payments.createCustomer({ customerId: customer.id, amount: price, method: 'ACH', date, applications });
   const vendorPayment = (applications: Array<{ billId: string; amount: number }> = []) =>
@@ -256,6 +259,7 @@ async function createTenant(label: string, { price, firstNumber }: { price: numb
   await caller.finance.openingBalances.setCutOverDate({ date: cutOver });
   await newOpeningInvoice();
   await newOpeningBill();
+  await newOpeningStock();
 
   const expenses = await caller.finance.accounts.create({
     code: `${label}-6000`, name: `${label} rent`, type: 'EXPENSE', parentId: account['5100'],
@@ -275,7 +279,7 @@ async function createTenant(label: string, { price, firstNumber }: { price: numb
     account, adjustment, bill, colleague, creditNote, date, expenses, invoice, journal, journalLines, lines, openBefore, order,
     otherWarehouse, payment, priceList, purchaseLines, purchaseOrder, quote, receipt, secondProduct, terms, unique,
     acceptedQuote, customerPayment, draftJournal, draftQuote, newBill, newCreditNote, newCustomer, newOpeningBill,
-    newOpeningInvoice, newPriceList, newProduct, newUser, newVendor, newWarehouse, postedJournal, receivedOrder,
+    newOpeningInvoice, newOpeningStock, newPriceList, newProduct, newUser, newVendor, newWarehouse, postedJournal, receivedOrder,
     twoLinePurchaseOrder, vendorPayment,
   };
 }
@@ -526,6 +530,11 @@ const cases: Record<string, BuildInput | BuildInput[]> = {
   'finance.openingBalances.bills.enter': (t) => ({ vendorId: t.vendor.id, billNumber: t.unique(), ...t.openBefore }),
   'finance.openingBalances.bills.list': (t) => ({ search: t.label }),
   'finance.openingBalances.bills.undo': async (t) => ({ id: (await t.newOpeningBill()).id }),
+  'finance.openingBalances.stock.enter': async (t) => ({
+    productId: (await t.newProduct()).id, warehouseId: t.warehouse.id, quantity: 3, unitCost: 1.5,
+  }),
+  'finance.openingBalances.stock.list': (t) => ({ search: t.label }),
+  'finance.openingBalances.stock.undo': async (t) => ({ id: (await t.newOpeningStock()).id }),
 
   'finance.reports.generalLedger': (t) => ({ accountId: t.expenses.id }),
   // Names no record, but can't be called without a date: one that takes in every draft.

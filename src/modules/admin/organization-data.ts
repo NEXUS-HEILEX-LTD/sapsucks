@@ -29,6 +29,7 @@ export const ORGANIZATION_TABLES = {
   InvProduct: {},
   InvStock: {},
   InvMovement: {},
+  InvOpeningStock: {},
   InvAdjustment: {},
   InvAdjustmentLine: { parent: 'adjustment' },
 

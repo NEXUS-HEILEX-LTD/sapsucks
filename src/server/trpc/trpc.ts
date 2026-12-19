@@ -59,6 +59,11 @@ export function uniqueViolationMessage(error: Prisma.PrismaClientKnownRequestErr
     : 'A record with these values already exists';
 }
 
+/** Raw queries report a serialization failure under PostgreSQL's own code, not Prisma's P2034. */
+function isSerializationFailure(error: Prisma.PrismaClientKnownRequestError): boolean {
+  return error.code === 'P2034' || (error.code === 'P2010' && error.meta?.code === '40001');
+}
+
 const domainErrorMiddleware = t.middleware(async ({ next }) => {
   const result = await next();
 
@@ -82,7 +87,7 @@ const domainErrorMiddleware = t.middleware(async ({ next }) => {
     }
     // A serializable transaction lost a race with a concurrent change: nothing was saved, and
     // trying again is safe.
-    if (error.code === 'P2034') {
+    if (isSerializationFailure(error)) {
       throw new TRPCError({
         code: 'CONFLICT',
         message: 'The data changed while this was being saved; nothing was saved. Please try again.',

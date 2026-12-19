@@ -245,6 +245,8 @@ describe('tRPC setup', () => {
       [prismaError('P2002', { target: 'inv_warehouses_org_id_code_key' }), 'CONFLICT', 'A record with these values already exists'],
       [prismaError('P2025'), 'NOT_FOUND', 'Record not found'],
       [prismaError('P2034'), 'CONFLICT', 'The data changed while this was being saved; nothing was saved. Please try again.'],
+      // The same failure in a raw query.
+      [prismaError('P2010', { code: '40001' }), 'CONFLICT', 'The data changed while this was being saved; nothing was saved. Please try again.'],
     ])('reports %s as a client error', async (error, code, message) => {
       const router = createTRPCRouter({
         failing: publicProcedure.mutation(() => { throw error; }),
@@ -253,9 +255,9 @@ describe('tRPC setup', () => {
       await expect(createCallerFactory(router)({ user: null }).failing()).rejects.toMatchObject({ code, message });
     });
 
-    it('still reports other database errors as internal errors', async () => {
+    it.each([prismaError('P2003'), prismaError('P2010', { code: '42601' })])('still reports %s as an internal error', async (error) => {
       const router = createTRPCRouter({
-        failing: publicProcedure.mutation(() => { throw prismaError('P2003'); }),
+        failing: publicProcedure.mutation(() => { throw error; }),
       });
 
       await expect(createCallerFactory(router)({ user: null }).failing()).rejects.toMatchObject({

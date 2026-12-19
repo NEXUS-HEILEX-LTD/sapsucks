@@ -22,6 +22,9 @@ model Organization {
   ownerRecoveryCodeHash      String?   @map("owner_recovery_code_hash")
   ownerRecoveryCodeVersion   Int       @default(0) @map("owner_recovery_code_version")
   ownerRecoveryCodeRotatedAt DateTime? @map("owner_recovery_code_rotated_at")
+  /// Nothing can be posted on or before this day; null while no period is closed. Changed only by
+  /// the books service, which waits for postings in progress (see assertBooksOpen).
+  booksLockedThrough         DateTime? @map("books_locked_through") @db.Date
   createdAt                  DateTime  @default(now()) @map("created_at")
   updatedAt                  DateTime  @updatedAt @map("updated_at")
 

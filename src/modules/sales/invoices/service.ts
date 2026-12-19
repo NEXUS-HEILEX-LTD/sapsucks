@@ -287,6 +287,8 @@ export class InvoiceService {
           orgId,
           createdBy: actorId,
           date: invoice.issueDate,
+          // An invoice keeps the date it was created on.
+          lockedRemedy: 'Cancel this draft and invoice the order again to give it a new date',
           description: `Issue invoice ${invoice.invoiceNumber}`,
           referenceType: 'SALES_INVOICE',
           referenceId: invoice.id,

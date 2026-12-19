@@ -5,6 +5,7 @@ import { receivablesRouter } from './receivables/router';
 import { payablesRouter } from './payables/router';
 import { paymentsRouter } from './payments/router';
 import { reportsRouter } from './reports/router';
+import { booksRouter } from './books/router';
 
 export const financeRouter = createTRPCRouter({
   accounts: accountsRouter,
@@ -13,4 +14,5 @@ export const financeRouter = createTRPCRouter({
   payables: payablesRouter,
   payments: paymentsRouter,
   reports: reportsRouter,
+  books: booksRouter,
 });

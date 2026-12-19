@@ -1,4 +1,5 @@
-import type { JournalStatus } from '@prisma/client';
+import { Prisma, type JournalStatus } from '@prisma/client';
+import { calendarDay, isoDay } from '@/shared/business-date';
 import { DomainError } from '@/shared/domain';
 import { roundMoney, sumDecimals, type DecimalValue } from '@/shared/money';
 import {
@@ -89,6 +90,38 @@ export function journalTotals(lines: ReturnType<typeof normalizePostingLines>) {
   return { totalDebits, totalCredits };
 }
 
+/**
+ * Refuses to post on or before the day the books are locked through (Finance → Close the books).
+ *
+ * The row lock keeps that day from changing until this transaction ends. FOR KEY SHARE is the lock
+ * that inserting any record of the organization takes through its foreign key, so postings still
+ * run alongside each other and alongside changes to other settings; only changing the day takes
+ * FOR UPDATE, which waits for them. A serializable transaction that began before the day changed
+ * cannot see the new one: it fails here, with a conflict that is safe to retry.
+ *
+ * `remedy` tells the user what to do when the date is locked.
+ */
+export async function assertBooksOpen(
+  tx: TransactionClient,
+  orgId: string,
+  date: Date,
+  remedy = 'Use a later date'
+): Promise<void> {
+  const [organization] = await tx.$queryRaw<Array<{ lockedThrough: Date | null }>>(Prisma.sql`
+    SELECT "books_locked_through" AS "lockedThrough" FROM "organizations" WHERE "id" = ${orgId} FOR KEY SHARE
+  `);
+  const lockedThrough = organization?.lockedThrough;
+  const day = calendarDay(date);
+  if (!lockedThrough || day > lockedThrough) return;
+  // Shipments, adjustments and reversals are always dated today; no other date can be chosen.
+  const advice = day >= (await businessDateFor(tx, orgId)) ? 'Try again tomorrow' : remedy;
+  throw new DomainError(
+    `The books are locked through ${isoDay(lockedThrough)}, so nothing can be posted on ${isoDay(day)}. ` +
+      `${advice}, or ask an administrator to reopen the period.`,
+    'CONFLICT'
+  );
+}
+
 export async function postJournal(
   tx: TransactionClient,
   input: {
@@ -101,6 +134,8 @@ export async function postJournal(
     status?: JournalStatus;
     reversalOfId?: string;
     lines: PostingLine[];
+    /** What the user can do when the books are locked on this date (see assertBooksOpen). */
+    lockedRemedy?: string;
   }
 ) {
   const lines = normalizePostingLines(input.lines);
@@ -109,10 +144,12 @@ export async function postJournal(
   await assertAccounts(tx, input.orgId, lines.map((line) => line.accountId), {
     allowInactive: Boolean(input.reversalOfId),
   });
-  const journalNumber = await nextDocumentNumber(tx, input.orgId, 'FIN_JOURNAL', 'JE');
   const status = input.status ?? 'POSTED';
   // Journal dates are calendar days; without one, use today in the organization's time zone.
   const date = input.date ?? await businessDateFor(tx, input.orgId);
+  // A draft may carry any date: it is checked when it is posted.
+  if (status !== 'DRAFT') await assertBooksOpen(tx, input.orgId, date, input.lockedRemedy);
+  const journalNumber = await nextDocumentNumber(tx, input.orgId, 'FIN_JOURNAL', 'JE');
   const journal = await tx.finJournal.create({
     data: {
       orgId: input.orgId,

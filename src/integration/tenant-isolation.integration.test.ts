@@ -250,6 +250,8 @@ async function createTenant(label: string, { price, firstNumber }: { price: numb
   const draftJournal = () => caller.finance.journalEntries.create({ date, description: `${label} rent`, lines: journalLines });
   const postedJournal = async () => caller.finance.journalEntries.post({ id: (await draftJournal()).id });
   const journal = await postedJournal();
+  await draftJournal();
+  await caller.finance.books.close({ through: new Date(Date.UTC(2020, 0, price)) });
 
   return {
     ...business,
@@ -477,6 +479,8 @@ const cases: Record<string, BuildInput | BuildInput[]> = {
   }),
 
   'finance.reports.generalLedger': (t) => ({ accountId: t.expenses.id }),
+  // Names no record, but can't be called without a date: one that takes in every draft.
+  'finance.books.draftsInPeriod': () => ({ through: new Date('2099-12-31') }),
 
   'admin.organization.update': (t) => ({
     settings: { defaultWarehouseId: t.warehouse.id, defaultPriceListId: t.priceList.id },

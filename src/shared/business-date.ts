@@ -60,6 +60,11 @@ export function calendarDay(value: Date): Date {
   return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
 }
 
+/** A calendar day as YYYY-MM-DD, for messages and audit values. */
+export function isoDay(day: Date): string {
+  return day.toISOString().slice(0, 10);
+}
+
 /** Offset of a time zone from UTC at an instant, in milliseconds (positive east of UTC). */
 function timeZoneOffsetMs(instant: Date, timeZone: string): number {
   const parts = new Intl.DateTimeFormat('en-US', {

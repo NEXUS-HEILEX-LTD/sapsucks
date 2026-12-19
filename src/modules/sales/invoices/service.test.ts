@@ -237,6 +237,7 @@ describe('InvoiceService', () => {
       orgId,
       createdBy: actorId,
       date: invoice.issueDate,
+      lockedRemedy: 'Cancel this draft and invoice the order again to give it a new date',
       description: 'Issue invoice INV-000009',
       referenceType: 'SALES_INVOICE',
       referenceId: 'invoice-1',

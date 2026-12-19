@@ -11,10 +11,13 @@ vi.mock('@/shared/db/erp', () => helpers);
 
 import { getAccountsByCode, postJournal, reverseJournal } from './posting';
 
-function makeTx() {
+function makeTx(lockedThrough: string | null = null) {
   return {
     finAccount: { findMany: vi.fn() },
     finJournal: { create: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
+    $queryRaw: vi.fn(async () => [
+      { lockedThrough: lockedThrough && new Date(`${lockedThrough}T00:00:00.000Z`) },
+    ]),
   };
 }
 
@@ -277,6 +280,111 @@ describe('finance posting engine', () => {
       await reverseJournal(tx as never, 'org-a', 'journal-1', 'user-a', 'Duplicate');
 
       expect(tx.finJournal.create.mock.calls[0][0].data.date).toEqual(new Date('2026-11-17T00:00:00.000Z'));
+    });
+  });
+
+  describe('locked books', () => {
+    // Today is 17 November 2026.
+    const lines = [{ accountId: 'cash', debit: 10 }, { accountId: 'revenue', credit: 10 }];
+    const post = (tx: ReturnType<typeof makeTx>, input: { date?: Date; status?: 'DRAFT'; lockedRemedy?: string }) =>
+      postJournal(tx as never, { orgId: 'org-a', createdBy: 'user-a', description: 'Posting', lines, ...input });
+
+    it.each([
+      ['2026-10-31T00:00:00.000Z', '2026-10-31'],
+      ['2026-09-30T00:00:00.000Z', '2026-09-30'],
+      // The time of day does not matter: journals are dated by calendar day.
+      ['2026-10-31T23:59:59.999Z', '2026-10-31'],
+    ])('refuses to post at %s when the books are locked through 31 October', async (date, day) => {
+      const tx = makeTx('2026-10-31');
+
+      await expect(post(tx, { date: new Date(date) })).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: `The books are locked through 2026-10-31, so nothing can be posted on ${day}. ` +
+          'Use a later date, or ask an administrator to reopen the period.',
+      });
+      expect(tx.finJournal.create).not.toHaveBeenCalled();
+      expect(helpers.nextDocumentNumber).not.toHaveBeenCalled();
+    });
+
+    it('posts from the day after the lock, and on any date without one', async () => {
+      for (const [lockedThrough, date] of [['2026-10-31', '2026-11-01'], [null, '2001-01-01']] as const) {
+        const tx = makeTx(lockedThrough);
+        tx.finJournal.create.mockResolvedValue({ id: 'journal-1' });
+
+        await post(tx, { date: new Date(`${date}T00:00:00.000Z`) });
+
+        expect(tx.finJournal.create).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('holds the lock date of the tenant until the posting commits', async () => {
+      const tx = makeTx('2026-10-31');
+      tx.finJournal.create.mockResolvedValue({ id: 'journal-1' });
+
+      await post(tx, {});
+
+      const [query] = tx.$queryRaw.mock.calls[0] as unknown as [{ sql: string; values: unknown[] }];
+      expect(query.sql).toMatch(/FROM "organizations" WHERE "id" = \? FOR KEY SHARE/);
+      expect(query.values).toEqual(['org-a']);
+      expect(tx.$queryRaw.mock.invocationCallOrder[0])
+        .toBeLessThan(tx.finJournal.create.mock.invocationCallOrder[0]);
+    });
+
+    it('checks postings without a date against today, and says when to try again', async () => {
+      const tx = makeTx('2026-11-17');
+
+      await expect(post(tx, { lockedRemedy: 'Change the date' })).rejects.toThrow(
+        'The books are locked through 2026-11-17, so nothing can be posted on 2026-11-17. ' +
+          'Try again tomorrow, or ask an administrator to reopen the period.'
+      );
+      expect(tx.finJournal.create).not.toHaveBeenCalled();
+    });
+
+    it('tells the user what the workflow offers when the date cannot simply be changed', async () => {
+      await expect(post(makeTx('2026-10-31'), {
+        date: new Date('2026-10-02T00:00:00.000Z'),
+        lockedRemedy: 'Cancel this draft',
+      })).rejects.toThrow('Cancel this draft, or ask an administrator to reopen the period.');
+    });
+
+    it('saves a draft with any date: drafts are checked when they are posted', async () => {
+      const tx = makeTx('2026-10-31');
+      tx.finJournal.create.mockResolvedValue({ id: 'journal-1' });
+
+      await post(tx, { date: new Date('2026-10-02T00:00:00.000Z'), status: 'DRAFT' });
+
+      expect(tx.finJournal.create).toHaveBeenCalledTimes(1);
+    });
+
+    const original = {
+      id: 'journal-1',
+      journalNumber: 'JE-000100',
+      status: 'POSTED',
+      date: new Date('2026-10-02T00:00:00.000Z'),
+      lines: [
+        { accountId: 'cash', debit: 10, credit: 0, description: null },
+        { accountId: 'revenue', debit: 0, credit: 10, description: null },
+      ],
+    };
+
+    it('reverses a journal of a locked month today', async () => {
+      const tx = makeTx('2026-10-31');
+      tx.finJournal.findFirst.mockResolvedValue(original);
+      tx.finJournal.create.mockResolvedValue({ id: 'journal-2' });
+
+      await reverseJournal(tx as never, 'org-a', 'journal-1', 'user-a', 'Duplicate');
+
+      expect(tx.finJournal.create.mock.calls[0][0].data.date).toEqual(new Date('2026-11-17T00:00:00.000Z'));
+      expect(tx.finJournal.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses to reverse while today is locked', async () => {
+      const tx = makeTx('2026-11-17');
+      tx.finJournal.findFirst.mockResolvedValue(original);
+
+      await expect(reverseJournal(tx as never, 'org-a', 'journal-1', 'user-a', 'Duplicate'))
+        .rejects.toThrow('The books are locked through 2026-11-17');
+      expect(tx.finJournal.update).not.toHaveBeenCalled();
     });
   });
 

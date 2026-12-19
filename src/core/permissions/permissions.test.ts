@@ -129,6 +129,24 @@ describe('permissions', () => {
       expect(hasPermission(accountant, 'sales.customers.update')).toBe(false);
       expect(hasPermission(accountant, 'purchasing.vendors.update')).toBe(false);
     });
+
+    it.each([
+      ['OWNER', { read: true, close: true, reopen: true }],
+      ['ADMIN', { read: true, close: true, reopen: true }],
+      ['ACCOUNTANT', { read: true, close: true, reopen: false }],
+      ['VIEWER', { read: true, close: false, reopen: false }],
+      ['SALES_MANAGER', { read: false, close: false, reopen: false }],
+      ['SALES_REP', { read: false, close: false, reopen: false }],
+      ['WAREHOUSE', { read: false, close: false, reopen: false }],
+    ])('decides for %s who may close and reopen the books', (role, expected) => {
+      const permissions = getEffectivePermissions(role);
+
+      expect({
+        read: hasPermission(permissions, 'finance.books.read'),
+        close: hasPermission(permissions, 'finance.books.close'),
+        reopen: hasPermission(permissions, 'settings.books.reopen'),
+      }).toEqual(expected);
+    });
   });
 
   describe('getEffectivePermissions', () => {

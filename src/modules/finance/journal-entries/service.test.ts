@@ -1,13 +1,12 @@
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const posting = vi.hoisted(() => ({ postJournal: vi.fn(), reverseJournal: vi.fn() }));
+const posting = vi.hoisted(() => ({ assertBooksOpen: vi.fn(), postJournal: vi.fn(), reverseJournal: vi.fn() }));
 const { tx, writeAudit, assertAccounts } = vi.hoisted(() => ({
   tx: {
     finJournal: {
       findFirst: vi.fn(),
       findUniqueOrThrow: vi.fn(),
-      update: vi.fn(),
       updateMany: vi.fn(async () => ({ count: 1 })),
       deleteMany: vi.fn(async () => ({ count: 1 })),
     },
@@ -145,19 +144,28 @@ describe('JournalEntryService', () => {
     expect(result.totalPages).toBe(2);
   });
 
-  it('posts only a tenant-owned draft and audits the transition', async () => {
-    tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1', status: 'DRAFT', lines: [{ id: 'line-1' }] });
-    tx.finJournal.update.mockResolvedValue({ id: 'journal-1', status: 'POSTED' });
+  const savedDraft = {
+    id: 'journal-1',
+    status: 'DRAFT',
+    date: new Date('2026-11-02T00:00:00.000Z'),
+    updatedAt: new Date('2026-11-03T10:00:00.000Z'),
+    lines: [{ id: 'line-1' }],
+  };
 
-    await service.post(orgId, 'journal-1', actorId);
+  it('posts only a tenant-owned draft and audits the transition', async () => {
+    tx.finJournal.findFirst.mockResolvedValue(savedDraft);
+    tx.finJournal.findUniqueOrThrow.mockResolvedValue({ id: 'journal-1', status: 'POSTED' });
+
+    await expect(service.post(orgId, 'journal-1', actorId)).resolves.toMatchObject({ status: 'POSTED' });
 
     expect(tx.finJournal.findFirst).toHaveBeenCalledWith({
       where: { id: 'journal-1', orgId },
       include: { lines: true },
     });
-    expect(tx.finJournal.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { status: 'POSTED', postedAt: expect.any(Date) } })
-    );
+    expect(tx.finJournal.updateMany).toHaveBeenCalledWith({
+      where: { id: 'journal-1', orgId, status: 'DRAFT', updatedAt: savedDraft.updatedAt },
+      data: { status: 'POSTED', postedAt: expect.any(Date) },
+    });
     expect(writeAudit).toHaveBeenCalledWith(
       tx,
       expect.objectContaining({ action: 'POST', entityId: 'journal-1', userId: actorId })
@@ -168,7 +176,29 @@ describe('JournalEntryService', () => {
     tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1', status: 'POSTED', lines: [] });
 
     await expect(service.post(orgId, 'journal-1', actorId)).rejects.toMatchObject({ code: 'CONFLICT' });
-    expect(tx.finJournal.update).not.toHaveBeenCalled();
+    expect(tx.finJournal.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses to post a draft dated in a locked period', async () => {
+    tx.finJournal.findFirst.mockResolvedValue(savedDraft);
+    posting.assertBooksOpen.mockRejectedValueOnce(new Error('The books are locked'));
+
+    await expect(service.post(orgId, 'journal-1', actorId)).rejects.toThrow('The books are locked');
+
+    expect(posting.assertBooksOpen).toHaveBeenCalledWith(tx, orgId, savedDraft.date, 'Change the date of the draft');
+    expect(tx.finJournal.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not post a draft that changed after it was checked', async () => {
+    // For example: another user gave it a date in a locked period.
+    tx.finJournal.findFirst.mockResolvedValue(savedDraft);
+    tx.finJournal.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.post(orgId, 'journal-1', actorId)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'This draft changed while it was being posted; check it and try again',
+    });
+    expect(writeAudit).not.toHaveBeenCalled();
   });
 
   describe('draft editing', () => {
@@ -335,7 +365,7 @@ describe('JournalEntryService', () => {
       tx.finAccount.findMany.mockResolvedValueOnce([{ code: '1200', name: 'Inventory' }]);
 
       await expect(service.post(orgId, 'journal-1', actorId)).rejects.toThrow('1200 Inventory is a control account');
-      expect(tx.finJournal.update).not.toHaveBeenCalled();
+      expect(tx.finJournal.updateMany).not.toHaveBeenCalled();
     });
   });
 
@@ -355,7 +385,7 @@ describe('JournalEntryService', () => {
       where: { orgId, id: { in: ['misc', 'cash'] }, isActive: false },
       select: { code: true, name: true },
     });
-    expect(tx.finJournal.update).not.toHaveBeenCalled();
+    expect(tx.finJournal.updateMany).not.toHaveBeenCalled();
   });
 
   it('refuses to edit or delete a journal posted after it was read', async () => {

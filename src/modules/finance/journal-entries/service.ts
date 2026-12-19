@@ -3,6 +3,7 @@ import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
 import { assertAccounts, type TransactionClient, writeAudit } from '@/shared/db/erp';
 import {
+  assertBooksOpen,
   journalTotals,
   normalizePostingLines,
   postJournal,
@@ -283,11 +284,17 @@ export class JournalEntryService {
         );
       }
       await assertNoControlAccounts(tx, orgId, entry.lines.map((line) => line.accountId));
-      const updated = await tx.finJournal.update({
-        where: { id },
+      await assertBooksOpen(tx, orgId, entry.date, 'Change the date of the draft');
+      // Post only the draft that was checked: since it was read, it may have been posted or given
+      // other lines or a date that is locked.
+      const claimed = await tx.finJournal.updateMany({
+        where: { id, orgId, status: 'DRAFT', updatedAt: entry.updatedAt },
         data: { status: 'POSTED', postedAt: new Date() },
-        include,
       });
+      if (claimed.count !== 1) {
+        throw new DomainError('This draft changed while it was being posted; check it and try again', 'CONFLICT');
+      }
+      const updated = await tx.finJournal.findUniqueOrThrow({ where: { id }, include });
       await writeAudit(tx, {
         orgId,
         userId: actorId,

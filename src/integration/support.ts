@@ -51,7 +51,7 @@ type TransactionRunner = (arg: unknown, options?: unknown) => Promise<unknown>;
  * deterministic version of a concurrent change landing between a read and the writes based on it.
  * Transactions that don't read the model run unchanged. Restore the returned spy when done.
  */
-export function interleaveAfterFirstRead(model: 'finJournal' | 'salesOrder' | 'salesQuote', interleave: () => Promise<unknown>) {
+export function interleaveAfterFirstRead(model: Uncapitalize<Prisma.ModelName>, interleave: () => Promise<unknown>) {
   const original = db.$transaction.bind(db) as unknown as TransactionRunner;
   const spy = vi.spyOn(db, '$transaction');
   let pending = true;

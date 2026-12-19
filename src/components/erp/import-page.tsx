@@ -246,7 +246,7 @@ function ImportForm({ name }: { name: ImportKindName }) {
         <section aria-label="Result of the check" className="mt-5">
           <p className="text-sm font-semibold text-emerald-800" role="status">
             No problems found in {counted(checked.report.rowCount, kind)}
-            {checked.report.total === null ? '' : `, ${kind.total} ${formatMoney(checked.report.total, currency)}`}. These are the first rows:
+            {kind.total ? `, ${kind.total} ${formatMoney(checked.report.total, currency)}` : ''}. These are the first rows:
           </p>
           <Preview preview={checked.report.preview} />
         </section>

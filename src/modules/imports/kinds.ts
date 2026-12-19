@@ -25,12 +25,13 @@ export interface ImportKind {
   permission: string;
   /** Where the records are listed afterwards. */
   href: string;
-  /** What the amounts in the file add up to, if anything. */
+  /** Introduces the sum of the amounts in the file, if it has any. */
   total?: string;
   /** The first one tells records apart, and its example gives away the row from the template. */
   columns: ImportColumn[];
 }
 
+const DATE = 'Like 2026-12-31.';
 const AMOUNT = 'Like 1234.56: a point for decimals, nothing between thousands.';
 
 const address = (field: string, prefix: string, example: [string, string, string, string, string]): ImportColumn[] =>
@@ -89,6 +90,50 @@ export const IMPORT_KINDS = {
       { field: 'reorderLevel', label: 'Reorder level', help: 'Low stock at this quantity or below.', example: '5' },
       { field: 'category', label: 'Category', example: 'Lamps' },
       { field: 'description', label: 'Description', example: 'Black, 40 cm' },
+    ],
+  },
+  openingInvoices: {
+    title: 'Open customer invoices',
+    noun: ['open invoice', 'open invoices'],
+    description: 'What your customers still owed you on the cut-over date, for moving here from another system. Choose that date under Finance → Opening balances first, and import or create the customers.',
+    permission: 'finance.opening-balances.create',
+    href: '/finance/opening-balances',
+    total: 'with an open amount of',
+    columns: [
+      { field: 'customer', label: 'Customer', required: true, help: 'The name or the email address the customer has here.', example: 'Example Hotel' },
+      { field: 'invoiceNumber', label: 'Invoice number', required: true, help: 'The number it had in your previous system.', example: '2041' },
+      { field: 'issueDate', label: 'Invoice date', required: true, help: DATE, example: '2026-11-20' },
+      { field: 'dueDate', label: 'Due date', required: true, help: DATE, example: '2026-12-20' },
+      { field: 'amount', label: 'Open amount', required: true, help: `What was still to be paid, including tax. ${AMOUNT}`, example: '1200.50' },
+    ],
+  },
+  openingBills: {
+    title: 'Open vendor bills',
+    noun: ['open bill', 'open bills'],
+    description: 'What you still owed your vendors on the cut-over date, for moving here from another system. Choose that date under Finance → Opening balances first, and import or create the vendors.',
+    permission: 'finance.opening-balances.create',
+    href: '/finance/opening-balances',
+    total: 'with an open amount of',
+    columns: [
+      { field: 'vendor', label: 'Vendor', required: true, help: 'The code or the name the vendor has here.', example: 'EXAMPLE' },
+      { field: 'billNumber', label: 'Bill number', required: true, help: 'The number the vendor gave it.', example: 'EL-5001' },
+      { field: 'issueDate', label: 'Bill date', required: true, help: DATE, example: '2026-12-01' },
+      { field: 'dueDate', label: 'Due date', required: true, help: DATE, example: '2026-12-31' },
+      { field: 'amount', label: 'Open amount', required: true, help: `What was still to be paid, including tax. ${AMOUNT}`, example: '800' },
+    ],
+  },
+  openingStock: {
+    title: 'Stock on hand',
+    noun: ['stock entry', 'stock entries'],
+    description: 'What you had in stock on the cut-over date and what it had cost, for moving here from another system. Choose that date under Finance → Opening balances first, and import or create the products.',
+    permission: 'finance.opening-balances.create',
+    href: '/finance/opening-balances',
+    total: 'worth',
+    columns: [
+      { field: 'sku', label: 'SKU', required: true, help: 'The SKU the product has here.', example: 'EXAMPLE-01' },
+      { field: 'warehouse', label: 'Warehouse', required: true, help: 'The code the warehouse has here.', example: 'MAIN' },
+      { field: 'quantity', label: 'Quantity', required: true, example: '40' },
+      { field: 'unitCost', label: 'Unit cost', required: true, help: `What one unit had cost you on average. ${AMOUNT}`, example: '12.50' },
     ],
   },
 } as const satisfies Record<string, ImportKind>;

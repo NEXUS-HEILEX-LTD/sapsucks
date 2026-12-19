@@ -632,6 +632,7 @@ export const resourceConfigs = {
     description: 'Invoices your customers had not paid in full by then, with what was still open. They do not count as sales again, but you see who owes you money and can record the payments here.',
     listProcedure: 'finance.openingBalances.invoices.list',
     createProcedure: 'finance.openingBalances.invoices.enter',
+    importKind: 'openingInvoices',
     fields: [
       { name: 'customerId', label: 'Customer', kind: 'lookup', lookupPath: 'sales.customers.list', lookupSecondary: 'email', required: true, fullWidth: true },
       { name: 'invoiceNumber', label: 'Invoice number', required: true, help: 'The number it had in your previous system.' },
@@ -658,6 +659,7 @@ export const resourceConfigs = {
     description: 'Bills you had not paid in full by then, with what was still open, so that you see what you owe and can pay it here.',
     listProcedure: 'finance.openingBalances.bills.list',
     createProcedure: 'finance.openingBalances.bills.enter',
+    importKind: 'openingBills',
     fields: [
       { name: 'vendorId', label: 'Vendor', kind: 'lookup', lookupPath: 'purchasing.vendors.list', lookupSecondary: 'code', required: true, fullWidth: true },
       { name: 'billNumber', label: 'Vendor bill number', required: true },
@@ -685,6 +687,7 @@ export const resourceConfigs = {
     description: 'What was in each warehouse, and what one unit had cost you. From then on, that cost decides the value of your stock and the profit on each sale. Enter it before anything else happens to a product here.',
     listProcedure: 'finance.openingBalances.stock.list',
     createProcedure: 'finance.openingBalances.stock.enter',
+    importKind: 'openingStock',
     fields: [
       { name: 'productId', label: 'Product', kind: 'lookup', lookupPath: 'inventory.products.list', lookupSecondary: 'sku', required: true, fullWidth: true },
       { name: 'warehouseId', label: 'Warehouse', kind: 'lookup', lookupPath: 'inventory.warehouses.list', lookupSecondary: 'code', required: true, fullWidth: true, preferenceDefault: 'defaultWarehouseId' },

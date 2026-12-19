@@ -125,6 +125,12 @@ describe('OpeningBalancesPage', () => {
     expect(step('Move what is left to equity').textContent).toContain('Nothing is left, so this is done.');
   });
 
+  it('links each kind to its import', () => {
+    render(<OpeningBalancesPage />);
+    const imports = screen.getAllByRole('link', { name: 'Import from a spreadsheet' }).map((link) => link.getAttribute('href'));
+    expect(imports).toEqual(['openingInvoices', 'openingBills', 'openingStock'].map((kind) => `/administration/import?kind=${kind}`));
+  });
+
   it('enters an open invoice', async () => {
     const { container } = render(<OpeningBalancesPage />);
     fireEvent.click(button(step('Open customer invoices'), 'New opening invoice')!);

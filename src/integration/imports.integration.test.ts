@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
 import { getEffectivePermissions } from '@/core/permissions';
-import { MAX_IMPORT_ROWS, type ImportKindName } from '@/modules/imports/kinds';
+import { importKinds, MAX_IMPORT_ROWS, type ImportKindName } from '@/modules/imports/kinds';
 import { db } from '@/shared/db/client';
 import {
   createCaller,
@@ -17,6 +17,7 @@ afterAll(removeCreatedOrganizations);
 
 type Caller = Awaited<ReturnType<typeof registerOrganization>>['caller'];
 const lines = (...rows: string[]) => rows.join('\n');
+const kindNames = Object.keys(importKinds) as ImportKindName[];
 
 /** Sends a file as the browser does. */
 const pack = (csv: string) => ({ packed: gzipSync(csv).toString('base64') });
@@ -66,6 +67,53 @@ describe.skipIf(!databaseAvailable)('Importing from a spreadsheet on PostgreSQL'
       { by: userId, entityType: 'SalesCustomer', newValues: { name: 'By hand', email: 'hand@form.example', priceListId: null } },
       { by: userId, entityType: 'SalesCustomer', newValues: { name: 'By file', email: 'file@form.example', priceListId: null } },
     ]);
+  });
+
+  it('moves a company in: its customers, vendors and products, then what was open and in stock', async () => {
+    const { caller, orgId } = await registerOrganization('Import Moving In');
+    const cutOver = new Date('2026-10-31T00:00:00.000Z');
+    await caller.inventory.warehouses.create({ code: 'MAIN', name: 'Main warehouse' });
+    await importFile(caller, 'customers', lines('Name,Email', 'Harbor Hotel,ap@harbor.example', 'Pier Cafe,'));
+    await importFile(caller, 'vendors', lines('Code,Name', 'V-1,Lumen Works'));
+    await importFile(caller, 'products', lines('SKU,Name,Cost', 'LAMP-01,Desk lamp,9', 'BULB-01,Bulb,'));
+    const files = {
+      openingInvoices: lines('Customer,Invoice number,Invoice date,Due date,Open amount',
+        'ap@harbor.example,2041,2026-09-20,2026-10-20,1200.50', 'pier cafe,2042,2026-10-31,2099-01-31,99.5'),
+      openingBills: lines('Vendor;Bill number;Bill date;Due date;Open amount', 'Lumen Works;5001;2026-10-01;2026-10-31;800'),
+      openingStock: lines('SKU\tWarehouse\tQuantity\tUnit cost', 'LAMP-01\tmain\t40\t12.5', 'BULB-01\tMAIN\t100\t0.3333'),
+    };
+    const before = await caller.imports.openingInvoices.check(pack(files.openingInvoices));
+    expect(before.problems).toEqual([{ row: null, column: null, message: 'Choose the cut-over date under Finance → Opening balances first' }]);
+    await caller.finance.openingBalances.setCutOverDate({ date: cutOver });
+
+    const totals = [];
+    for (const [kind, csv] of Object.entries(files) as Array<[keyof typeof files, string]>) {
+      const { problems, total, idempotencyKey } = await caller.imports[kind].check(pack(csv));
+      expect(problems).toEqual([]);
+      totals.push(total!.toString());
+      await caller.imports[kind].run({ ...pack(csv), idempotencyKey });
+    }
+    expect(totals).toEqual(['1300', '800', '533.33']);
+
+    const checklist = await caller.finance.openingBalances.checklist();
+    expect(checklist).toMatchObject({ date: cutOver, invoices: { count: 2 }, bills: { count: 1 }, stock: { count: 2 } });
+    expect(checklist.trialBalance.map(({ code, debit, credit }) => [code, debit.toFixed(2), credit.toFixed(2)])).toEqual([
+      ['1100', '1300.00', '0.00'], ['1200', '533.33', '0.00'], ['2000', '0.00', '800.00'], ['3900', '0.00', '1033.33'],
+    ]);
+    expect(checklist.remaining.toFixed(2)).toBe('1033.33');
+    expect((await caller.sales.invoices.list({ sort: 'dueDate' })).data.map(({ invoiceNumber, status, customer }) => [invoiceNumber, status, customer.name]))
+      .toEqual([['2041', 'OVERDUE', 'Harbor Hotel'], ['2042', 'SENT', 'Pier Cafe']]);
+    expect((await caller.inventory.products.getBySku({ sku: 'LAMP-01' }))!.cost.toString()).toBe('12.5');
+    expect((await caller.finance.reports.reconciliation()).mismatches).toBe(0);
+    expect((await importEvents(orgId)).map((event) => event.newValues).slice(3)).toEqual([
+      { records: 'Open customer invoices', rows: 2 }, { records: 'Open vendor bills', rows: 1 }, { records: 'Stock on hand', rows: 2 },
+    ]);
+
+    // Nothing of it can be brought over twice.
+    for (const [kind, csv] of Object.entries(files) as Array<[keyof typeof files, string]>) {
+      const { problemCount, rowCount } = await caller.imports[kind].check(pack(csv));
+      expect([kind, problemCount]).toEqual([kind, rowCount]);
+    }
   });
 
   it('saves everything or nothing', async () => {
@@ -143,12 +191,32 @@ describe.skipIf(!databaseAvailable)('Importing from a spreadsheet on PostgreSQL'
     expect(await db.salesCustomer.count({ where: { orgId: mine.orgId } })).toBe(1);
   });
 
+  it('finds no customer, vendor, product or warehouse of another organization', async () => {
+    const mine = await registerOrganization('Import Own');
+    const theirs = await registerOrganization('Import Foreign');
+    for (const { caller } of [mine, theirs]) await caller.finance.openingBalances.setCutOverDate({ date: new Date('2026-10-31T00:00:00.000Z') });
+    await theirs.caller.sales.customers.create({ name: 'Harbor Hotel', email: 'ap@harbor.example' });
+    await theirs.caller.purchasing.vendors.create({ code: 'V-1', name: 'Lumen Works' });
+    await theirs.caller.inventory.products.create({ sku: 'LAMP-01', name: 'Desk lamp' });
+    await theirs.caller.inventory.warehouses.create({ code: 'MAIN', name: 'Main warehouse' });
+    const files = {
+      openingInvoices: lines('Customer,Invoice number,Invoice date,Due date,Open amount', 'Harbor Hotel,1,2026-10-01,2026-10-31,5', 'ap@harbor.example,2,2026-10-01,2026-10-31,5'),
+      openingBills: lines('Vendor,Bill number,Bill date,Due date,Open amount', 'V-1,1,2026-10-01,2026-10-31,5', 'Lumen Works,2,2026-10-01,2026-10-31,5'),
+      openingStock: lines('SKU,Warehouse,Quantity,Unit cost', 'LAMP-01,MAIN,1,1'),
+    };
+    for (const [kind, csv] of Object.entries(files) as Array<[keyof typeof files, string]>) {
+      expect((await theirs.caller.imports[kind].check(pack(csv))).problems, kind).toEqual([]);
+      const { problems } = await mine.caller.imports[kind].check(pack(csv));
+      expect(problems.map(({ message }) => message), kind).toEqual(Array(2).fill(expect.stringMatching(/^There is no (customer|vendor|product|warehouse) with the /)));
+    }
+  });
+
   it('needs the permission for creating one of the records', async () => {
     const { registration } = await registerOrganization('Import Roles');
     const allowed = async (role: string) => {
       const caller = createCaller(requestContext({ ...registration.user, role, permissions: getEffectivePermissions(role) }));
       const kinds: string[] = [];
-      for (const kind of ['customers', 'vendors', 'products'] as const) {
+      for (const kind of kindNames) {
         const attempts = [caller.imports[kind].check(pack('')), caller.imports[kind].run({ ...pack(''), idempotencyKey: randomUUID() })];
         const outcomes = await Promise.allSettled(attempts);
         if (outcomes.every(({ status }) => status === 'fulfilled')) kinds.push(kind);
@@ -157,10 +225,11 @@ describe.skipIf(!databaseAvailable)('Importing from a spreadsheet on PostgreSQL'
       return kinds;
     };
 
-    expect(await allowed('ADMIN')).toEqual(['customers', 'vendors', 'products']);
+    expect(await allowed('ADMIN')).toEqual(kindNames);
     expect(await allowed('SALES_REP')).toEqual(['customers']);
     expect(await allowed('WAREHOUSE')).toEqual(['products']);
-    for (const role of ['ACCOUNTANT', 'VIEWER']) expect(await allowed(role), role).toEqual([]);
+    expect(await allowed('ACCOUNTANT')).toEqual(['openingInvoices', 'openingBills', 'openingStock']);
+    expect(await allowed('VIEWER')).toEqual([]);
   });
 
   it('imports as many rows as are allowed in one go', async () => {
@@ -177,5 +246,25 @@ describe.skipIf(!databaseAvailable)('Importing from a spreadsheet on PostgreSQL'
     expect(await db.salesPrice.count({ where: { priceList: { orgId } } })).toBe(MAX_IMPORT_ROWS);
     expect((await caller.inventory.products.getBySku({ sku: 'SKU-4321' }))!.cost.toNumber()).toBe(4321.25);
     expect(await db.auditLog.count({ where: { orgId, action: 'CREATE', entityType: 'SalesCustomer' } })).toBe(MAX_IMPORT_ROWS);
-  }, 60_000);
+
+    await caller.finance.openingBalances.setCutOverDate({ date: new Date('2026-10-31T00:00:00.000Z') });
+    await caller.inventory.warehouses.create({ code: 'MAIN', name: 'Main warehouse' });
+    const invoices = ['Customer,Invoice number,Invoice date,Due date,Open amount', ...rows.map((row) => `c${row}@many.example,OLD-${row},2026-10-01,2026-10-31,${row}.01`)];
+    expect(await importFile(caller, 'openingInvoices', lines(...invoices))).toEqual({ imported: MAX_IMPORT_ROWS, report: null });
+    const stock = ['SKU,Warehouse,Quantity,Unit cost', ...rows.map((row) => `SKU-${row},MAIN,${row},1.5`)];
+    expect(await importFile(caller, 'openingStock', lines(...stock))).toEqual({ imported: MAX_IMPORT_ROWS, report: null });
+
+    const sum = (MAX_IMPORT_ROWS * (MAX_IMPORT_ROWS + 1)) / 2;
+    expect(await caller.finance.openingBalances.checklist()).toMatchObject({
+      invoices: { count: MAX_IMPORT_ROWS, total: expect.toSatisfy((total) => Number(total) === sum + 50) },
+      stock: { count: MAX_IMPORT_ROWS, total: expect.toSatisfy((total) => Number(total) === sum * 1.5) },
+    });
+    expect((await caller.finance.reports.reconciliation()).mismatches).toBe(0);
+    expect((await caller.finance.journalEntries.list({ pageSize: 100 })).total).toBe(2 * MAX_IMPORT_ROWS);
+
+    // A whole file that was wrong can be taken back just as well.
+    expect(await caller.finance.openingBalances.invoices.undoAll()).toEqual({ undone: MAX_IMPORT_ROWS });
+    expect(await caller.finance.openingBalances.stock.undoAll()).toEqual({ undone: MAX_IMPORT_ROWS });
+    expect((await caller.finance.openingBalances.checklist()).trialBalance).toEqual([]);
+  }, 120_000);
 });

@@ -30,6 +30,7 @@ import { AppShell } from './app-shell';
 import { resourceConfigs } from './configs';
 import { ImportPage } from './import-page';
 import { ResourcePage } from './resource-page';
+import { configureFormatting } from './utils';
 
 const signInAs = (role: string) => Object.assign(auth, { role, permissions: getEffectivePermissions(role) });
 const problem = (row: number | null, message: string, column: string | null = 'Name') => ({ row, column, message });
@@ -54,12 +55,14 @@ const choose = (name: string, content: Uint8Array) => {
 describe('ImportPage', () => {
   beforeEach(() => {
     signInAs('OWNER');
+    configureFormatting({ locale: 'en-US' });
     window.history.replaceState(null, '', '/administration/import');
     trpcCalls.query.mockReset().mockImplementation((path: string) => queryResult(path === 'auth.preferences' ? { currency: 'USD' } : pageOf([])));
     trpcCalls.mutate.mockReset().mockResolvedValue({ ...report(), idempotencyKey: 'key-1' });
   });
   afterEach(() => {
     cleanup();
+    configureFormatting({});
     window.history.replaceState(null, '', '/');
   });
 
@@ -81,6 +84,17 @@ describe('ImportPage', () => {
     expect(sent().at(-1)).toEqual(['imports.customers.run', { csv: CSV, idempotencyKey: 'key-1' }]);
     expect(screen.getByRole('link', { name: 'See them' }).getAttribute('href')).toBe('/sales/customers');
     expect((screen.getByLabelText('Cells from your spreadsheet') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('shows what the amounts add up to, to compare with the previous system', async () => {
+    window.history.replaceState(null, '', '/administration/import?kind=openingInvoices');
+    trpcCalls.mutate.mockResolvedValueOnce({ ...report({ rowCount: 1, total: '1200.5' }), idempotencyKey: 'key-1' });
+    render(<ImportPage />);
+    paste('Customer,Invoice number');
+    fireEvent.click(button('Check the file')!);
+
+    expect(await screen.findByText('No problems found in 1 open invoice, with an open amount of $1,200.50. These are the first rows:')).toBeTruthy();
+    expect(button('Import 1 open invoice')).toBeTruthy();
   });
 
   it('lists every problem with its row, and imports nothing until the file is checked again', async () => {
@@ -191,8 +205,13 @@ describe('ImportPage', () => {
     const options = () => within(screen.getByLabelText('What do you want to import?')).getAllByRole('option').map((option) => option.textContent);
     const { unmount } = render(<ImportPage />);
     expect((screen.getByLabelText('What do you want to import?') as HTMLSelectElement).value).toBe('products');
-    expect(options()).toEqual(['Customers', 'Vendors', 'Products']);
+    expect(options()).toEqual(['Customers', 'Vendors', 'Products', 'Open customer invoices', 'Open vendor bills', 'Stock on hand']);
     unmount();
+
+    signInAs('ACCOUNTANT');
+    const accountant = render(<ImportPage />);
+    expect(options()).toEqual(['Open customer invoices', 'Open vendor bills', 'Stock on hand']);
+    accountant.unmount();
 
     signInAs('SALES_REP');
     const other = render(<ImportPage />);

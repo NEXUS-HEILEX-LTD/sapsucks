@@ -3,7 +3,7 @@ import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { calendarDay } from '@/shared/business-date';
 import { MAX_PAGE_SIZE, searchSchema } from '@/shared/listing';
 import { openingChecklist, setCutOverDate } from './checklist';
-import { enterOpeningDocument, listOpeningDocuments, undoOpeningDocuments } from './documents';
+import { enterOpeningDocument, listOpeningDocuments, MAX_NUMBER_LENGTH, undoOpeningDocuments } from './documents';
 import { enterOneOpeningStock, listOpeningStock, undoOpeningStock } from './stock';
 
 const readProcedure = permissionProcedure('finance.opening-balances.read');
@@ -18,7 +18,7 @@ const listInput = z.object({
 const oneEntry = z.object({ id: z.string().min(1) });
 
 const calendarDate = z.date().transform(calendarDay);
-const documentNumber = z.string().trim().min(1).max(100);
+const documentNumber = z.string().trim().min(1).max(MAX_NUMBER_LENGTH);
 const openDocument = { issueDate: calendarDate, dueDate: calendarDate, amount: z.number().finite() };
 
 const invoicesRouter = createTRPCRouter({

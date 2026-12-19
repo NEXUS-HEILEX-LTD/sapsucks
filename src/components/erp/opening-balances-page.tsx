@@ -1,6 +1,7 @@
 'use client';
 
 import { FormEvent, useState, type ReactNode } from 'react';
+import Link from 'next/link';
 import type { inferRouterOutputs } from '@trpc/server';
 import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
@@ -187,7 +188,12 @@ function EntryStep({ number, kind, checklist, canEnter, canUndo, onChanged }: {
       {checklist.date ? null : <p className="mt-2 text-xs text-slate-500">Choose the cut-over date first.</p>}
       {canEnter || count > 0 ? (
         <div className="mt-4 flex flex-wrap gap-2">
-          {canEnter ? <SecondaryButton onClick={() => setAdding(true)}>New {config.noun}</SecondaryButton> : null}
+          {canEnter ? (
+            <>
+              <Link href={`/administration/import?kind=${config.importKind}`} className="erp-button erp-button-secondary">Import from a spreadsheet</Link>
+              <SecondaryButton onClick={() => setAdding(true)}>New {config.noun}</SecondaryButton>
+            </>
+          ) : null}
           {count > 0 ? (
             <button type="button" className="px-2 text-sm font-semibold text-indigo-700 hover:underline" aria-expanded={listed} onClick={() => setListed(!listed)}>
               {listed ? 'Hide what was entered' : 'Show what was entered'}

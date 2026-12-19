@@ -30,4 +30,7 @@ export const importsRouter = createTRPCRouter({
   customers: importRouter('customers'),
   vendors: importRouter('vendors'),
   products: importRouter('products'),
+  openingInvoices: importRouter('openingInvoices'),
+  openingBills: importRouter('openingBills'),
+  openingStock: importRouter('openingStock'),
 });

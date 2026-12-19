@@ -156,6 +156,7 @@ describe('the rules for opening invoices and bills', () => {
     [{ issueDate: day('2027-01-02') }, 'issueDate',
       'The invoice date 2027-01-02 is after the cut-over date 2026-12-31; only what was open on that day belongs in the opening balances'],
     [{ dueDate: day('2026-11-19') }, 'dueDate', 'The due date 2026-11-19 is before the invoice date 2026-11-20'],
+    [{ number: '9'.repeat(101) }, 'number', 'The number is longer than 100 characters'],
     [{ amount: 0 }, 'amount', 'The open amount must be greater than zero'],
     [{ amount: '-5' }, 'amount', 'The open amount must be greater than zero'],
     [{ amount: '10.005' }, 'amount', 'The open amount cannot have more than 2 decimals'],

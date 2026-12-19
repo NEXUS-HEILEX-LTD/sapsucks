@@ -16,6 +16,7 @@ import {
 import { dateForOpeningEntries, MAX_AMOUNT, openingAccountId, type Actor, type OpeningProblem } from './cut-over';
 
 export type OpeningDocumentKind = 'invoices' | 'bills';
+export const MAX_NUMBER_LENGTH = 100;
 
 /** A customer invoice or vendor bill that was still open in the previous system. */
 export interface OpeningDocument {
@@ -89,7 +90,9 @@ export async function openingDocumentProblems(
     const { number, issueDate, dueDate, amount } = document;
     const problems: Array<OpeningProblem<keyof OpeningDocument>> = [];
     const add = (field: keyof OpeningDocument, message: string) => problems.push({ index, field, message });
-    if (number !== undefined && taken.has(documentKey(kind, document))) {
+    if (number && number.length > MAX_NUMBER_LENGTH) {
+      add('number', `The number is longer than ${MAX_NUMBER_LENGTH} characters`);
+    } else if (number !== undefined && taken.has(documentKey(kind, document))) {
       add('number', kind === 'invoices'
         ? `Invoice ${number} has already been entered as an opening balance`
         : `This vendor already has a bill numbered ${number}`);

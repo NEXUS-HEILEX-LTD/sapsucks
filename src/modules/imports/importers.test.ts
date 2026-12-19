@@ -14,9 +14,17 @@ function makeClient() {
     salesCustomer: table(),
     purVendor: table(),
     invProduct: table(),
+    invWarehouse: table(),
+    salesInvoice: table(),
+    purBill: table(),
+    invOpeningStock: table(),
+    $queryRaw: vi.fn(async (query: { sql: string }): Promise<unknown[]> => query.sql.includes('books_locked_through') ? [{ lockedThrough: null }] : []),
     salesPrice: { createMany: vi.fn() },
     salesPriceList: { findFirst: vi.fn(async (): Promise<{ id: string } | null> => ({ id: 'standard' })) },
-    organization: { findUnique: vi.fn(async () => ({ settings: {} })) },
+    organization: {
+      findUnique: vi.fn(async () => ({ settings: {} })),
+      findUniqueOrThrow: vi.fn(async (): Promise<{ openingDate: Date | null }> => ({ openingDate: new Date('2026-12-31T00:00:00.000Z') })),
+    },
     auditLog: { create: vi.fn(), createMany: vi.fn() },
   };
 }
@@ -31,6 +39,7 @@ async function prepare(name: ImportKindName, rows: string[], user = owner) {
   return {
     problems: sheet.problems.map(({ row, column, message }) => [row, column, message]),
     notices: sheet.notices,
+    total: prepared.total?.toString(),
     save: () => prepared.save(client as never),
   };
 }
@@ -192,5 +201,111 @@ describe('importing products', () => {
     expect((await prepare('products', ['SKU,Name,Price', 'A-1,Lamp,5'])).problems).toEqual([
       [null, null, 'The prices need a default price list. Create one under Sales → Pricing, or leave out the column “Price”'],
     ]);
+  });
+});
+
+describe('importing open invoices and bills', () => {
+  const header = 'Customer,Invoice number,Invoice date,Due date,Open amount';
+  const valid = '2026-11-20,2026-12-20,10';
+
+  beforeEach(() => {
+    client.salesCustomer.findMany.mockResolvedValue([
+      { id: 'harbor', name: 'Harbor Hotel', email: 'ap@harbor.example', isActive: true },
+      { id: 'smith-1', name: 'John Smith', email: 'john@a.example', isActive: true },
+      { id: 'smith-2', name: 'John Smith', email: 'john@b.example', isActive: true },
+      { id: 'asleep', name: 'Sleepy Inn', email: null, isActive: false },
+    ]);
+    client.purVendor.findMany.mockResolvedValue([
+      { id: 'lumen', code: 'V-1', name: 'Lumen Works', isActive: true },
+      { id: 'mill-1', code: 'V-2', name: 'Old Mill', isActive: true },
+      { id: 'mill-2', code: 'V-3', name: 'Old Mill', isActive: true },
+    ]);
+  });
+
+  it('finds customers by name or email, and refuses a name that fits none, several or an inactive one', async () => {
+    const { problems, total } = await prepare('openingInvoices', [header,
+      `harbor  HOTEL,1,${valid}`, `AP@harbor.example,2,${valid}`, `john@b.example,3,${valid}`,
+      `John Smith,4,${valid}`, `Nobody,5,${valid}`, `Sleepy Inn,6,${valid}`,
+    ]);
+
+    const named = 'name or email address';
+    expect(problems).toEqual([
+      [5, 'Customer', `“John Smith” fits several customers: John Smith (john@a.example), John Smith (john@b.example). Use the ${named} that only one of them has`],
+      [6, 'Customer', `There is no customer with the ${named} “Nobody”`],
+      [7, 'Customer', 'The customer “Sleepy Inn” is inactive. Activate it first'],
+    ]);
+    expect(total).toBe('60');
+  });
+
+  it('finds vendors by code or name', async () => {
+    const { problems } = await prepare('openingBills', ['Vendor,Bill number,Bill date,Due date,Open amount',
+      `v-1,1,${valid}`, `lumen works,2,${valid}`, `V-3,3,${valid}`, `Old Mill,4,${valid}`,
+    ]);
+
+    expect(problems).toEqual([
+      [5, 'Vendor', '“Old Mill” fits several vendors: V-2 Old Mill, V-3 Old Mill. Use the code or name that only one of them has'],
+    ]);
+  });
+
+  it('reports every problem of a row, also those the form finds', async () => {
+    client.salesInvoice.findMany.mockResolvedValue([{ customerId: 'harbor', invoiceNumber: 'OLD-1' }]);
+
+    const { problems } = await prepare('openingInvoices', [header,
+      'Nobody,OLD-1,2027-01-05,2027-01-01,0', `Harbor Hotel,7,${valid}`, `john@a.example,7,${valid}`, 'Harbor Hotel,,20.11.2026,,"1.200,50"',
+    ]);
+
+    expect(problems).toEqual([
+      [2, 'Customer', 'There is no customer with the name or email address “Nobody”'],
+      [5, 'Invoice number', 'This cell is empty, but it needs a value'],
+      [5, 'Invoice date', '“20.11.2026” is not written as YYYY-MM-DD, like 2026-12-31'],
+      [5, 'Due date', 'This cell is empty, but it needs a value'],
+      [5, 'Open amount', expect.stringContaining('“1.200,50” has a comma')],
+      [2, 'Invoice number', 'Invoice OLD-1 has already been entered as an opening balance'],
+      [2, 'Invoice date', expect.stringContaining('is after the cut-over date 2026-12-31')],
+      [2, 'Due date', 'The due date 2027-01-01 is before the invoice date 2027-01-05'],
+      [2, 'Open amount', 'The open amount must be greater than zero'],
+      [4, 'Invoice number', 'This invoice is in row 3 already'],
+    ]);
+  });
+
+  it('lets different vendors use the same number, but not one vendor twice', async () => {
+    const { problems } = await prepare('openingBills', ['Vendor,Bill number,Bill date,Due date,Open amount',
+      `V-1,77,${valid}`, `V-2,77,${valid}`, `Lumen Works,77,${valid}`,
+    ]);
+    expect(problems).toEqual([[4, 'Bill number', 'This bill of the same vendor is in row 2 already']]);
+  });
+
+  it('needs a cut-over date, and still checks the rows without one', async () => {
+    client.organization.findUniqueOrThrow.mockResolvedValue({ openingDate: null });
+
+    const { problems } = await prepare('openingInvoices', [header, `Nobody,1,${valid}`]);
+
+    expect(problems).toEqual([
+      [null, null, 'Choose the cut-over date under Finance → Opening balances first'],
+      [2, 'Customer', 'There is no customer with the name or email address “Nobody”'],
+    ]);
+  });
+});
+
+describe('importing stock on hand', () => {
+  it('finds products by SKU and warehouses by code, the exact one if several differ in capitals only', async () => {
+    client.invProduct.findMany.mockResolvedValue([
+      { id: 'lamp', sku: 'LAMP-01', isActive: true }, { id: 'a', sku: 'M4x10', isActive: true }, { id: 'b', sku: 'M4X10', isActive: true },
+    ]);
+    client.invWarehouse.findMany.mockResolvedValue([{ id: 'main', code: 'MAIN', isActive: true }]);
+
+    const { problems, total } = await prepare('openingStock', ['SKU,Warehouse,Quantity,Unit cost',
+      'lamp-01,main,3,0.3333', 'M4x10,MAIN,10,0', 'm4x10,MAIN,1,1', 'LAMP-01,MAIN,1,1', 'LAMP-01,SHOP,1.23456,-1',
+    ]);
+
+    expect(problems).toEqual([
+      [4, 'SKU', '“m4x10” fits several products: M4x10, M4X10. Use the SKU that only one of them has'],
+      [6, 'Warehouse', 'There is no warehouse with the code “SHOP”'],
+      [6, 'Quantity', '“1.23456” has more than 4 decimals'],
+      [6, 'Unit cost', 'The unit cost cannot be negative'],
+      [5, 'SKU', 'This product is in row 2 already, for the same warehouse'],
+    ]);
+    // 1.00 and 0.00, then 1.00 and 1.00; the last row has no quantity.
+    expect(total).toBe('3');
   });
 });

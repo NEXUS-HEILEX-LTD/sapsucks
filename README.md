@@ -59,7 +59,11 @@ password / Account security page after confirming the current password.
 Docker Compose runs the production images with PostgreSQL and an HTTPS proxy. You need
 [Docker Engine](https://docs.docker.com/engine/install/) 27 or later on Linux, and ports 80 and 443.
 
+<!-- CI runs this: quick-start -->
 ```bash
+git clone https://github.com/NEXUS-HEILEX-LTD/sapsucks.git
+cd sapsucks
+
 # Creates .env. If you already have one, set these values in it instead.
 cat > .env <<EOF
 COMPOSE_FILE=docker-compose.yml:docker-compose.production.yml

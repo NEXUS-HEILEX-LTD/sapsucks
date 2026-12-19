@@ -144,6 +144,18 @@ jobs:
           test "$(call auth.login "$owner")" = 401
       - name: Verify the app's database role
         run: deploy/ci/app-role.sh
+      - name: Choose the production setup for this installation
+        run: |
+          docker compose exec -T db psql -U sapsucks -c "INSERT INTO organizations (id, name, slug, updated_at) VALUES ('old', 'Kept', 'kept', now())"
+          printf '%s\n' COMPOSE_FILE=docker-compose.yml:docker-compose.production.yml DOMAIN=localhost >> "$GITHUB_ENV"
+      - run: deploy/ci/runner-port-443.sh
+      - name: Move this installation to the production setup
+        run: |
+          docker compose up --detach --build --wait
+          docker compose exec -T db psql -U sapsucks -tAc "SELECT name FROM organizations WHERE id = 'old'" | grep -x Kept
+          curl --insecure --fail https://localhost/api/ready
+      - name: Upgrade it, go back, and fail an upgrade, with the commands from docs/RUNBOOK.md
+        run: deploy/ci/upgrade.sh
       - name: Container logs
         if: always()
         run: docker compose logs --no-color
@@ -154,12 +166,6 @@ jobs:
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      JWT_SECRET: ci-only-secret-with-at-least-32-characters
-      POSTGRES_PASSWORD: ci-only-owner-password
-      APP_DB_PASSWORD: ci-only-app-password
-      COMPOSE_FILE: docker-compose.yml:docker-compose.production.yml
-      DOMAIN: localhost
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -172,15 +178,25 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps --only-shell chromium
-      - name: Start the production setup
-        run: docker compose up --detach --build --wait
-      - name: Create an invite code for each test that signs up
+      - run: deploy/ci/runner-port-443.sh
+      - name: Follow the Docker section of README.md in an empty folder
+        run: deploy/ci/quick-start.sh
+      - name: Get an invite code for each test that signs up
+        working-directory: /tmp/quick-start/sapsucks
         run: |
-          invite() { docker compose run --rm -T migrate pnpm --silent invite:create | sed -n 's/^Invite code: *//p'; }
-          echo "E2E_INVITE_CODES=$(invite),$(invite)" >> "$GITHUB_ENV"
+          # The first test uses the link that the commands in README.md have printed.
+          second=$(docker compose run --rm -T migrate pnpm --silent invite:create | sed -n 's/^Invite code: *//p')
+          echo "E2E_INVITE_CODES=$(cat /tmp/first-invite),$second" >> "$GITHUB_ENV"
+      - name: Start a large export over a slow connection
+        working-directory: /tmp/quick-start/sapsucks
+        run: deploy/ci/slow-export.sh start
       - run: pnpm test:browser
+      - name: Check that the slow export arrived complete
+        working-directory: /tmp/quick-start/sapsucks
+        run: deploy/ci/slow-export.sh finish
       - name: Container logs
         if: failure()
+        working-directory: /tmp/quick-start/sapsucks
         run: docker compose logs --no-color app proxy
       - uses: actions/upload-artifact@v7
         if: always()
@@ -196,31 +212,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      SEED_ADMIN_PASSWORD: CI-Only-Password-2026!
+      # What docs/PRODUCTION.md leaves to the operator, replaced by the containers of the last file.
+      COMPOSE_FILE: docker-compose.yml:docker-compose.production.yml:deploy/ci/docker-compose.ci.yml
+      DOMAIN: erp.example.com
+      ACME_CA_SERVER: https://pebble:14000/dir
+      ALERT_WEBHOOK_URL: http://webhook:8080/
+      MONITOR_INTERVAL_SECONDS: 1
+      OWNER_PASSWORD: Ci-only-password-1
     steps:
       - uses: actions/checkout@v7
-      - name: Run the Docker commands from README.md
-        run: |
-          sed -n '/^### Docker$/,/^## /p' README.md | sed -n '/^```bash$/,/^```$/p' | sed '/^```/d' > /tmp/readme-commands.sh
-          cat /tmp/readme-commands.sh
-          bash -euo pipefail /tmp/readme-commands.sh
-      - name: Add demo data and the helpers for the checks
-        run: |
-          export COMPOSE_FILE=docker-compose.yml:docker-compose.production.yml:deploy/ci/docker-compose.ci.yml
-          echo "COMPOSE_FILE=$COMPOSE_FILE" >> "$GITHUB_ENV"
-          docker compose run --rm --env SEED_ADMIN_PASSWORD migrate pnpm db:seed
-          docker compose up --detach --wait visitor-a visitor-b visitor-c
+      - run: deploy/ci/runner-port-443.sh
+      - name: Follow docs/PRODUCTION.md on an empty server
+        run: deploy/ci/guide.sh
       - name: Check the proxy and its limits
+        if: ${{ !cancelled() }}
         run: deploy/ci/proxy.sh
       - name: Check the alerts and log limits
         if: ${{ !cancelled() }}
         run: deploy/ci/alerts.sh
-      - name: Check the backups, the restore drill and recovery on a new server
+      - name: Check the backups and recovery on a new server
         if: ${{ !cancelled() }}
         run: deploy/ci/backups.sh
-      - name: Check that the proxy gets a certificate for a real domain
-        if: ${{ !cancelled() }}
-        run: deploy/ci/certificate.sh
       - name: Container logs
         if: always()
         run: docker compose logs --no-color

@@ -1,12 +1,19 @@
-# Extra containers for the checks in CI. Not part of any deployment.
+# Extra containers and settings for the checks in CI. Not part of any deployment.
 
-# backups.sh runs an S3 server outside of this project, as storage.example.
+# offsite-storage.sh runs an S3 server outside of this project, as storage.example.
 x-storage: &storage
   extra_hosts: ["storage.example:host-gateway"]
 
 services:
   db: *storage
   backup: *storage
+  monitor:
+    <<: *storage
+    environment:
+      # guide.sh puts the certificate authority of pebble there.
+      CURL_CA_BUNDLE: ${TEST_AUTHORITY:-/authority.pem}
+    volumes:
+      - /tmp/authority.pem:/authority.pem:ro
   restored-db: *storage
 
   # Visitors, each with an address of its own.
@@ -32,7 +39,7 @@ services:
     healthcheck:
       disable: true
 
-  # The test server of Let's Encrypt, for certificate.sh. It looks for erp.example.com on this network.
+  # The test server of Let's Encrypt, for guide.sh. It looks for erp.example.com on this network.
   pebble:
     image: ghcr.io/letsencrypt/pebble:2.10.3
     command: ["-config", "/pebble.json"]

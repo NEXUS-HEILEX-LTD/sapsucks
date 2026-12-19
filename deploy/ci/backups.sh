@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks the backups of a running production stack with the demo data. It ends with the loss of the
-# whole server, and recovery from the backups kept elsewhere.
+# Checks the backups of the production stack that guide.sh has set up. It ends with the loss of the whole
+# server, and recovery from the backups kept elsewhere.
 set -euo pipefail
 
 fail() { echo "FAILED: $1" >&2; exit 1; }
@@ -25,21 +25,14 @@ echo '== A backup that fails is noticed'
 docker compose exec -T db chmod 0 /var/lib/pgbackrest/backup
 if backup backup now; then fail 'a failed backup looked successful'; fi
 if backup check-backups; then fail 'the check did not notice'; fi
+# Without the copy elsewhere, there is nothing left to restore from.
+mv .env.offsite /tmp/.env.offsite
 if deploy/restore-drill.sh; then fail 'the drill passed without a readable backup'; fi
+mv /tmp/.env.offsite .env.offsite
 docker compose exec -T db chmod 750 /var/lib/pgbackrest/backup
 backup check-backups
 
-echo '== Backups away from the server'
-docker run --detach --name storage --publish 9000:7070 --env ROOT_ACCESS_KEY=ci-key --env ROOT_SECRET_KEY=ci-only-secret \
-  versity/versitygw:v1.12.0 --region eu-central-1 posix /tmp
-docker exec storage mkdir /tmp/example-sapsucks-backups
-sed -e 's|^\(PGBACKREST_REPO2_S3_ENDPOINT\)=.*|\1=http://storage.example:9000|' \
-  -e 's|^\(PGBACKREST_REPO2_S3_KEY\)=.*|\1=ci-key|' \
-  -e 's|^\(PGBACKREST_REPO2_S3_KEY_SECRET\)=.*|\1=ci-only-secret|' \
-  -e 's|^# \(PGBACKREST_REPO2_S3_URI_STYLE\)|\1|' \
-  -e "s|^\(PGBACKREST_REPO2_CIPHER_PASS\)=.*|\1=$(openssl rand -base64 48)|" .env.offsite.example > .env.offsite
-docker compose up --detach --wait
-backup pgbackrest --repo=2 info
+echo '== The copy away from the server is encrypted'
 info=backup/sapsucks/backup.info
 backup grep -q backrest-version "/var/lib/pgbackrest/$info" || fail "$info has changed its format"
 [ "$(docker exec storage sh -c "grep -c backrest-version /tmp/example-sapsucks-backups/sapsucks/$info")" = 0 ] ||
@@ -70,8 +63,10 @@ echo yes | deploy/restore.sh --make-live
 [ "$(journals)" = "$expected" ] || fail "expected $expected but got $(journals)"
 [ "$(sql "SELECT name FROM organizations WHERE id = 'last'")" = 'Last change' ] || fail 'the last change is missing'
 curl --silent --fail --insecure --output /dev/null \
-  --json "{\"json\":{\"email\":\"owner@example.com\",\"password\":\"$SEED_ADMIN_PASSWORD\"}}" https://localhost/api/trpc/auth.login
+  --json "{\"json\":{\"email\":\"owner@example.com\",\"password\":\"$OWNER_PASSWORD\"}}" "https://$DOMAIN/api/trpc/auth.login"
 backup check-backups
+# The restored database has a new timeline. Its number must be taken, or the next restore would use it again.
+backup pgbackrest --repo=2 repo-ls archive/sapsucks/16-1 | grep 00000002.history
 
 echo '== Backups go on after that'
 deploy/restore-drill.sh

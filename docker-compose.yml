@@ -1,3 +1,6 @@
+# PostgreSQL, the migrations and the app. docker-compose.production.yml adds the HTTPS proxy, backups and
+# alerts; docs/PRODUCTION.md explains how to run both.
+
 x-postgres-image: &postgres-image postgres:16.16-alpine3.25
 
 # Docker keeps this much of each container's log on the server.

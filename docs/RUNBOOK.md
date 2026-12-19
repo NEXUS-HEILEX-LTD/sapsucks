@@ -200,9 +200,10 @@ asks for it. SAPSucks starts again by itself.
 
 ### If updating the database fails
 
-The second command then shows the name of the migration and the reason. The database is still as it was before, because a migration is applied
-completely or not at all. But no other version can be started until you mark this
-one as undone. Put its name in place of NAME:
+The second command then shows the name of the migration and the reason. The
+database is still as it was before, because a migration is applied completely or
+not at all. But no other version can be started until you mark this one as undone.
+Put its name in place of NAME:
 
 <!-- CI runs this: undo-migration -->
 ```sh

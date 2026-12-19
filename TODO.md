@@ -1,107 +1,52 @@
-# sapsucks: remaining work
+# What's left
 
-Updated 2026-12-19. What was already done is in the commit history. Every fix there has a test that fails without it.
+Updated 2026-12-20. What is done is in the commit history. [docs/ACCOUNTING.md](docs/ACCOUNTING.md)
+describes how the books are kept, and what the software can't do yet.
 
-CI passes on PostgreSQL 16: migrations, seed, lint, types, all unit and database tests, the build, the dependency audit, and the Docker images started with Compose.
+## Before a first company relies on it
 
-## Verify
-- [x] Run CI on this code, including the Docker targets, `compose up --wait`, `/api/ready` and `pnpm audit`.
-- [ ] Add database-backed tests for the 2026-12-14 fixes (the existing database tests pass with them):
-  - the vendor guard's "billed less than received" column comparison;
-  - the orders list's count of active invoices;
-  - migration `20261214120000_bill_numbers_per_vendor`, with duplicate bill numbers both within and across vendors;
-  - reversing receipt R1 after reversing a later R2;
-  - the zero-total invoice and bill paths;
-  - the retryable 409 that concurrent draft edits now get.
-- [ ] Check the running UI in a browser.
-- [ ] Add an HTTPS browser smoke test covering recovery-code capture, owner recovery, login, refresh, logout and one ERP flow. No Playwright or Cypress is set up.
-- [ ] Widen the two-tenant isolation tests with more database-backed cases: quotes, journals, adjustments, receipt reversal, pricing, admin, dashboard and reports.
-- [x] Code review of `src/modules`: all 15 findings reproduced and fixed on 2026-11-18.
-- [x] Full review on 2026-12-14 (auth, tRPC, UI, modules): confirmed findings fixed; the rest are listed below.
-- [ ] Remaining edge cases from that review:
-  - Reversing an earlier receipt (not the latest) and then receiving again can still leave one cent in 2200.
-  - The reconciliation queries don't share one database snapshot.
-  - The product-retirement check doesn't refresh document statuses first.
+These need a person, not code.
 
-## Ship (PRODUCTION.md gates)
-- [ ] Give the database a least-privilege role. Compose runs the migrations and the app as the `POSTGRES_USER` superuser.
-- [ ] Set up the platform: a TLS proxy, edge rate limiting, backups with point-in-time recovery, restore drills, alerting and log retention.
-- [ ] Upgrade Prisma to 6.1 or later, drop the Dockerfile's `os` stage, and re-test the transaction-commit check in `src/shared/db/client.ts`.
-- [ ] Fix the docs:
-  - `X-Request-Id` is missing on `/api/health`, `/api/ready` and the 500 path.
-  - `NEXT_PUBLIC_APP_URL` is documented but unused.
-  - The README Docker quick start leaves out `.env` and implies HTTP production works, which Secure cookies prevent.
-  - The organization settings page claims to change report formatting.
+- [ ] **Accountant:** have one check [docs/ACCOUNTING.md](docs/ACCOUNTING.md) against the company's country and habits.
+- [ ] **Server:** rent one, choose a domain, and arrange storage for backups somewhere else, a chat webhook for
+  alerts, and an uptime check from outside. [docs/PRODUCTION.md](docs/PRODUCTION.md) has the steps.
+- [ ] **Restore drill on that server:** run `deploy/restore-drill.sh` there and note how long it takes. The targets
+  are to lose at most 15 minutes of work and to be back within 4 hours. So far, the drill has only run in CI, on a
+  small database.
+- [ ] **Trial month:** run SAPSucks next to the company's existing books for a full month, close the month in both,
+  and compare.
 
-## Decisions for you (recommendations from 2026-11-17)
-- [ ] **Organization deletion:**
-  - Recommended: deactivate and export first.
-  - Then hard-delete after the retention period, using a helper that deletes in dependency order. With that helper, the 37 RESTRICT foreign keys can stay as they are.
-  - Changing the keys instead would mean switching them to NO ACTION DEFERRABLE.
-- [ ] **Public sign-up:** recommended `REGISTRATION_MODE` set to open, invite or closed, with invite as the production default.
-- [ ] **RPO/RTO:** recommended at most 15 minutes of data loss and 4 hours to recover. Confirm with the users.
-- [ ] **Period close:** recommended a per-organization "books locked through" date.
-- [ ] **Documents:** recommended PDF download and print first, then email.
+## Choices you can still change
 
-## Choices made by the implementing agent, to confirm
-- [ ] **Cash-flow grouping by account code:** 2500–2999 is financing, 1500–1999 is investing, and everything else is operating.
-- [ ] **Unapplied payments:** they sit in AR (1100) or AP (2000). Applying them later posts no journal.
-- [ ] **Default tax rate:** applies only to sales documents. Bills take the purchase order's rate.
-- [ ] **Reorder level:** set per product and compared with available stock across all warehouses.
-- [ ] **Cent rounding:** the new rounding changes purchasing totals compared with the old behaviour. Existing documents are not recomputed.
-- [ ] **Dates:** calendar dates are stored as UTC midnight, and "today" follows the organization's time zone. Data entered under the old convention may display a day off.
-- [ ] **Number gaps:** deleting a draft purchase order or journal leaves a gap in the document numbers.
-- [ ] **No cron:** automatic statuses update when a tenant's documents are read, not on a schedule.
-- [ ] **Default price list:** the flag is resynced the next time settings are saved. No data migration was done.
+The accounting rules are in the guide. These are the others:
 
-## Choices made in the 2026-11-18 review fixes, to confirm
-- [ ] **Inventory reconciliation:** account 1200 is reconciled against the stock values actually posted. Cent drift against quantity × average cost is shown separately. A new "Post valuation adjustment" action (`inventory.valuation.revalue`) clears it against 5100, and manual journals to 1200 stay blocked.
-- [ ] **On-account balances:** they can be refunded (`finance.payments.refund`, with a Refund button on the payments page), but there is no write-off action yet.
-  - A customer refund posts Dr 1100 / Cr cash.
-  - A vendor refund posts Dr cash / Cr 2000.
-  - A refunded payment can't be reversed.
-- [ ] **Goods received not invoiced (2200):** each purchase-order line is valued by its running total, so 2200 nets to zero. The cent difference posts to 5100 as "Purchase rounding difference". Receipt quantities are rounded to 4 decimals.
-- [ ] **Payment application dates:** applications now have an `applied_on` date. It is the payment date when applied with the payment, otherwise the day applied. Existing rows take the payment date (migration `20261118100000`).
-- [ ] **Defaults:** settings now own the default warehouse and price list.
-  - Inactive records can't become defaults.
-  - The default can't be deactivated unless the same change clears it.
-  - Migration `20261118090000` aligns existing flags with settings (data only).
-- [ ] **Fractional quantities:** a fraction of a unit takes the 1-unit list price.
-- [ ] **API invoice tax:** API-created invoices default to the order's tax rate.
-- [ ] **Concurrent edits:** draft journals, orders and quotes are edited only while they are still drafts; otherwise the request gets CONFLICT. A lost serializable race returns a retryable 409.
+- **Sign-up** in production needs an invite code. Codes work once, for 14 days unless you say otherwise.
+- **Closed organizations** are kept for ten years before they can be deleted. Nobody can sign in meanwhile, and
+  their users' email addresses stay taken.
+- **Roles:** accountants can credit and write off invoices and close months; only administrators and owners can reopen
+  a month. Warehouse staff can't record customer returns, because a return is a credit note.
+- **Retiring** a customer, vendor or product is refused while there is open business with it.
+- **Reorder levels** are per product and compare with what is available in all warehouses together.
+- **Prices:** quantity prices start at one unit, so a fraction of a unit takes the one-unit price.
+- **Overdue and expired** documents get that status when someone next opens them, not on a schedule.
+- **Two people changing the same thing** at once: the second is asked to try again.
+- **Reprinting:** issued invoices and credit notes never change. Quotes and purchase orders are printed with today's
+  company and customer details.
+- **Contributions:** the README offers commercial licenses besides the AGPL. That needs an agreement with everyone who
+  contributes code, so settle its terms before accepting any.
 
-## Choices made in the 2026-12-14 fixes, to confirm
-- [ ] **ACCOUNTANT access:** the role can now read customers and vendors (not edit them), so the payments page's pickers work for it.
-- [ ] **Retiring customers and vendors:** deactivating or deleting is refused while there is open business:
-  - open quotes;
-  - orders that are neither cancelled nor invoiced;
-  - open invoices or bills;
-  - payments with money on account;
-  - for vendors, also any purchase order with received but unbilled goods, including cancelled ones.
-- [ ] **Zero-total invoices:** issuing posts no journal and marks the invoice PAID. Such an invoice can still be cancelled.
-- [ ] **Reversal dates:** a reversal is dated the later of today and the original's date. This applies to payment reversals, cancellations, manual reversals, and shipment and receipt reversals.
-- [ ] **Refunds:**
-  - A refund can't be dated before its payment; the default date is the later of today and the payment date.
-  - An optional `accountId` lets the refund go through another active cash account.
-- [ ] **Trial balance:**
-  - With a start date, asset, liability and equity rows include earlier activity.
-  - Earlier revenue and expenses appear as one "Earnings brought forward" equity row.
-- [ ] **Dashboard:**
-  - Net sales come from account 4000, and cash collected from receivables in payment, refund and reversal journals, each by journal date.
-  - The invoice count is issued minus cancelled in the period, so it can be negative.
-- [ ] **Bill numbers:** unique per vendor. `purchasing.bills.getByNumber` now requires `vendorId`, which breaks the API for any external caller.
-- [ ] **Errors:**
-  - In production, an unexpected error's message is replaced by "Internal server error" and the request id; the full error is still logged.
-  - Foreign-key violations (P2003) stay internal errors on purpose.
-- [ ] **Serializable writes:** customer and vendor deactivation, quote creation and all quote and order draft edits, and account parent changes now run Serializable. Losing a race returns the retryable 409.
-- [ ] **Stock quantities:** stock adjustments, transfers and counts are rounded to 4 decimals, and a quantity that rounds to zero is refused.
+## Later
 
-## Small
-- [ ] **Refund account (UI):** the payments page has no way to choose the refund's cash account. The server accepts `accountId`; until the UI does, refunding a payment whose account was deactivated means reactivating that account.
-- [ ] **Inventory valuation rows:** row values are exact (4 decimals), but the reports page formats them to cents, so sub-cent rows can look as if they don't add up to the total.
-- [ ] **Report summary cards:** they still skip dates (balance sheet as-of and fiscal-year start, reconciliation and aging as-of).
-- [ ] **Vendor notes:** the vendor form has no notes field.
-- [ ] **One cent in 2200 from bills:** cancelling a bill that isn't the latest on its purchase-order line and then billing again can leave a cent in 2200. This is the bill-side twin of the receipt item above.
-- [ ] **Rate limits:** with `TRUST_PROXY=false` every client is "unknown", so 10 bad logins lock an account for 15 minutes, and 5 bad recoveries block recovery for 30 minutes. The 10,000-key cap also lets a flood of requests evict counters. Edge rate limiting is the fix.
-- [ ] **Email enumeration:** login timing reveals whether an email is registered, which registration's "Email already registered" also reveals.
-- [ ] **Default checkbox (suspected, not reproduced):** warehouse and price-list edit forms resend "Default". If settings changed the default while the form was open, saving can clear it.
+- [ ] Send documents by email. This needs a mail provider.
+- [ ] Invoice lines for freight and services, and vendor bills without a purchase order.
+- [ ] Returns to vendors after billing, and partial shipments.
+- [ ] Bank reconciliation, several currencies, and tax by line.
+- [ ] Date an invoice on the day it is sent. It keeps the day it was created, so a draft left over from a closed month
+  has to be cancelled and made again.
+- [ ] A second step when signing in.
+- [ ] A command to list and withdraw invite codes.
+- [ ] The settings page saves all its fields at once, so if two people edit it, the last one wins.
+- [ ] Open sign-up reveals whether an email address is registered. In invite mode only someone with a valid code can
+  learn that.
+- [ ] Prisma 7. Until then, two packages that Prisma's command line uses are pinned to fixed versions in
+  `pnpm-workspace.yaml`.

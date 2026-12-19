@@ -5,6 +5,7 @@ import { httpBatchLink } from '@trpc/client';
 import superjson from 'superjson';
 import { useEffect, useRef, useState } from 'react';
 import { trpc } from './client';
+import { fetchFromApi } from './fetch';
 import { getClientAccessToken } from '@/core/auth/client-session';
 import { useAuth } from '@/hooks/useAuth';
 
@@ -42,9 +43,7 @@ export function TRPCProvider({ children }: { children: React.ReactNode }) {
         httpBatchLink({
           url: `${getBaseUrl()}/api/trpc`,
           transformer: superjson,
-          fetch(url, options) {
-            return fetch(url, { ...options, credentials: 'same-origin' });
-          },
+          fetch: fetchFromApi,
           headers() {
             const token = getClientAccessToken();
             return token ? { authorization: `Bearer ${token}` } : {};

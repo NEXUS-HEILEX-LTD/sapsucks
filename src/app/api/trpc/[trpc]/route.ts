@@ -1,6 +1,7 @@
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { type NextRequest, NextResponse } from 'next/server';
 import { log } from '@/core/logging/logger';
+import { REQUEST_ID_HEADER, requestIdFor } from '@/core/logging/request-id';
 import { appRouter } from '@/server/trpc/root';
 import { createContext } from '@/server/trpc/context';
 
@@ -8,9 +9,10 @@ export const dynamic = 'force-dynamic';
 
 async function handler(req: NextRequest): Promise<Response> {
   const startedAt = performance.now();
+  const requestId = requestIdFor(req);
 
   try {
-    const ctx = await createContext(req);
+    const ctx = await createContext(req, requestId);
     const response = await fetchRequestHandler({
       endpoint: '/api/trpc',
       req,
@@ -18,7 +20,7 @@ async function handler(req: NextRequest): Promise<Response> {
       createContext: () => ctx,
       onError: ({ path, error }) => {
         log('error', 'trpc.request_failed', {
-          requestId: ctx.requestId,
+          requestId,
           path: path ?? '<unknown>',
           code: error.code,
           error,
@@ -31,10 +33,10 @@ async function handler(req: NextRequest): Promise<Response> {
       else response.headers.set(key, value);
     });
     response.headers.set('cache-control', 'no-store');
-    if (ctx.requestId) response.headers.set('x-request-id', ctx.requestId);
+    response.headers.set(REQUEST_ID_HEADER, requestId);
 
     log('info', 'http.request_completed', {
-      requestId: ctx.requestId,
+      requestId,
       method: req.method,
       path: req.nextUrl.pathname,
       status: response.status,
@@ -44,7 +46,6 @@ async function handler(req: NextRequest): Promise<Response> {
 
     return response;
   } catch (error) {
-    const requestId = req.headers.get('x-request-id') ?? undefined;
     log('error', 'http.request_crashed', {
       requestId,
       method: req.method,
@@ -56,7 +57,7 @@ async function handler(req: NextRequest): Promise<Response> {
       { error: 'Internal server error', requestId },
       {
         status: 500,
-        headers: { 'cache-control': 'no-store' },
+        headers: { 'cache-control': 'no-store', [REQUEST_ID_HEADER]: requestId },
       }
     );
   }

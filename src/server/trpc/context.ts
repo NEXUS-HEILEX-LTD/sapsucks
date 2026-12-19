@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import { type NextRequest } from 'next/server';
 import { getRefreshCookieName } from '@/core/auth/cookies';
 import { verifyAccessToken } from '@/core/auth/jwt';
+import { requestIdFor } from '@/core/logging/request-id';
 import { getEffectivePermissions } from '@/core/permissions';
 import { db } from '@/shared/db/client';
 import { type Context } from './trpc';
@@ -19,18 +19,15 @@ function getClientIp(req: NextRequest): string {
   return forwarded?.split(',')[0]?.trim() || req.headers.get('x-real-ip') || 'unknown';
 }
 
-function getRequestId(req: NextRequest): string {
-  const provided = req.headers.get('x-request-id');
-  if (provided && /^[A-Za-z0-9_-]{8,64}$/.test(provided)) return provided;
-  return randomUUID();
-}
-
-export async function createContext(req: NextRequest): Promise<Context> {
+export async function createContext(
+  req: NextRequest,
+  requestId: string = requestIdFor(req)
+): Promise<Context> {
   const context: Context = {
     user: null,
     clientIp: getClientIp(req),
     refreshToken: req.cookies.get(getRefreshCookieName())?.value ?? null,
-    requestId: getRequestId(req),
+    requestId,
     responseHeaders: new Headers(),
     userAgent: req.headers.get('user-agent'),
   };

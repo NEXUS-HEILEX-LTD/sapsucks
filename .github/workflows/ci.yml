@@ -49,6 +49,8 @@ jobs:
       - run: pnpm exec prisma validate
       - run: pnpm db:generate
       - run: pnpm db:migrate:deploy
+      - name: Check that the migrations give the schema in schema.prisma
+        run: pnpm exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code
       - run: pnpm db:seed
       - run: pnpm lint
       - run: pnpm typecheck

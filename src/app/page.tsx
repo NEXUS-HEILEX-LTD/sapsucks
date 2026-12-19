@@ -81,7 +81,7 @@ export default function HomePage() {
                 <div className="rounded-2xl border border-white/10 bg-slate-900/90 p-5">
                   <div className="flex items-center justify-between">
                     <div><p className="text-xs font-semibold text-slate-400">Business overview</p><p className="mt-1 text-lg font-bold">Everything that needs attention</p></div>
-                    <span className="rounded-full bg-emerald-400/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-emerald-300">Live</span>
+                    <span className="rounded-full bg-emerald-400/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-emerald-300">Example</span>
                   </div>
                   <div className="mt-5 grid grid-cols-2 gap-3">
                     {[['Net sales', '$248,420'], ['Open orders', '38'], ['Receivables', '$42,810'], ['Stock health', '96%']].map(([label, value], index) => (

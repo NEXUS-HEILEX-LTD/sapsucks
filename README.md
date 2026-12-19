@@ -56,24 +56,28 @@ password / Account security page after confirming the current password.
 
 ### Docker
 
-Docker Compose runs the production image with PostgreSQL. It needs three secrets:
+Docker Compose runs the production images with PostgreSQL and an HTTPS proxy. You need
+[Docker Engine](https://docs.docker.com/engine/install/) 27 or later on Linux, and ports 80 and 443.
 
 ```bash
-# Creates .env. If you already have one, set these three values in it instead.
-echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env
-echo "APP_DB_PASSWORD=$(openssl rand -hex 24)" >> .env
-echo "JWT_SECRET=$(openssl rand -base64 48)" >> .env
+# Creates .env. If you already have one, set these values in it instead.
+cat > .env <<EOF
+COMPOSE_FILE=docker-compose.yml:docker-compose.production.yml
+DOMAIN=localhost
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+APP_DB_PASSWORD=$(openssl rand -hex 24)
+JWT_SECRET=$(openssl rand -base64 48)
+EOF
 
-docker compose up -d --build
+docker compose up --detach --build --wait
 
-# Prints an invite code for creating the first organization at /register
+# Prints the link for creating the first organization
 docker compose run --rm migrate pnpm invite:create
 ```
 
-The app listens on port 8877. Production sign-in only works over HTTPS, so put an
-HTTPS proxy in front of it; [docs/PRODUCTION.md](docs/PRODUCTION.md) lists
-everything a live deployment needs. To try SAPSucks on your own computer, use the
-development setup above.
+Open the link it prints. The browser warns about the certificate, because `localhost` can only have a
+self-signed one. Before real use, follow [docs/PRODUCTION.md](docs/PRODUCTION.md): it covers your own
+domain with a trusted certificate and everything else a live deployment needs.
 
 ## Tech Stack
 

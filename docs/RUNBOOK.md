@@ -68,11 +68,12 @@ same environment.
   requests revalidate both the user and a live session family.
 - Broad token-signing compromise: replace `JWT_SECRET`, deploy all instances,
   revoke active refresh sessions as appropriate, and require reauthentication.
-- Repeated sign-in attacks: confirm edge rate limits and `TRUST_PROXY` behavior;
-  never trust client-supplied forwarded headers without a controlled proxy.
-  `auth.rate_limited` events with the scope `login` are attempts from browsers
-  that never signed in to that account. The account's user can keep signing in
-  from a browser used before (scope `login-known-device`).
+- Repeated sign-in attacks: the proxy's access log shows who they come from and
+  how many it refused (`docker compose logs proxy`, status 429). Lower the limits
+  in `deploy/proxy/routes.yml`, or block the addresses in your provider's
+  firewall. `auth.rate_limited` events with the scope `login` are attempts from
+  browsers that never signed in to that account. The account's user can keep
+  signing in from a browser used before (scope `login-known-device`).
 - Sole-owner password loss: direct the owner to `/recover-account` and require
   the saved recovery code. Successful recovery revokes all sessions and returns
   a replacement code that must be stored immediately. Verify the

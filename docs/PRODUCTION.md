@@ -10,10 +10,11 @@ The application is not ready to receive traffic until every check below passes.
   point-in-time recovery, and a dedicated least-privilege application role.
 - An HTTPS reverse proxy or ingress. Production refresh cookies are `Secure`,
   `HttpOnly`, `SameSite=Strict`, and cannot work over plain HTTP.
+  `docker-compose.production.yml` includes one.
 - A secrets manager. Never store `JWT_SECRET`, `DATABASE_URL`, database
   passwords, backups, or environment files in the image or repository.
-- Edge or ingress rate limiting when more than one application replica is used.
-  The application limiter is deliberately bounded and per-process.
+- Rate limiting at the proxy. The limits inside the application count per process
+  and per account; they do not stop one visitor from trying many accounts.
 
 ## Secrets and environment
 
@@ -31,7 +32,8 @@ after the new version is live.
 
 Set `TRUST_PROXY=true` only if clients cannot reach the application except
 through a controlled proxy that overwrites `X-Forwarded-For`. Otherwise leave
-it false.
+it false. `docker-compose.production.yml` sets it, because there the bundled
+proxy is the only way in.
 
 While it is false, all clients look like one address, so strangers can use up
 the sign-in attempts of an account by failing on purpose. Browsers that have
@@ -162,18 +164,43 @@ application instances have been removed and backups have been verified.
 
 ## Container deployment
 
-Create a local `.env` containing strong `POSTGRES_PASSWORD`, `APP_DB_PASSWORD`
-and `JWT_SECRET` values, then build and start:
+`docker-compose.yml` runs PostgreSQL, the migrations and the application.
+`docker-compose.production.yml` adds the HTTPS proxy. Create `.env`:
 
 ```sh
-docker compose build --pull
-docker compose up -d
+cat > .env <<EOF
+COMPOSE_FILE=docker-compose.yml:docker-compose.production.yml
+DOMAIN=erp.example.com
+ACME_EMAIL=admin@example.com
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+APP_DB_PASSWORD=$(openssl rand -hex 24)
+JWT_SECRET=$(openssl rand -base64 48)
+EOF
+```
+
+`DOMAIN` must already point to the server, and ports 80 and 443 must be open:
+Let's Encrypt checks that before it issues the certificate. `ACME_EMAIL` is the
+contact address it asks for. Then build and start:
+
+```sh
+docker compose up --detach --build --wait
 docker compose ps
 ```
 
-Put an HTTPS proxy in front of port 8877. Do not publish PostgreSQL. The
-application runs as non-root with Linux capabilities dropped. The image
-liveness probe uses `/api/health`; the load balancer should use `/api/ready`.
+The proxy redirects HTTP to HTTPS, gets and renews the certificate, and limits
+each visitor address: about 10 sign-ins, registrations or recoveries a minute, 60
+session refreshes a minute, 100 requests a second for everything else, and 1 MiB
+per request. The numbers are in `deploy/proxy/routes.yml`. No other container is
+reachable from outside. The application runs as non-root with Linux capabilities
+dropped. The image liveness probe uses `/api/health`; `/api/ready` also checks
+the database.
+
+Use Docker Engine on Linux, not Docker Desktop and not rootless Docker: those
+hide the address of the visitor, so that everyone would share one limit.
+
+Let visitors reach this proxy directly. Behind another proxy or a CDN, all of
+them would seem to come from there and share one limit. With Cloudflare, for
+example, choose "DNS only" for the name.
 
 ## Release gates
 

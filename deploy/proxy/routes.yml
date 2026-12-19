@@ -1,0 +1,77 @@
+# Which requests the proxy passes to the app, and how many. Traefik fills in the parts in double braces
+# and reloads this file when it changes. Every request also counts against normal-use and body-size;
+# docker-compose.production.yml sets that.
+#
+# The API has the names of the calls in the path, one or several at a time, such as
+# /api/trpc/auth.login,auth.me?batch=1. The rules look for a name anywhere in the path, and Traefik
+# decodes the path first, so auth%2Elogin is the same as auth.login.
+{{ $host := env "DOMAIN" }}
+{{ $signIn := `(auth\.(login|register|recoverOwner|changePassword|rotateOwnerRecoveryCode)|admin\.organization\.close)` }}
+
+http:
+  routers:
+    app:
+      rule: Host(`{{ $host }}`)
+      priority: 1
+      service: app
+
+    # Every page load renews the session once.
+    session-refresh:
+      rule: Host(`{{ $host }}`) && PathRegexp(`auth\.refresh`)
+      priority: 2
+      middlewares: [session-refresh]
+      service: app
+
+    # Everything that checks a password or a recovery code, or creates an organization.
+    sign-in:
+      rule: Host(`{{ $host }}`) && PathRegexp(`{{ $signIn }}`)
+      priority: 3
+      middlewares: [sign-in]
+      service: app
+
+    # Several of these in one request would count as a single attempt. The app never sends that.
+    sign-in-batch:
+      rule: Host(`{{ $host }}`) && PathRegexp(`{{ $signIn }}.*{{ $signIn }}`)
+      priority: 4
+      middlewares: [refuse]
+      service: app
+
+  middlewares:
+    # All limits are per visitor address. Someone with IPv6 usually has a whole /64 network, so that
+    # counts as one address. "burst" is how many requests may come at once before "average" applies.
+    normal-use:
+      rateLimit:
+        average: 100
+        period: 1s
+        burst: 400
+        sourceCriterion: &visitor
+          ipStrategy:
+            ipv6Subnet: 64
+    session-refresh:
+      rateLimit:
+        average: 60
+        period: 1m
+        burst: 60
+        sourceCriterion: *visitor
+    sign-in:
+      rateLimit:
+        average: 10
+        period: 1m
+        burst: 20
+        sourceCriterion: *visitor
+
+    body-size:
+      buffering:
+        maxRequestBodyBytes: 1048576 # 1 MiB
+        disableResponseBuffer: true
+
+    # Traefik cannot simply refuse a request, but it can let nobody in: this address is never used.
+    refuse:
+      ipAllowList:
+        sourceRange: [192.0.2.1]
+
+  services:
+    app:
+      loadBalancer:
+        servers:
+          - url: http://app:8877

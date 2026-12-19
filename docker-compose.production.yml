@@ -1,0 +1,81 @@
+# Adds what real use needs to docker-compose.yml: an HTTPS proxy with rate limits. With
+# COMPOSE_FILE=docker-compose.yml:docker-compose.production.yml in .env, every docker compose command
+# uses both files. docs/PRODUCTION.md explains the settings.
+
+services:
+  migrate:
+    environment: &address
+      # Operator commands print links with it.
+      APP_URL: https://${DOMAIN:?DOMAIN is required, such as erp.example.com (or localhost to try SAPSucks)}
+
+  app:
+    # Only the proxy can reach the app.
+    ports: !reset []
+    networks: [default, edge]
+    environment:
+      <<: *address
+      # The proxy replaces whatever address a visitor claims in X-Forwarded-For.
+      TRUST_PROXY: "true"
+
+  proxy:
+    image: traefik:v3.8.3
+    command:
+      - --providers.file.directory=/etc/traefik/routes
+      # HTTP only redirects to HTTPS (and answers Let's Encrypt).
+      - --entrypoints.http.address=:80
+      - --entrypoints.http.http.redirections.entrypoint.to=https
+      - --entrypoints.http.http.redirections.entrypoint.scheme=https
+      - --entrypoints.https.address=:443
+      - --entrypoints.https.asdefault=true
+      - --entrypoints.https.http.middlewares=normal-use@file,body-size@file
+      # The app decodes the path once. A percent sign that is still there afterwards could hide a name
+      # from the rules in routes.yml.
+      - --entrypoints.https.http.encodedcharacters.allowencodedpercent=false
+      - --entrypoints.https.http.aliasheadersstrategy=delete
+      # With ACME_EMAIL, Let's Encrypt certificates for DOMAIN, renewed automatically. Without it, a
+      # self-signed certificate, which is all that localhost can have.
+      - --entrypoints.https.http.tls=true
+      - --entrypoints.https.http.tls.certresolver=${ACME_EMAIL:+letsencrypt}
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-}
+      - --certificatesresolvers.letsencrypt.acme.caserver=${ACME_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=http
+      - --certificatesresolvers.letsencrypt.acme.storage=/certificates/acme.json
+      # One line per request, without the query string: that holds what people search for.
+      - --accesslog=true
+      - --accesslog.format=json
+      - --accesslog.fields.queryparameters.defaultmode=drop
+      - --ping=true
+      - --global.checknewversion=false
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/proxy:/etc/traefik/routes:ro
+      - certificates:/certificates
+    networks: [edge]
+    depends_on: [app]
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      # Needed to count the size of requests that don't declare it.
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+networks:
+  edge:
+    # Without IPv6 here, Docker would give every IPv6 visitor the same address. Only a server whose
+    # kernel has IPv6 switched off needs PROXY_IPV6=false.
+    enable_ipv6: ${PROXY_IPV6:-true}
+
+volumes:
+  certificates:

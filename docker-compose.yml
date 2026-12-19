@@ -46,7 +46,8 @@ services:
     image: sapsucks-app
     init: true
     ports:
-      - "8877:8877"
+      # For an HTTPS proxy on this server. docker-compose.production.yml brings one and closes this port.
+      - "127.0.0.1:8877:8877"
     environment:
       <<: *settings
       # The app's own role, limited to reading and changing rows (deploy/postgres/app-role.sql).

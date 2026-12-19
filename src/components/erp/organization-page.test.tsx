@@ -14,7 +14,17 @@ vi.mock('@/lib/trpc/client', async () => ({
 vi.mock('@/hooks/useAuth', () => ({
   useAuth: () => ({ user: { id: 'user-1', role: 'OWNER', permissions: ['*'] } }),
 }));
+vi.mock('@/shared/db/client', () => ({
+  db: {
+    organization: { findUnique: vi.fn() },
+    invWarehouse: { findFirst: async () => null },
+    salesPriceList: { findFirst: async () => null },
+  },
+}));
 
+import { authRouter } from '@/server/trpc/routers/auth';
+import { createCallerFactory } from '@/server/trpc/trpc';
+import { db } from '@/shared/db/client';
 import { OrganizationPage } from './organization-page';
 
 // React Query hands out the same data object until it refetches; so do these stand-ins.
@@ -129,6 +139,44 @@ describe('OrganizationPage', () => {
     expect(field('Time zone *').value).toBe(timezone);
     expect(field('Locale *').value).toBe(locale);
     expect(await savedSettings(container)).toMatchObject({ timezone, locale });
+  });
+
+  /** What the server uses for an organization with these stored settings. */
+  async function inEffect(settings: Record<string, unknown>) {
+    vi.mocked(db.organization.findUnique).mockResolvedValue({ settings } as never);
+    const user = { id: 'user-1', email: 'owner@example.com', orgId: 'org-1', role: 'OWNER', permissions: [] };
+    const { currency, locale, timezone, fiscalYearStartMonth, taxRate } =
+      await createCallerFactory(authRouter)({ user }).preferences();
+    return { currency, locale, timezone, fiscalYearStartMonth, taxRate };
+  }
+
+  it.each([
+    ['no settings, like every new organization', {}],
+    ['a time zone that does not exist', { timezone: 'Pacific' }],
+    ['a fiscal year start that the server does not read', { fiscalYearStart: 7 }],
+    ['settings of its own', { currency: 'EUR', locale: 'de-DE', timezone: 'Asia/Kolkata', fiscalYearStartMonth: 4, taxRate: 8.875 }],
+  ])('shows what is in effect for an organization with %s, and saving changes none of it', async (_case, stored) => {
+    const effective = await inEffect(stored);
+    serveSettings(stored);
+    const { container } = render(<OrganizationPage />);
+
+    expect({
+      currency: field('Base currency *').value,
+      locale: field('Locale *').value,
+      timezone: field('Time zone *').value,
+      fiscalYearStartMonth: Number(field('Fiscal year starts').value),
+      taxRate: Number(field('Default sales tax rate %').value),
+    }).toEqual(effective);
+    expect(await inEffect({ ...stored, ...(await savedSettings(container)) })).toEqual(effective);
+  });
+
+  it('shows the document prefixes that the server uses for a new organization', () => {
+    serveSettings({});
+    render(<OrganizationPage />);
+
+    // A database test checks the numbers of a new organization against the same prefixes.
+    expect(['Quote prefix', 'Sales order prefix', 'Invoice prefix', 'Purchase order prefix'].map((label) => field(label).value))
+      .toEqual(['QT', 'SO', 'INV', 'PO']);
   });
 
   it('accepts no input before the settings have loaded', () => {

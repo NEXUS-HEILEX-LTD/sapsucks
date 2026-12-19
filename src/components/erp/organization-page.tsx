@@ -4,22 +4,27 @@ import { FormEvent, useMemo, useState } from 'react';
 import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
 import { hasPermission } from '@/core/permissions';
+import { organizationFiscalYearStartMonth, organizationTimeZone } from '@/shared/business-date';
 import { CompanyDetailsSection, companyDetailsForm, companyDetailsInput } from './company-details';
 import { LookupSelect } from './lookup-select';
 import { ErrorState, PageHeader, PrimaryButton, SecondaryButton } from './page-primitives';
 import { localeOptions, timeZoneOptions } from './regional-options';
 import { resolvePath } from './utils';
 
+/**
+ * The form shows the settings in effect. A new organization has none stored, so each one falls back
+ * to what the server uses; any other value would be stored, and take effect, with the next save.
+ */
 function settingsForm(data: unknown) {
   const value = (data ?? {}) as Record<string, any>;
   const settings = value.settings ?? {};
   return {
     name: String(value.name ?? ''),
     slug: String(value.slug ?? ''),
-    currency: String(settings.currency ?? value.currency ?? 'USD'),
-    locale: String(settings.locale ?? value.locale ?? 'en-US'),
-    timezone: String(settings.timezone ?? value.timezone ?? 'America/Los_Angeles'),
-    fiscalYearStart: String(settings.fiscalYearStartMonth ?? settings.fiscalYearStart ?? 1),
+    currency: String(settings.currency ?? 'USD'),
+    locale: String(settings.locale ?? 'en-US'),
+    timezone: organizationTimeZone(settings),
+    fiscalYearStart: String(organizationFiscalYearStartMonth(settings)),
     quotePrefix: String(settings.documentPrefixes?.quote ?? 'QT'),
     orderPrefix: String(settings.documentPrefixes?.order ?? 'SO'),
     invoicePrefix: String(settings.documentPrefixes?.invoice ?? 'INV'),

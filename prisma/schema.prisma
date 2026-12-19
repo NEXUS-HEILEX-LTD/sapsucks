@@ -613,6 +613,9 @@ model PurOrderLine {
   total            Decimal @db.Decimal(19, 4)
   quantityReceived Decimal @default(0) @map("quantity_received") @db.Decimal(19, 4)
   quantityBilled   Decimal @default(0) @map("quantity_billed") @db.Decimal(19, 4)
+  /// Cents that receipt reversals moved from goods received not invoiced (2200) to 5100, so that
+  /// 2200 holds nothing for this line once nothing received is left to bill.
+  accrualRounding  Decimal @default(0) @map("accrual_rounding") @db.Decimal(19, 4)
 
   order        PurOrder         @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product      InvProduct       @relation(fields: [productId], references: [id])
@@ -648,19 +651,23 @@ model PurReceipt {
 }
 
 model PurReceiptLine {
-  id                String  @id @default(cuid())
-  receiptId         String  @map("receipt_id")
-  orderLineId       String  @map("order_line_id")
-  productId         String  @map("product_id")
-  quantityReceived  Decimal @map("quantity_received") @db.Decimal(19, 4)
-  unitCost          Decimal @map("unit_cost") @db.Decimal(19, 4)
-  productCostBefore Decimal @map("product_cost_before") @db.Decimal(19, 4)
-  productCostAfter  Decimal @map("product_cost_after") @db.Decimal(19, 4)
+  id                String   @id @default(cuid())
+  receiptId         String   @map("receipt_id")
+  orderLineId       String   @map("order_line_id")
+  productId         String   @map("product_id")
+  quantityReceived  Decimal  @map("quantity_received") @db.Decimal(19, 4)
+  unitCost          Decimal  @map("unit_cost") @db.Decimal(19, 4)
+  productCostBefore Decimal  @map("product_cost_before") @db.Decimal(19, 4)
+  productCostAfter  Decimal  @map("product_cost_after") @db.Decimal(19, 4)
+  /// What this line posted to inventory (1200) and goods received not invoiced (2200). Null only
+  /// on a line that an older version saved while this one was being deployed.
+  accruedValue      Decimal? @map("accrued_value") @db.Decimal(19, 4)
 
   receipt   PurReceipt   @relation(fields: [receiptId], references: [id], onDelete: Cascade)
   orderLine PurOrderLine @relation(fields: [orderLineId], references: [id])
   product   InvProduct   @relation(fields: [productId], references: [id])
 
+  @@index([orderLineId])
   @@map("pur_receipt_lines")
 }
 
@@ -707,13 +714,16 @@ enum BillStatus {
 }
 
 model PurBillLine {
-  id          String  @id @default(cuid())
-  billId      String  @map("bill_id")
-  orderLineId String  @map("order_line_id")
-  productId   String  @map("product_id")
-  quantity    Decimal @db.Decimal(19, 4)
-  unitCost    Decimal @map("unit_cost") @db.Decimal(19, 4)
-  total       Decimal @db.Decimal(19, 4)
+  id           String   @id @default(cuid())
+  billId       String   @map("bill_id")
+  orderLineId  String   @map("order_line_id")
+  productId    String   @map("product_id")
+  quantity     Decimal  @db.Decimal(19, 4)
+  unitCost     Decimal  @map("unit_cost") @db.Decimal(19, 4)
+  total        Decimal  @db.Decimal(19, 4)
+  /// What this line took out of goods received not invoiced (2200); its difference from the total
+  /// went to 5100. Null only on a line that an older version saved while this one was being deployed.
+  clearedValue Decimal? @map("cleared_value") @db.Decimal(19, 4)
 
   bill      PurBill      @relation(fields: [billId], references: [id], onDelete: Cascade)
   orderLine PurOrderLine @relation(fields: [orderLineId], references: [id])

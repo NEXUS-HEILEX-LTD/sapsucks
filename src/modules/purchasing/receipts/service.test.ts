@@ -83,6 +83,7 @@ describe('ReceiptService', () => {
         quantity: d(5),
         quantityReceived: d(2),
         unitCost: d(8),
+        receiptLines: [{ quantityReceived: d(2), unitCost: d(8), accruedValue: d(16) }],
       },
     ],
   };
@@ -107,10 +108,17 @@ describe('ReceiptService', () => {
         unitCost: d(8),
         productCostBefore: d(10),
         productCostAfter: d(9.6842),
+        accruedValue: d(24),
         orderLine: {
           ...order.lines[0],
           quantityReceived: d(5),
           quantityBilled: d(0),
+          accrualRounding: d(0),
+          receiptLines: [
+            ...order.lines[0].receiptLines,
+            { quantityReceived: d(3), unitCost: d(8), accruedValue: d(24) },
+          ],
+          billLines: [],
         },
       },
     ],
@@ -144,8 +152,8 @@ describe('ReceiptService', () => {
     mocks.tx.purOrder.findUnique.mockResolvedValue({
       ...order,
       lines: [
-        { id: 'line-1', productId: 'product-1', quantity: d(10), quantityReceived: d(0), unitCost: new Prisma.Decimal('1.3333') },
-        { id: 'line-2', productId: 'product-2', quantity: d(10), quantityReceived: d(0), unitCost: new Prisma.Decimal('1.3333') },
+        { id: 'line-1', productId: 'product-1', quantity: d(10), quantityReceived: d(0), unitCost: new Prisma.Decimal('1.3333'), receiptLines: [] },
+        { id: 'line-2', productId: 'product-2', quantity: d(10), quantityReceived: d(0), unitCost: new Prisma.Decimal('1.3333'), receiptLines: [] },
       ],
     });
     mocks.tx.invProduct.findMany.mockResolvedValue([
@@ -168,6 +176,31 @@ describe('ReceiptService', () => {
     const journal = accountingMocks.postJournal.mock.calls[0][1];
     expect(journal.lines[0].debit.toFixed(2)).toBe('2.66');
     expect(journal.lines[1].credit.toFixed(2)).toBe('2.66');
+    // Each line keeps its part, for whatever happens to it later.
+    expect(mocks.tx.purReceipt.create.mock.calls[0][0].data.lines.create)
+      .toMatchObject([{ accruedValue: 1.33 }, { accruedValue: 1.33 }]);
+  });
+
+  it('values goods by what the receipts still in effect posted', async () => {
+    // Of two receipts of one unit at 0.125 (0.13, then 0.12), only the second is still in effect.
+    const unitCost = new Prisma.Decimal('0.125');
+    mocks.tx.purOrder.findUnique.mockResolvedValue({
+      ...order,
+      lines: [{
+        ...order.lines[0],
+        quantityReceived: d(1),
+        unitCost,
+        receiptLines: [{ quantityReceived: d(1), unitCost, accruedValue: d(0.12) }],
+      }],
+    });
+
+    await service.create('org-1', 'user-1', {
+      orderId: 'po-1',
+      lines: [{ orderLineId: 'line-1', quantity: 1 }],
+    });
+
+    // Two units are worth 0.25.
+    expect(accountingMocks.postJournal.mock.calls[0][1].lines[0].debit.toFixed(2)).toBe('0.13');
   });
 
   it('atomically receives stock, updates moving-average cost, accrues GRNI, and closes the PO', async () => {
@@ -303,7 +336,7 @@ describe('ReceiptService', () => {
     );
     expect(mocks.tx.purOrderLine.update).toHaveBeenCalledWith({
       where: { id: 'line-1' },
-      data: { quantityReceived: d(2) },
+      data: { quantityReceived: d(2), accrualRounding: d(0) },
     });
     expect(inventoryMocks.applyOnHandDelta).toHaveBeenCalledWith(
       mocks.tx,
@@ -349,7 +382,14 @@ describe('ReceiptService', () => {
         ...reversibleReceipt,
         orderStatusBefore: 'PARTIAL',
         order: { ...reversibleReceipt.order, status: 'PARTIAL' },
-        lines: [{ ...line, orderLine: { ...line.orderLine, quantityReceived: d(3) } }],
+        lines: [{
+          ...line,
+          orderLine: {
+            ...line.orderLine,
+            quantityReceived: d(3),
+            receiptLines: [{ quantityReceived: d(3), unitCost: d(8), accruedValue: d(24) }],
+          },
+        }],
       })
       .mockResolvedValueOnce({ id: 'receipt-1' })
       .mockResolvedValueOnce({ orderStatusBefore: statusBefore });
@@ -369,6 +409,98 @@ describe('ReceiptService', () => {
     expect(mocks.tx.purOrder.update).toHaveBeenCalledWith(
       expect.objectContaining({ data: { status: statusBefore } })
     );
+  });
+
+  describe('when the goods that remain are all billed', () => {
+    const unitCost = new Prisma.Decimal('0.125');
+    /** One unit was received at 0.13 and one at 0.12; a bill for one of them took out `cleared`. */
+    const receiptOfLastUnit = (cleared: number) => ({
+      ...reversibleReceipt,
+      order: { ...reversibleReceipt.order, orderNumber: 'PO-100' },
+      lines: [{
+        ...reversibleReceipt.lines[0],
+        quantityReceived: d(1),
+        unitCost,
+        accruedValue: d(0.12),
+        orderLine: {
+          ...reversibleReceipt.lines[0].orderLine,
+          unitCost,
+          quantityReceived: d(2),
+          quantityBilled: d(1),
+          receiptLines: [
+            { quantityReceived: d(1), unitCost, accruedValue: d(0.13) },
+            { quantityReceived: d(1), unitCost, accruedValue: d(0.12) },
+          ],
+          billLines: [{ total: d(0.13), clearedValue: d(cleared) }],
+        },
+      }],
+    });
+    const reverse = async (cleared: number) => {
+      mocks.tx.purReceipt.findFirst
+        .mockResolvedValueOnce(receiptOfLastUnit(cleared))
+        .mockResolvedValueOnce({ id: 'receipt-1' });
+      mocks.tx.invProduct.findMany.mockResolvedValue([{ id: 'product-1', cost: d(9.6842) }]);
+      mocks.tx.invStock.findMany.mockResolvedValue([{ productId: 'product-1', quantity: d(2), reserved: d(0) }]);
+      mocks.tx.finJournal.findUnique.mockResolvedValue({ id: 'journal-1' });
+      accountingMocks.reverseJournal.mockResolvedValue({ id: 'journal-2', date: new Date('2027-01-05T00:00:00.000Z') });
+      accountingMocks.getAccountsByCode.mockResolvedValue(
+        new Map([['2200', { id: 'grni-account' }], ['5100', { id: 'rounding-account' }]])
+      );
+      await service.reverse('org-1', 'user-1', 'receipt-1', 'Damaged');
+    };
+
+    it.each([
+      [0.12, 'grni-account', 'rounding-account', 0.01],
+      [0.14, 'rounding-account', 'grni-account', -0.01],
+    ])('settles the cent left in 2200 against 5100 when the bill cleared %d', async (cleared, debited, credited, moved) => {
+      await reverse(cleared);
+
+      expect(accountingMocks.postJournal).toHaveBeenCalledTimes(1);
+      expect(accountingMocks.postJournal).toHaveBeenCalledWith(mocks.tx, {
+        orgId: 'org-1',
+        createdBy: 'user-1',
+        // The same day as the reversal.
+        date: new Date('2027-01-05T00:00:00.000Z'),
+        description: 'Purchase rounding difference for PO-100',
+        referenceType: 'PURCHASE_RECEIPT_REVERSAL',
+        referenceId: 'receipt-1',
+        lines: [
+          { accountId: debited, debit: 0.01, description: 'Purchase rounding difference' },
+          { accountId: credited, credit: 0.01, description: 'Purchase rounding difference' },
+        ],
+      });
+      expect(mocks.tx.purOrderLine.update).toHaveBeenCalledWith({
+        where: { id: 'line-1' },
+        data: { quantityReceived: d(1), accrualRounding: d(moved) },
+      });
+    });
+
+    it('posts only the reversal when nothing is left over', async () => {
+      await reverse(0.13);
+
+      expect(accountingMocks.reverseJournal).toHaveBeenCalledTimes(1);
+      expect(accountingMocks.postJournal).not.toHaveBeenCalled();
+    });
+  });
+
+  it('refuses to reverse a receipt whose journal is missing, unless it posted nothing', async () => {
+    const withValue = (accruedValue: number) => ({
+      ...reversibleReceipt,
+      lines: [{ ...reversibleReceipt.lines[0], accruedValue: d(accruedValue) }],
+    });
+    mocks.tx.invProduct.findMany.mockResolvedValue([{ id: 'product-1', cost: d(9.6842) }]);
+    mocks.tx.invStock.findMany.mockResolvedValue([{ productId: 'product-1', quantity: d(19), reserved: d(0) }]);
+    mocks.tx.finJournal.findUnique.mockResolvedValue(null);
+    mocks.tx.purReceipt.findFirst
+      .mockResolvedValueOnce(withValue(0.01))
+      .mockResolvedValueOnce({ id: 'receipt-1' })
+      .mockResolvedValueOnce(withValue(0))
+      .mockResolvedValueOnce({ id: 'receipt-1' });
+
+    await expect(service.reverse('org-1', 'user-1', 'receipt-1', 'Damaged')).rejects.toThrow('Receipt journal was not found');
+    expect(inventoryMocks.applyOnHandDelta).not.toHaveBeenCalled();
+    await expect(service.reverse('org-1', 'user-1', 'receipt-1', 'Damaged')).resolves.toBeDefined();
+    expect(accountingMocks.reverseJournal).not.toHaveBeenCalled();
   });
 
   it('rejects reversal when removing the receipt would touch billed quantity', async () => {
@@ -471,7 +603,7 @@ describe('ReceiptService', () => {
     });
     expect(mocks.tx.purOrderLine.update).toHaveBeenCalledWith({
       where: { id: 'line-1' },
-      data: { quantityReceived: d(2) },
+      data: { quantityReceived: d(2), accrualRounding: d(0) },
     });
     expect(inventoryMocks.applyOnHandDelta).toHaveBeenCalledWith(
       mocks.tx,

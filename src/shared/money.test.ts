@@ -5,7 +5,6 @@ import {
   percentOf,
   roundMoney,
   roundUnit,
-  incrementalValue,
   sumDecimals,
   taxOn,
   toDecimal,
@@ -133,13 +132,5 @@ describe('calculateDocumentTotals', () => {
     const result = retaxDocument('198.00', 7.25);
     expect(result.taxAmount.toFixed(2)).toBe('14.36');
     expect(result.total.toFixed(2)).toBe('212.36');
-  });
-
-  it('values quantities in increments so any split adds up to the value of the total', () => {
-    // Three units at 0.125: one at a time 0.13 + 0.12 + 0.13, all at once 0.38.
-    const oneAtATime = [0, 1, 2].map((before) => incrementalValue(before, 1, '0.125'));
-    expect(oneAtATime.map((value) => value.toFixed(2))).toEqual(['0.13', '0.12', '0.13']);
-    expect(sumDecimals(oneAtATime).toFixed(2)).toBe(incrementalValue(0, 3, '0.125').toFixed(2));
-    expect(incrementalValue(0, 3, '0.125').toFixed(2)).toBe('0.38');
   });
 });

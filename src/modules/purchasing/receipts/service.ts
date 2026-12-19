@@ -7,13 +7,14 @@ import {
   decimal,
 } from '@/modules/inventory/stock/operations';
 import { DomainError } from '@/shared/domain';
-import { incrementalValue, roundMoney, roundUnit, sumDecimals, toDecimal } from '@/shared/money';
+import { roundUnit, sumDecimals } from '@/shared/money';
 import {
   getAccountsByCode,
   postJournal,
   reverseJournal,
 } from '@/modules/finance/posting';
 import { businessDateFor, writeAudit } from '@/shared/db/erp';
+import { accrualDocuments, leftoverAfterReversal, valueToAccrue } from '../accrual';
 
 interface CreateReceiptInput {
   orderId: string;
@@ -87,7 +88,7 @@ export class ReceiptService {
       const [order, receiver] = await Promise.all([
         tx.purOrder.findUnique({
           where: { id: input.orderId, orgId },
-          include: { lines: true },
+          include: { lines: { include: { receiptLines: accrualDocuments.receiptLines } } },
         }),
         tx.user.findFirst({
           where: { id: userId, orgId, isActive: true, deletedAt: null },
@@ -131,7 +132,7 @@ export class ReceiptService {
           );
         }
 
-        return { line, amount };
+        return { line, amount, accruedValue: valueToAccrue(line, amount) };
       });
 
       await assertInventoryOwnership(
@@ -212,13 +213,14 @@ export class ReceiptService {
           orderStatusBefore: order.status,
           notes: input.notes,
           lines: {
-            create: selectedLines.map(({ line, amount }) => ({
+            create: selectedLines.map(({ line, amount, accruedValue }) => ({
               orderLineId: line.id,
               productId: line.productId,
               quantityReceived: amount,
               unitCost: line.unitCost,
               productCostBefore: productCostById.get(line.productId)!,
               productCostAfter: movingAverageCostByProduct.get(line.productId)!,
+              accruedValue,
             })),
           },
         },
@@ -255,17 +257,7 @@ export class ReceiptService {
         });
       }
 
-      // Each purchase-order line is valued in increments of its running received quantity, and
-      // bills clear goods received not invoiced (2200) in increments of the billed quantity, so
-      // 2200 nets to zero for a line once what was received is billed, however it was split.
-      const receivedSoFar = new Map<string, Prisma.Decimal>();
-      const journalValue = sumDecimals(
-        selectedLines.map(({ line, amount }) => {
-          const before = receivedSoFar.get(line.id) ?? line.quantityReceived;
-          receivedSoFar.set(line.id, before.plus(amount));
-          return incrementalValue(before, amount, line.unitCost);
-        })
-      );
+      const journalValue = sumDecimals(selectedLines.map(({ accruedValue }) => accruedValue));
       if (journalValue.greaterThan(0)) {
         const accounts = await getAccountsByCode(tx, orgId, ['1200', '2200']);
         await postJournal(tx, {
@@ -338,7 +330,7 @@ export class ReceiptService {
           where: { id, orgId },
           include: {
             order: { include: { lines: true } },
-            lines: { include: { orderLine: true } },
+            lines: { include: { orderLine: { include: accrualDocuments } } },
           },
         }),
         tx.user.findFirst({
@@ -490,20 +482,19 @@ export class ReceiptService {
         }
       }
 
-      const receiptValue = sumDecimals(
-        receipt.lines.map((line) => roundMoney(line.quantityReceived.times(line.unitCost)))
-      );
-      // Lines are posted in increments of the running received value, which can differ from the
-      // line rounded on its own by up to a cent; a receipt worth no more than that may have
-      // posted nothing.
-      if (receiptValue.greaterThan(toDecimal('0.01').times(receipt.lines.length)) && !journal) {
+      // A receipt whose lines are worth nothing in cents posted no journal.
+      if (!journal && !sumDecimals(receipt.lines.map((line) => line.accruedValue)).isZero()) {
         throw new DomainError('Receipt journal was not found', 'CONFLICT');
       }
 
-      for (const line of receipt.lines) {
+      const leftovers = receipt.lines.map((line) => leftoverAfterReversal(line.orderLine, line));
+      for (const [index, line] of receipt.lines.entries()) {
         await tx.purOrderLine.update({
           where: { id: line.orderLineId },
-          data: { quantityReceived: newReceivedByLine.get(line.orderLineId)! },
+          data: {
+            quantityReceived: newReceivedByLine.get(line.orderLineId)!,
+            accrualRounding: line.orderLine.accrualRounding.plus(leftovers[index]),
+          },
         });
       }
       for (const productId of productIds) {
@@ -525,14 +516,31 @@ export class ReceiptService {
         });
       }
 
-      if (journal) {
-        await reverseJournal(
-          tx,
+      const reversal = journal && await reverseJournal(
+        tx,
+        orgId,
+        journal.id,
+        userId,
+        `Purchase receipt reversed: ${reversalReason}`
+      );
+      // A leftover is what 2200 would still hold although the goods that remain are all billed:
+      // the cents between what they were received and billed for. It goes to 5100.
+      const leftover = sumDecimals(leftovers);
+      if (!leftover.isZero()) {
+        const accounts = await getAccountsByCode(tx, orgId, ['2200', '5100']);
+        const [from, to] = leftover.isNegative() ? ['5100', '2200'] : ['2200', '5100'];
+        await postJournal(tx, {
           orgId,
-          journal.id,
-          userId,
-          `Purchase receipt reversed: ${reversalReason}`
-        );
+          createdBy: userId,
+          date: reversal?.date,
+          description: `Purchase rounding difference for ${receipt.order.orderNumber}`,
+          referenceType: 'PURCHASE_RECEIPT_REVERSAL',
+          referenceId: receipt.id,
+          lines: [
+            { accountId: accounts.get(from)!.id, debit: leftover.abs(), description: 'Purchase rounding difference' },
+            { accountId: accounts.get(to)!.id, credit: leftover.abs(), description: 'Purchase rounding difference' },
+          ],
+        });
       }
 
       const updatedLineQuantities = receipt.order.lines.map(

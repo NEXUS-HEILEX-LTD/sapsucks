@@ -2,11 +2,12 @@ import { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { decimal } from '@/modules/inventory/stock/operations';
 import { calculatePurchaseTotals, DomainError } from '@/shared/domain';
-import { incrementalValue, roundUnit, sumDecimals } from '@/shared/money';
+import { roundUnit, sumDecimals } from '@/shared/money';
 import { assertBaseCurrency, businessDateFor, writeAudit } from '@/shared/db/erp';
 import { calendarDay } from '@/shared/business-date';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
+import { accrualDocuments, valueToClear } from '../accrual';
 
 type BillStatus =
   | 'DRAFT'
@@ -57,6 +58,11 @@ const billInclude = {
   apEntries: true,
   paymentApplications: { include: { payment: true } },
 } as const;
+
+/** A debit of the amount, or a credit when it is negative. */
+function debitOrCredit(amount: Prisma.Decimal) {
+  return amount.isNegative() ? { credit: amount.negated() } : { debit: amount };
+}
 
 export class BillService {
   async create(orgId: string, input: CreateBillInput, actorId: string) {
@@ -116,6 +122,8 @@ export class BillService {
                 quantityReceived: true,
                 quantityBilled: true,
                 unitCost: true,
+                accrualRounding: true,
+                ...accrualDocuments,
               },
             },
           },
@@ -181,7 +189,7 @@ export class BillService {
             'CONFLICT'
           );
         }
-        return { requested, orderLine, quantity };
+        return { orderLine, quantity, clearedValue: valueToClear(orderLine, quantity) };
       });
       // Without an explicit rate, the bill is taxed like its purchase order.
       const totals = calculatePurchaseTotals(
@@ -213,12 +221,13 @@ export class BillService {
           dueDate,
           notes: input.notes,
           lines: {
-            create: matchedLines.map(({ orderLine, quantity }, index) => ({
+            create: matchedLines.map(({ orderLine, quantity, clearedValue }, index) => ({
               orderLineId: orderLine.id,
               productId: orderLine.productId,
               quantity,
               unitCost: orderLine.unitCost,
               total: totals.lineTotals[index],
+              clearedValue,
             })),
           },
         },
@@ -243,18 +252,9 @@ export class BillService {
       });
 
       // Header amounts are already in cents, so the journal and the payable carry the same total.
-      // Goods received not invoiced (2200) is cleared in increments of each purchase-order line's
-      // running billed quantity, matching how receipts credited it, so it nets to zero once what
-      // was received is billed. The cent difference from the vendor's per-line amounts goes to
-      // inventory adjustments (5100).
-      const billedSoFar = new Map<string, Prisma.Decimal>();
-      const grniCleared = sumDecimals(
-        matchedLines.map(({ orderLine, quantity }) => {
-          const before = billedSoFar.get(orderLine.id) ?? orderLine.quantityBilled;
-          billedSoFar.set(orderLine.id, before.plus(quantity));
-          return incrementalValue(before, quantity, orderLine.unitCost);
-        })
-      );
+      // The cents between the vendor's amounts and what leaves goods received not invoiced (2200)
+      // go to inventory adjustments (5100).
+      const grniCleared = sumDecimals(matchedLines.map(({ clearedValue }) => clearedValue));
       const roundingDifference = subtotal.minus(grniCleared);
       const journalTax = taxAmount;
       const journalTotal = total;
@@ -271,16 +271,14 @@ export class BillService {
           lines: [
             {
               accountId: accounts.get('2200')!.id,
-              debit: grniCleared,
+              ...debitOrCredit(grniCleared),
               description: 'Clear goods received not invoiced',
             },
             ...(roundingDifference.isZero()
               ? []
               : [{
                   accountId: accounts.get('5100')!.id,
-                  ...(roundingDifference.greaterThan(0)
-                    ? { debit: roundingDifference }
-                    : { credit: roundingDifference.negated() }),
+                  ...debitOrCredit(roundingDifference),
                   description: 'Purchase rounding difference',
                 }]),
             {

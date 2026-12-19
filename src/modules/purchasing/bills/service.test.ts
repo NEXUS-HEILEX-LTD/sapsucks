@@ -77,6 +77,9 @@ function receivedOrder(overrides: Record<string, unknown> = {}) {
         quantityReceived: d(5),
         quantityBilled: d(1),
         unitCost: d(10),
+        accrualRounding: d(0),
+        receiptLines: [{ quantityReceived: d(5), unitCost: d(10), accruedValue: d(50) }],
+        billLines: [{ total: d(10), clearedValue: d(10) }],
       },
     ],
     ...overrides,
@@ -126,6 +129,9 @@ describe('BillService', () => {
         quantityReceived: d(3),
         quantityBilled: d(0),
         unitCost: new Prisma.Decimal('1.3333'),
+        accrualRounding: d(0),
+        receiptLines: [{ quantityReceived: d(3), unitCost: new Prisma.Decimal('1.3333'), accruedValue: d(4) }],
+        billLines: [],
       }],
     }));
 
@@ -168,7 +174,7 @@ describe('BillService', () => {
       ])
     );
     // Three units at 0.003 were received (2200 credited 0.01) and the first was billed. The
-    // second unit bills 0.00, but takes the line's running GRNI value from 0.00 to 0.01.
+    // second unit bills 0.00, but the one that stays unbilled is worth 0.00, so the cent goes.
     mocks.tx.purOrder.findUnique.mockResolvedValue(receivedOrder({
       lines: [{
         id: 'order-line-1',
@@ -176,6 +182,9 @@ describe('BillService', () => {
         quantityReceived: d(3),
         quantityBilled: d(1),
         unitCost: new Prisma.Decimal('0.003'),
+        accrualRounding: d(0),
+        receiptLines: [{ quantityReceived: d(3), unitCost: new Prisma.Decimal('0.003'), accruedValue: d(0.01) }],
+        billLines: [{ total: d(0), clearedValue: d(0) }],
       }],
     }));
 
@@ -209,7 +218,13 @@ describe('BillService', () => {
 
   it('records a bill that totals zero as paid, since nothing is owed and no payment could settle it', async () => {
     mocks.tx.purOrder.findUnique.mockResolvedValue(receivedOrder({
-      lines: [{ id: 'order-line-1', productId: 'product-1', quantityReceived: d(5), quantityBilled: d(0), unitCost: d(0) }],
+      lines: [{
+        ...receivedOrder().lines[0],
+        quantityBilled: d(0),
+        unitCost: d(0),
+        receiptLines: [{ quantityReceived: d(5), unitCost: d(0), accruedValue: d(0) }],
+        billLines: [],
+      }],
     }));
 
     await service.create(
@@ -228,6 +243,71 @@ describe('BillService', () => {
     expect(mocks.tx.purBill.create.mock.calls[0][0].data).toMatchObject({ status: 'PAID', paidAt: expect.any(Date) });
     expect(mocks.tx.finApEntry.create).toHaveBeenCalledWith({ data: expect.objectContaining({ billId: 'bill-1', amount: 0, balance: 0 }) });
     expect(integrationMocks.postJournal).not.toHaveBeenCalled();
+  });
+
+  describe('clearing goods received not invoiced', () => {
+    /** Two units at 0.125 were received for 0.25; one bill for one of them is still in effect. */
+    const billLastUnit = async (clearedBefore: number) => {
+      integrationMocks.getAccountsByCode.mockResolvedValue(
+        new Map([
+          ['2200', { id: 'grni-account' }],
+          ['1300', { id: 'tax-account' }],
+          ['2000', { id: 'payables-account' }],
+          ['5100', { id: 'rounding-account' }],
+        ])
+      );
+      const unitCost = new Prisma.Decimal('0.125');
+      mocks.tx.purOrder.findUnique.mockResolvedValue(receivedOrder({
+        lines: [{
+          ...receivedOrder().lines[0],
+          quantityReceived: d(2),
+          quantityBilled: d(1),
+          unitCost,
+          receiptLines: [{ quantityReceived: d(2), unitCost, accruedValue: d(0.25) }],
+          billLines: [{ total: d(0.13), clearedValue: d(clearedBefore) }],
+        }],
+      }));
+      await service.create(
+        'org-1',
+        {
+          vendorId: 'vendor-1',
+          orderId: 'po-1',
+          billNumber: 'B-102',
+          dueDate: new Date('2099-01-31'),
+          lines: [{ orderLineId: 'order-line-1', quantity: 1, unitCost: 0.125 }],
+        },
+        'actor-1'
+      );
+      return integrationMocks.postJournal.mock.calls[0][1].lines
+        .map((line: { accountId: string; debit?: Prisma.Decimal; credit?: Prisma.Decimal }) =>
+          [line.accountId, line.debit?.toFixed(2) ?? null, line.credit?.toFixed(2) ?? null]);
+    };
+
+    it.each([
+      // The other unit's bill cleared 0.13, or 0.12 when an earlier bill had been cancelled.
+      [0.13, '0.12', ['rounding-account', '0.01', null]],
+      [0.12, '0.13', null],
+    ])('takes out exactly what the other bills left when they cleared %d', async (before, cleared, rounding) => {
+      const lines = await billLastUnit(before);
+
+      expect(lines).toEqual([
+        ['grni-account', cleared, null],
+        ...(rounding ? [rounding] : []),
+        ['tax-account', '0.00', null],
+        ['payables-account', null, '0.13'],
+      ]);
+      expect(mocks.tx.purBill.create.mock.calls[0][0].data.lines.create)
+        .toMatchObject([{ total: 0.13, clearedValue: Number(cleared) }]);
+    });
+
+    it('gives back a cent that earlier bills took out too much', async () => {
+      expect(await billLastUnit(0.26)).toEqual([
+        ['grni-account', null, '0.01'],
+        ['rounding-account', '0.14', null],
+        ['tax-account', '0.00', null],
+        ['payables-account', null, '0.13'],
+      ]);
+    });
   });
 
   it('matches received PO quantities and clears GRNI into AP', async () => {

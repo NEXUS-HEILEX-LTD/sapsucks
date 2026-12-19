@@ -577,18 +577,29 @@ describe('clearing optional master data', () => {
   it('clears the emptied details and address of a vendor', async () => {
     const vendor = {
       id: 'vendor-1', code: 'ACME', name: 'Acme Supply', email: 'ap@acme.test', phone: '+1 555 0101', taxId: 'V-1',
-      paymentTerms: 'Net 30', isActive: true, address: { street: '9 Mill Ln', city: 'Dayton', state: 'OH', zip: '45402', country: 'US' },
+      paymentTerms: 'Net 30', notes: 'Call before ordering', isActive: true, address: { street: '9 Mill Ln', city: 'Dayton', state: 'OH', zip: '45402', country: 'US' },
     };
     serve({ 'purchasing.vendors.list': page([vendor]), 'purchasing.vendors.getById': vendor });
     const { container } = render(<ResourcePage config={resourceConfigs.vendors} />);
     fireEvent.click(screen.getByRole('button', { name: 'View' }));
     fireEvent.click(screen.getByRole('button', { name: 'Edit vendor' }));
 
-    empty(container, ['email', 'phone', 'taxId', 'paymentTerms', ...addressParts('address')]);
+    expect((container.querySelector('#resource-notes') as HTMLTextAreaElement).value).toBe('Call before ordering');
+    empty(container, ['email', 'phone', 'taxId', 'paymentTerms', 'notes', ...addressParts('address')]);
 
     expect(await saved(container)).toEqual(['purchasing.vendors.update', {
-      id: 'vendor-1', name: 'Acme Supply', email: null, phone: null, taxId: null, paymentTerms: null, isActive: true, address: null,
+      id: 'vendor-1', name: 'Acme Supply', email: null, phone: null, taxId: null, paymentTerms: null, isActive: true, address: null, notes: null,
     }]);
+  });
+
+  it('saves the internal notes of a new vendor', async () => {
+    const { container } = render(<ResourcePage config={resourceConfigs.vendors} />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'New vendor' })[0]);
+    pick(container, '#resource-code', 'SUP');
+    pick(container, '#resource-name', 'Supply Co.');
+    pick(container, '#resource-notes', 'Call before ordering');
+
+    expect(await saved(container)).toEqual(['purchasing.vendors.create', expect.objectContaining({ code: 'SUP', notes: 'Call before ordering' })]);
   });
 
   it('clears the emptied address of a warehouse', async () => {

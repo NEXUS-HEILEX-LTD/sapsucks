@@ -324,6 +324,7 @@ export const resourceConfigs = {
       { name: 'paymentTerms', label: 'Payment terms', placeholder: 'Net 30', defaultValue: 'Net 30', nullable: true },
       { name: 'isActive', label: 'Active', kind: 'boolean', defaultValue: true, updateOnly: true },
       ...addressFields('address'),
+      { name: 'notes', label: 'Internal notes', kind: 'textarea', fullWidth: true, nullable: true },
     ],
     columns: [
       { key: 'code', label: 'Code' },

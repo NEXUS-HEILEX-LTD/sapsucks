@@ -97,6 +97,11 @@ connection busy until it is downloaded, for 30 minutes at most, and each
 application process runs two at a time. The audit log records every one as
 `EXPORT`.
 
+The owner can close the organization in the same place, after confirming the
+password and typing its name. That signs everyone out at once and blocks
+sign-in, owner recovery and exports. Nothing is deleted, the users' email
+addresses stay taken, and `pnpm org:reopen` undoes it.
+
 ## Database deployment
 
 Never use `prisma db push` in production. Back up the database, review the SQL

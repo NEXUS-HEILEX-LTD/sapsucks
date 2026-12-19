@@ -40,6 +40,9 @@ same environment.
   for a new organization while `REGISTRATION_MODE` is `invite`. A wrong, used or
   expired code and one meant for another address all get the same answer. When
   someone reports that their code does not work, create a new one.
+- `pnpm org:reopen [slug]` opens an organization that its owner closed. Without
+  a slug it lists the closed ones. Check that the request comes from an owner:
+  the audit log has the closing as `CLOSE` and the reopening as `REOPEN`.
 
 ## Triage
 

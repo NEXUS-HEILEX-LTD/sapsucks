@@ -23,6 +23,7 @@
     "db:studio": "prisma studio",
     "db:seed": "tsx prisma/seed.ts",
     "invite:create": "tsx src/cli/main.ts invite:create",
+    "org:reopen": "tsx src/cli/main.ts org:reopen",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:run": "vitest run",

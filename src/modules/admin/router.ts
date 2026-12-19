@@ -1,11 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
-import { anyPermissionProcedure, createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
+import { anyPermissionProcedure, createTRPCRouter, permissionProcedure, protectedProcedure } from '@/server/trpc/trpc';
+import { enforceRateLimit } from '@/server/trpc/rate-limit';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
 import { writeAudit } from '@/shared/db/erp';
+import { clearRefreshCookie } from '@/core/auth/cookies';
 import { passwordStrengthError } from '@/core/auth/password';
+import { closeOrganization } from './organization-closing';
 import { AdminUserService, isSupportedPermission } from './user-service';
 import { isValidTimeZone } from '@/shared/business-date';
 import { configuredDefault, syncDefaultFlags, type DefaultKey } from '@/shared/db/organization-defaults';
@@ -342,6 +345,17 @@ const organizationRouter = createTRPCRouter({
         }
         throw error;
       }
+    }),
+  close: protectedProcedure
+    .input(z.object({
+      currentPassword: z.string().min(1, 'Current password is required').max(128),
+      organizationName: z.string().max(200),
+    }).strict())
+    .mutation(async ({ ctx, input }) => {
+      enforceRateLimit(ctx, 'close-organization', { limit: 10, windowMs: 15 * 60_000 }, ctx.user.id);
+      await closeOrganization(ctx.user, input, ctx);
+      ctx.responseHeaders?.append('set-cookie', clearRefreshCookie());
+      return { success: true };
     }),
 });
 

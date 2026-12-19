@@ -2,6 +2,7 @@ import { AuthConfigurationError } from '@/core/auth/jwt';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/errors';
 import { createInviteCommand } from './invite-create';
+import { reopenOrganizationCommand } from './org-reopen';
 import { UsageError, type Terminal } from './terminal';
 
 /*
@@ -10,6 +11,7 @@ import { UsageError, type Terminal } from './terminal';
  */
 const commands: Record<string, (args: string[], terminal: Terminal) => Promise<void>> = {
   'invite:create': createInviteCommand,
+  'org:reopen': reopenOrganizationCommand,
 };
 
 const terminal: Terminal = {

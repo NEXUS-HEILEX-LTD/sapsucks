@@ -330,6 +330,14 @@ describe('auth router', () => {
     ).rejects.toThrow('Invalid email or password');
   });
 
+  it('passes on that the organization is closed', async () => {
+    mockLogin.mockRejectedValue(new AuthError('This organization is closed.', 'ORGANIZATION_CLOSED'));
+
+    await expect(
+      createCaller(context()).auth.login({ email: 'test@example.com', password: 'a long secure password' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'This organization is closed.' });
+  });
+
   it('logs out the cookie session family and clears the cookie', async () => {
     mockLogout.mockResolvedValue(undefined);
     const ctx = context({

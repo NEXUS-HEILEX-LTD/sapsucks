@@ -58,6 +58,7 @@ const user = {
   isActive: true,
   deletedAt: null,
   mustChangePassword: false,
+  org: { closedAt: null },
 };
 
 describe('AuthService', () => {
@@ -268,6 +269,19 @@ describe('AuthService', () => {
     expect(db.refreshToken.create).not.toHaveBeenCalled();
   });
 
+  it('tells only someone with the right password that their organization is closed', async () => {
+    vi.mocked(db.user.findUnique).mockResolvedValue({ ...user, org: { closedAt: new Date() } } as any);
+    vi.mocked(verifyPassword).mockResolvedValueOnce(false);
+    await expect(service.login({ email: user.email, password: 'guess' })).rejects.toMatchObject({ code: 'INVALID_CREDENTIALS' });
+
+    await expect(service.login({ email: user.email, password: strongPassword })).rejects.toMatchObject({
+      code: 'ORGANIZATION_CLOSED',
+      message: expect.stringContaining('ask whoever runs this site to reopen it'),
+    });
+    expect(db.user.update).not.toHaveBeenCalled();
+    expect(db.refreshToken.create).not.toHaveBeenCalled();
+  });
+
   it('atomically rotates a live token within the same family', async () => {
     const record = {
       id: 'refresh-1',
@@ -283,10 +297,9 @@ describe('AuthService', () => {
 
     const result = await service.refreshTokens('old-refresh-token');
 
-    expect(db.refreshToken.findUnique).toHaveBeenCalledWith({
+    expect(db.refreshToken.findUnique).toHaveBeenCalledWith(expect.objectContaining({
       where: { tokenHash: hashRefreshToken('old-refresh-token') },
-      include: { user: true },
-    });
+    }));
     expect(db.refreshToken.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ id: record.id, revokedAt: null }),
@@ -303,14 +316,17 @@ describe('AuthService', () => {
     expect(result.refreshToken).not.toBe('old-refresh-token');
   });
 
-  it('revokes the family and refuses refresh for a deactivated user', async () => {
+  it.each([
+    ['a deactivated user', { isActive: false }],
+    ['a closed organization', { org: { closedAt: new Date() } }],
+  ])('revokes the family and refuses refresh for %s', async (_who, state) => {
     vi.mocked(db.refreshToken.findUnique).mockResolvedValue({
       id: 'refresh-1',
       userId: user.id,
       family: 'family-1',
       expiresAt: new Date(Date.now() + 60_000),
       revokedAt: null,
-      user: { ...user, isActive: false },
+      user: { ...user, ...state },
     } as any);
     vi.mocked(db.refreshToken.updateMany).mockResolvedValue({ count: 1 });
 
@@ -500,6 +516,22 @@ describe('AuthService', () => {
       code: 'INVALID_RECOVERY_CODE',
       message: 'Invalid email or recovery code',
     });
+    expect(db.organization.updateMany).not.toHaveBeenCalled();
+    expect(db.user.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps the recovery code of a closed organization for when it is open again', async () => {
+    const recoveryCode = generateOwnerRecoveryCode();
+    vi.mocked(db.user.findUnique).mockResolvedValue({
+      ...user,
+      org: { closedAt: new Date(), ownerRecoveryCodeHash: hashOwnerRecoveryCode(recoveryCode) },
+    } as any);
+    const recover = (code: string) => service.recoverOwner({
+      email: user.email, recoveryCode: code, newPassword: 'ReplacementPassword456!',
+    });
+
+    await expect(recover(generateOwnerRecoveryCode())).rejects.toMatchObject({ code: 'INVALID_RECOVERY_CODE' });
+    await expect(recover(recoveryCode)).rejects.toMatchObject({ code: 'ORGANIZATION_CLOSED' });
     expect(db.organization.updateMany).not.toHaveBeenCalled();
     expect(db.user.update).not.toHaveBeenCalled();
   });

@@ -22,7 +22,9 @@ export function LoginForm({ registration }: { registration: RegistrationMode }) 
       ? 'Owner password recovered. Sign in with your new password.'
       : parameters.get('passwordChanged') === '1'
         ? 'Password updated. Sign in again with your new password.'
-        : '';
+        : parameters.get('closed') === '1'
+          ? 'Your organization is closed and everyone is signed out. Whoever runs this site can reopen it.'
+          : '';
     if (message) {
       const timeout = window.setTimeout(
         () => setNotice(message),

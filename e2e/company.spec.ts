@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { signUpPath } from './invite';
 
 /**
  * One company's first day, through the real UI: sign up, buy stock, sell some of it, get paid, read
- * the reports, then lose the password and recover the account. Screenshots of every screen land in
- * test-results/screens so people can look at them.
+ * the reports, then lose the password and recover the account, and in the end take the data along
+ * and close the organization. Screenshots of every screen land in test-results/screens so people
+ * can look at them.
  */
 
 const run = randomUUID().slice(0, 8);
@@ -64,8 +66,10 @@ test('a company signs up, trades, reports and recovers its account', async ({ pa
   const problems: string[] = [];
   page.on('pageerror', (error) => problems.push(`page error: ${error.message}`));
   page.on('console', (message) => {
-    // A browser logs every 401 as an error; asking for a session while signed out is expected.
-    if (message.type() === 'error' && !/status of 401/.test(message.text())) problems.push(`console: ${message.text()}`);
+    // A browser logs every refused request as an error. Asking for a session while signed out and
+    // signing in to a closed organization are expected.
+    const expected = /status of 401/.test(message.text()) || message.location().url.includes('/auth.login');
+    if (message.type() === 'error' && !expected) problems.push(`console: ${message.text()}`);
   });
   page.on('dialog', (dialog) => dialog.accept(dialog.type() === 'prompt' ? 'Browser test' : undefined));
   let recoveryCode = '';
@@ -277,6 +281,32 @@ test('a company signs up, trades, reports and recovers its account', async ({ pa
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByRole('alert').filter({ hasText: 'Invalid email or password' })).toBeVisible();
     await signIn(page, owner.next);
+  });
+
+  await test.step('export everything, close the organization and find it closed', async () => {
+    await page.goto('/administration/organization');
+    const downloaded = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download export' }).click();
+    const file = await downloaded;
+    expect(file.suggestedFilename()).toMatch(/^sapsucks-brightline-supply-.+\.json$/);
+    const { tables } = JSON.parse(await readFile(await file.path(), 'utf8'));
+    expect(tables.SalesCustomer).toEqual([expect.objectContaining({ name: 'Harbor Hotel' })]);
+    expect(tables.SalesInvoice).toEqual([expect.objectContaining({ total: '82.5', status: 'PAID' })]);
+    await expect(page.getByText('The export is complete')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Close organization…' }).click();
+    await page.getByLabel('Type “Brightline Supply” to confirm').fill('Brightline Supply');
+    await page.getByLabel('Your password').fill(owner.next);
+    await shot(page, '13-close-organization');
+    await page.getByRole('button', { name: 'Close it and sign everyone out' }).click();
+    await expect(page).toHaveURL(/\/login\?closed=1$/);
+    await expect(page.getByText('Your organization is closed and everyone is signed out.')).toBeVisible();
+
+    await page.locator('#email').fill(owner.email);
+    await page.locator('#password').fill(owner.next);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'This organization is closed' })).toBeVisible();
+    await shot(page, '14-organization-closed');
   });
 
   expect(problems).toEqual([]);

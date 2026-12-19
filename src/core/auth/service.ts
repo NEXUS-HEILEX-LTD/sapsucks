@@ -30,6 +30,7 @@ export type AuthErrorCode =
   | 'INVALID_REFRESH_TOKEN'
   | 'INVALID_RECOVERY_CODE'
   | 'INVALID_CURRENT_PASSWORD'
+  | 'ORGANIZATION_CLOSED'
   | 'OWNER_RECOVERY_UNAVAILABLE'
   | 'PASSWORD_REUSE'
   | 'REGISTRATION_CLOSED'
@@ -187,6 +188,14 @@ function invalidInvite(): AuthError {
   );
 }
 
+/** Only for someone who has proved who they are: strangers must not learn this. */
+function organizationClosed(): AuthError {
+  return new AuthError(
+    'This organization is closed, so nobody can sign in to it. Its data is kept. To use it again, ask whoever runs this site to reopen it.',
+    'ORGANIZATION_CLOSED'
+  );
+}
+
 function isUniqueConstraintError(error: unknown): boolean {
   return (
     typeof error === 'object' &&
@@ -315,6 +324,7 @@ export class AuthService {
         deletedAt: true,
         org: {
           select: {
+            closedAt: true,
             ownerRecoveryCodeHash: true,
           },
         },
@@ -337,6 +347,7 @@ export class AuthService {
         'INVALID_RECOVERY_CODE'
       );
     }
+    if (candidate.org.closedAt) throw organizationClosed();
 
     if (
       candidate.passwordHash &&
@@ -539,6 +550,7 @@ export class AuthService {
     validateAuthConfiguration();
     const user = await db.user.findUnique({
       where: { email: normalizeEmail(input.email) },
+      include: { org: { select: { closedAt: true } } },
     });
 
     // Always check a password, so that the time taken does not reveal whether the address has an
@@ -550,6 +562,8 @@ export class AuthService {
         'INVALID_CREDENTIALS'
       );
     }
+
+    if (user.org.closedAt) throw organizationClosed();
 
     await db.user.update({
       where: { id: user.id },
@@ -564,7 +578,7 @@ export class AuthService {
     const tokenHash = hashRefreshToken(token);
     const record = await db.refreshToken.findUnique({
       where: { tokenHash },
-      include: { user: true },
+      include: { user: { include: { org: { select: { closedAt: true } } } } },
     });
 
     if (!record) {
@@ -585,7 +599,8 @@ export class AuthService {
     if (
       record.expiresAt <= now ||
       !record.user.isActive ||
-      record.user.deletedAt !== null
+      record.user.deletedAt !== null ||
+      record.user.org.closedAt !== null
     ) {
       await this.revokeFamily(record.userId, record.family, now);
       throw new AuthError(

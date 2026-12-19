@@ -58,7 +58,7 @@ describe('createContext', () => {
         family: 'family-1',
         revokedAt: null,
         expiresAt: { gt: expect.any(Date) },
-        user: { is: { isActive: true, deletedAt: null } },
+        user: { is: { isActive: true, deletedAt: null, org: { is: { closedAt: null } } } },
       },
       select: {
         user: {

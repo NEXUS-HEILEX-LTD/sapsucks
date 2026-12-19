@@ -45,7 +45,8 @@ export async function createContext(
       family: payload.sid,
       revokedAt: null,
       expiresAt: { gt: new Date() },
-      user: { is: { isActive: true, deletedAt: null } },
+      // Closing an organization revokes its sessions; this also covers a sign-in at that moment.
+      user: { is: { isActive: true, deletedAt: null, org: { is: { closedAt: null } } } },
     },
     select: {
       user: {

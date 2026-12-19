@@ -94,7 +94,11 @@ function authError(error: AuthError, registration = false): TRPCError {
     return new TRPCError({ code: 'CONFLICT', message: error.message });
   }
 
-  if (error.code === 'INVALID_INVITE' || error.code === 'REGISTRATION_CLOSED') {
+  if (
+    error.code === 'INVALID_INVITE' ||
+    error.code === 'ORGANIZATION_CLOSED' ||
+    error.code === 'REGISTRATION_CLOSED'
+  ) {
     return new TRPCError({ code: 'FORBIDDEN', message: error.message });
   }
 

@@ -2,10 +2,23 @@
  * @vitest-environment jsdom
  */
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearClientAccessToken, setClientAccessToken } from '@/core/auth/client-session';
+import { queryResult } from '@/test/trpc-mock';
+
+const trpcCalls = vi.hoisted(() => ({ query: vi.fn(), mutate: vi.fn() }));
+vi.mock('@/lib/trpc/client', async () => ({
+  trpc: (await import('@/test/trpc-mock')).createTrpcProxy(trpcCalls),
+}));
+
 import { OrganizationDataSection } from './organization-data-section';
+
+const organization = queryResult({ name: 'Acme & Söhne' });
+beforeEach(() => {
+  trpcCalls.query.mockReset().mockReturnValue(organization);
+  trpcCalls.mutate.mockReset().mockResolvedValue({ success: true });
+});
 
 describe('exporting the organization', () => {
   const request = vi.fn();
@@ -73,5 +86,51 @@ describe('exporting the organization', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('broke off before it was complete');
     expect(saved).toEqual([]);
     expect(screen.getByRole('button', { name: 'Download export' })).toBeDefined();
+  });
+});
+
+describe('closing the organization', () => {
+  const closingForm = () => {
+    render(<OrganizationDataSection />);
+    fireEvent.click(screen.getByRole('button', { name: 'Close organization…' }));
+    fireEvent.change(screen.getByLabelText('Type “Acme & Söhne” to confirm'), { target: { value: 'Acme & Söhne' } });
+    fireEvent.change(screen.getByLabelText('Your password'), { target: { value: 'my password' } });
+    return screen.getByRole('button', { name: 'Close it and sign everyone out' });
+  };
+
+  it('asks for the name and password before it sends anything', async () => {
+    const submit = closingForm();
+    expect(trpcCalls.mutate).not.toHaveBeenCalled();
+
+    trpcCalls.mutate.mockRejectedValue(new Error('Current password is incorrect'));
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalledWith('admin.organization.close', {
+      organizationName: 'Acme & Söhne',
+      currentPassword: 'my password',
+    }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Current password is incorrect');
+  });
+
+  it('leaves the workspace once it is closed', async () => {
+    const replace = vi.fn();
+    vi.stubGlobal('location', { replace });
+    try {
+      fireEvent.click(closingForm());
+      await waitFor(() => expect(replace).toHaveBeenCalledWith('/login?closed=1'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('forgets what was typed when cancelled', () => {
+    closingForm();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByLabelText('Your password')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Close organization…' }));
+
+    expect((screen.getByLabelText('Your password') as HTMLInputElement).value).toBe('');
+    expect(trpcCalls.mutate).not.toHaveBeenCalled();
   });
 });

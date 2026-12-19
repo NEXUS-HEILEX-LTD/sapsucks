@@ -88,6 +88,16 @@ function isDuplicateReference(error: unknown): boolean {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
 }
 
+/**
+ * Journals of business documents, and the reversals of such journals, are reversed through the
+ * document. A manual journal is reversed here, and so is its reversal.
+ */
+function reversedThroughDocument(journal: { referenceType: string | null; reversalOf: { referenceType: string | null } | null }) {
+  const ofDocument = (type?: string | null) =>
+    Boolean(type) && type !== 'JOURNAL_REVERSAL' && SYSTEM_REFERENCE_TYPES.has(type!);
+  return ofDocument(journal.referenceType) || ofDocument(journal.reversalOf?.referenceType);
+}
+
 const duplicateReferenceError = () =>
   new DomainError('Another journal already uses this reference type and reference ID', 'CONFLICT');
 
@@ -243,7 +253,11 @@ export class JournalEntryService {
     const [data, total] = await Promise.all([
       db.finJournal.findMany({
         where,
-        include: { creator: { select: { id: true, name: true } }, _count: { select: { lines: true } } },
+        include: {
+          creator: { select: { id: true, name: true } },
+          reversalOf: { select: { journalNumber: true, referenceType: true } },
+          _count: { select: { lines: true } },
+        },
         orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
         skip: (options.page - 1) * options.pageSize,
         take: options.pageSize,
@@ -251,7 +265,10 @@ export class JournalEntryService {
       db.finJournal.count({ where }),
     ]);
     return {
-      data,
+      data: data.map((journal) => ({
+        ...journal,
+        reversible: journal.status === 'POSTED' && !reversedThroughDocument(journal),
+      })),
       total,
       page: options.page,
       pageSize: options.pageSize,
@@ -316,11 +333,7 @@ export class JournalEntryService {
         },
       });
       if (!journal) throw new DomainError('Journal not found', 'NOT_FOUND');
-      // Journals of business documents (and their reversals) are reversed through the documents;
-      // the reversal of a manual journal may itself be reversed here.
-      const workflowOwned = (type?: string | null) =>
-        Boolean(type) && type !== 'JOURNAL_REVERSAL' && SYSTEM_REFERENCE_TYPES.has(type!);
-      if (workflowOwned(journal.referenceType) || workflowOwned(journal.reversalOf?.referenceType)) {
+      if (reversedThroughDocument(journal)) {
         throw new DomainError(
           'This journal must be reversed through its originating workflow',
           'CONFLICT'

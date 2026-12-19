@@ -46,6 +46,24 @@ describe('JournalEntryService', () => {
     vi.clearAllMocks();
   });
 
+  it('says which listed journals can be reversed by hand', async () => {
+    const journal = (id: string, fields: object) => ({ id, status: 'POSTED', referenceType: null, reversalOf: null, ...fields });
+    vi.mocked(db.finJournal.findMany).mockResolvedValue([
+      journal('manual', {}),
+      journal('own reference', { referenceType: 'LEASE' }),
+      journal('reversal of manual', { referenceType: 'JOURNAL_REVERSAL', reversalOf: { referenceType: null } }),
+      journal('draft', { status: 'DRAFT' }),
+      journal('already reversed', { status: 'REVERSED' }),
+      journal('invoice', { referenceType: 'SALES_INVOICE' }),
+      journal('reversal of invoice', { referenceType: 'JOURNAL_REVERSAL', reversalOf: { referenceType: 'SALES_INVOICE' } }),
+    ] as never);
+    vi.mocked(db.finJournal.count).mockResolvedValue(7);
+
+    const { data } = await service.list(orgId, { page: 1, pageSize: 20 });
+
+    expect(data.filter((row) => row.reversible).map((row) => row.id)).toEqual(['manual', 'own reference', 'reversal of manual']);
+  });
+
   it('delegates draft creation to the canonical posting engine', async () => {
     const date = new Date('2026-08-27T00:00:00.000Z');
     const input = {

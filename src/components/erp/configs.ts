@@ -512,7 +512,7 @@ export const resourceConfigs = {
     rowActions: [
       { label: 'Post', procedure: 'finance.journalEntries.post', input: (row) => ({ id: row.id }), visible: (row) => row.status === 'DRAFT', tone: 'positive', confirm: 'Post this journal entry? Posted entries cannot be edited.' },
       { label: 'Delete', procedure: 'finance.journalEntries.delete', input: (row) => ({ id: row.id }), visible: (row) => row.status === 'DRAFT', tone: 'danger', confirm: 'Delete this draft journal entry? This cannot be undone.' },
-      { label: 'Reverse', procedure: 'finance.journalEntries.reverse', input: (row) => ({ id: row.id }), visible: (row) => row.status === 'POSTED', tone: 'danger', confirm: 'Reverse this posted journal entry?', prompt: 'Reason for reversing this journal:' },
+      { label: 'Reverse', procedure: 'finance.journalEntries.reverse', input: (row) => ({ id: row.id }), visible: (row) => row.reversible === true, tone: 'danger', confirm: 'Reverse this posted journal entry?', prompt: 'Reason for reversing this journal:' },
     ],
   },
   receivables: {

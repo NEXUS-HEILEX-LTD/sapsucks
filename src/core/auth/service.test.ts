@@ -160,18 +160,24 @@ describe('AuthService', () => {
     expect(result.user.mustChangePassword).toBe(false);
   });
 
-  it('rejects invalid, inactive, deleted, and passwordless users generically', async () => {
-    vi.mocked(db.user.findUnique).mockResolvedValue({
-      ...user,
-      isActive: false,
-    } as any);
+  it.each([
+    { who: 'an unknown address', found: null, storedHash: undefined, matches: false },
+    { who: 'a wrong password', found: user, storedHash: user.passwordHash, matches: false },
+    { who: 'an inactive user', found: { ...user, isActive: false }, storedHash: user.passwordHash, matches: true },
+    { who: 'a deleted user', found: { ...user, deletedAt: new Date() }, storedHash: user.passwordHash, matches: true },
+    { who: 'a user without a password', found: { ...user, passwordHash: null }, storedHash: null, matches: false },
+  ])('refuses $who with the same answer, after the same password check', async ({ found, storedHash, matches }) => {
+    vi.mocked(db.user.findUnique).mockResolvedValue(found as any);
+    vi.mocked(verifyPassword).mockResolvedValue(matches);
 
     await expect(
-      service.login({ email: user.email, password: 'wrong' })
+      service.login({ email: user.email, password: 'guess' })
     ).rejects.toMatchObject({
       code: 'INVALID_CREDENTIALS',
       message: 'Invalid email or password',
     });
+    expect(verifyPassword).toHaveBeenCalledTimes(1);
+    expect(verifyPassword).toHaveBeenCalledWith('guess', storedHash);
     expect(db.refreshToken.create).not.toHaveBeenCalled();
   });
 

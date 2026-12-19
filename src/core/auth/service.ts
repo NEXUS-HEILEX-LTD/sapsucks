@@ -505,13 +505,10 @@ export class AuthService {
       where: { email: normalizeEmail(input.email) },
     });
 
-    if (
-      !user ||
-      !user.isActive ||
-      user.deletedAt !== null ||
-      !user.passwordHash ||
-      !(await verifyPassword(input.password, user.passwordHash))
-    ) {
+    // Always check a password, so that the time taken does not reveal whether the address has an
+    // account.
+    const validPassword = await verifyPassword(input.password, user?.passwordHash);
+    if (!user || !user.isActive || user.deletedAt !== null || !validPassword) {
       throw new AuthError(
         'Invalid email or password',
         'INVALID_CREDENTIALS'

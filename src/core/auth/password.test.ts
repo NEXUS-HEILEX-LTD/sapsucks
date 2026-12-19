@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import bcrypt from 'bcryptjs';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
   generateTemporaryPassword,
   hashPassword,
@@ -8,6 +9,8 @@ import {
 } from './password';
 
 describe('password', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   describe('hashPassword', () => {
     it('returns a hash different from the original password', async () => {
       const password = 'mySecurePassword123';
@@ -51,6 +54,41 @@ describe('password', () => {
       const result = await verifyPassword('', hash);
 
       expect(result).toBe(false);
+    });
+
+    it.each([null, undefined])('does the same work and fails when the stored hash is %s', async (hash) => {
+      const compare = vi.spyOn(bcrypt, 'compare');
+
+      expect(await verifyPassword('mySecurePassword123', hash)).toBe(false);
+
+      expect(compare).toHaveBeenCalledTimes(1);
+      const comparedWith = String(compare.mock.calls[0][1]);
+      expect(comparedWith).toHaveLength(60);
+      expect(bcrypt.getRounds(comparedWith)).toBe(bcrypt.getRounds(await hashPassword('another')));
+    });
+
+    it('checks one password at a time, so a burst does not stall other requests', async () => {
+      const finish: Array<(matches: boolean) => void> = [];
+      const fail: Array<(error: Error) => void> = [];
+      const compare = vi.spyOn(bcrypt, 'compare').mockImplementation((() =>
+        new Promise<boolean>((resolve, reject) => {
+          finish.push(resolve);
+          fail.push(reject);
+        })) as never);
+
+      const checks = [verifyPassword('a', 'hash'), verifyPassword('b', 'hash'), verifyPassword('c', 'hash')];
+      const outcomes = Promise.allSettled(checks);
+      await vi.waitFor(() => expect(compare).toHaveBeenCalledTimes(1));
+
+      // A check that fails lets the next one run.
+      fail[0](new Error('broken hash'));
+      await vi.waitFor(() => expect(compare).toHaveBeenCalledTimes(2));
+      finish[1](true);
+      await vi.waitFor(() => expect(compare).toHaveBeenCalledTimes(3));
+      finish[2](false);
+
+      expect((await outcomes).map((outcome) => (outcome.status === 'fulfilled' ? outcome.value : 'failed')))
+        .toEqual(['failed', true, false]);
     });
   });
 

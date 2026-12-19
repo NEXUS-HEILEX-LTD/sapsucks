@@ -5,6 +5,8 @@ const SALT_ROUNDS = 12;
 export const PASSWORD_MIN_LENGTH = 12;
 export const PASSWORD_MAX_LENGTH = 128;
 const BCRYPT_MAX_BYTES = 72;
+/** The hash of a random password nobody kept, with the same cost as the hashes made here. */
+const DECOY_HASH = '$2b$12$TYQvgK95l4Dxm59fvUYwFue22hH2qHs8hkiuc8mArLJkiELek6orS';
 
 const TEMPORARY_PASSWORD_GROUPS = [
   'ABCDEFGHJKLMNPQRSTUVWXYZ',
@@ -64,13 +66,31 @@ export function generateTemporaryPassword(length = 20): string {
   return characters.join('');
 }
 
-export async function hashPassword(password: string): Promise<string> {
-  return bcrypt.hash(password, SALT_ROUNDS);
+let previousWork: Promise<unknown> = Promise.resolve();
+
+/**
+ * Hashing keeps the JavaScript thread busy for a quarter of a second. Run side by side, a burst of
+ * sign-in attempts would hold up every other request until all of them are done; one at a time,
+ * they finish just as soon and other requests are served in between.
+ */
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const result = previousWork.then(work);
+  previousWork = result.catch(() => undefined);
+  return result;
 }
 
+export async function hashPassword(password: string): Promise<string> {
+  return inTurn(() => bcrypt.hash(password, SALT_ROUNDS));
+}
+
+/**
+ * Without a stored hash (an unknown email address, or an account that has no password) this does
+ * the same work and fails, so the time it takes does not tell the two apart.
+ */
 export async function verifyPassword(
   password: string,
-  hash: string
+  hash: string | null | undefined
 ): Promise<boolean> {
-  return bcrypt.compare(password, hash);
+  const matches = await inTurn(() => bcrypt.compare(password, hash ?? DECOY_HASH));
+  return matches && typeof hash === 'string';
 }

@@ -1,157 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Prisma, PrismaClient } from '@prisma/client';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { Prisma } from '@prisma/client';
+import { afterAll, describe, expect, it } from 'vitest';
 import { db } from '@/shared/db/client';
 import { businessDate } from '@/shared/business-date';
-import { appRouter } from '@/server/trpc/root';
-import { createCallerFactory, type Context } from '@/server/trpc/trpc';
+import {
+  createCaller,
+  createdOrganizationIds,
+  databaseAvailable,
+  expectBalancedJournals,
+  interleaveAfterFirstRead,
+  numeric,
+  requestContext,
+  removeCreatedOrganizations,
+} from './support';
 
-const createCaller = createCallerFactory(appRouter);
-const createdOrganizationIds = new Set<string>();
-
-async function databaseIsAvailable(): Promise<boolean> {
-  if (!process.env.DATABASE_URL) return false;
-
-  const probe = new PrismaClient({ log: [] });
-
-  try {
-    await probe.$queryRaw`SELECT 1`;
-    return true;
-  } catch {
-    return false;
-  } finally {
-    await probe.$disconnect();
-  }
-}
-
-const databaseAvailable = await databaseIsAvailable();
-
-function requestContext(user: Context['user'] = null): Context {
-  return {
-    user,
-    clientIp: '127.0.0.1',
-    refreshToken: null,
-    requestId: `integration-${randomUUID()}`,
-    responseHeaders: new Headers(),
-    userAgent: 'vitest-postgresql-integration',
-  };
-}
-
-function numeric(value: unknown): number {
-  return Number(String(value));
-}
-
-type TransactionRunner = (arg: unknown, options?: unknown) => Promise<unknown>;
-
-/**
- * Runs `interleave` (another user's request, in its own transaction) right after the first
- * `findFirst` on `model` inside the next interactive transaction, before that transaction writes:
- * a deterministic version of a concurrent change landing between a read and the writes based on
- * it. Restore the returned spy when done.
- */
-function interleaveAfterFirstRead(model: 'finJournal' | 'salesOrder' | 'salesQuote', interleave: () => Promise<unknown>) {
-  const original = db.$transaction.bind(db) as unknown as TransactionRunner;
-  const spy = vi.spyOn(db, '$transaction');
-  spy.mockImplementationOnce(((callback: (tx: unknown) => Promise<unknown>, options?: unknown) =>
-    original(async (tx: unknown) => {
-      let pending = true;
-      const client = tx as Record<string | symbol, unknown>;
-      const wrapped = new Proxy(client, {
-        get(target, property) {
-          const value = Reflect.get(target, property);
-          if (property !== model) return typeof value === 'function' ? value.bind(target) : value;
-          const delegate = value as Record<string | symbol, unknown>;
-          return new Proxy(delegate, {
-            get(modelTarget, method) {
-              const member = Reflect.get(modelTarget, method);
-              if (typeof member !== 'function') return member;
-              if (method !== 'findFirst' || !pending) return member.bind(modelTarget);
-              return async (args: unknown) => {
-                const result = await member.call(modelTarget, args);
-                pending = false;
-                await interleave();
-                return result;
-              };
-            },
-          });
-        },
-      });
-      return callback(wrapped);
-    }, options)) as never);
-  return spy;
-}
-
-function expectBalancedJournals(
-  journals: Array<{
-    totalDebits: unknown;
-    totalCredits: unknown;
-    lines: Array<{ debit: unknown; credit: unknown }>;
-  }>
-): void {
-  expect(journals.length).toBeGreaterThan(0);
-
-  for (const journal of journals) {
-    const lineDebits = journal.lines.reduce(
-      (total, line) => total + numeric(line.debit),
-      0
-    );
-    const lineCredits = journal.lines.reduce(
-      (total, line) => total + numeric(line.credit),
-      0
-    );
-
-    expect(journal.lines.length).toBeGreaterThanOrEqual(2);
-    expect(lineDebits).toBeCloseTo(lineCredits, 4);
-    expect(numeric(journal.totalDebits)).toBeCloseTo(lineDebits, 4);
-    expect(numeric(journal.totalCredits)).toBeCloseTo(lineCredits, 4);
-  }
-}
-
-// Deleting an organization can't cascade through its data in one statement: tenant tables
-// reference each other with RESTRICT foreign keys (Prisma's default for required relations),
-// and PostgreSQL checks those while it is still cascading. So empty each tenant-scoped table
-// first, retrying a table on the next pass while rows that reference it still exist.
-async function deleteOrganizations(orgIds: string[]): Promise<void> {
-  const tables = db as unknown as Record<
-    string,
-    { deleteMany(args: { where: { orgId: { in: string[] } } }): Promise<unknown> }
-  >;
-  let pending = Prisma.dmmf.datamodel.models
-    .filter((model) => model.fields.some((field) => field.name === 'orgId'))
-    .map((model) => model.name.charAt(0).toLowerCase() + model.name.slice(1));
-
-  while (pending.length > 0) {
-    const blocked: string[] = [];
-    for (const table of pending) {
-      try {
-        await tables[table].deleteMany({ where: { orgId: { in: orgIds } } });
-      } catch (error) {
-        const restricted =
-          error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003';
-        if (!restricted) throw error;
-        blocked.push(table);
-      }
-    }
-    if (blocked.length === pending.length) {
-      throw new Error(`Integration cleanup is stuck on: ${blocked.join(', ')}`);
-    }
-    pending = blocked;
-  }
-
-  await db.organization.deleteMany({ where: { id: { in: orgIds } } });
-}
-
-afterAll(async () => {
-  try {
-    if (databaseAvailable && createdOrganizationIds.size > 0) {
-      await deleteOrganizations([...createdOrganizationIds]);
-    }
-  } finally {
-    await db.$disconnect();
-  }
-});
+afterAll(removeCreatedOrganizations);
 
 describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
   it('never exposes owner recovery fields through organization settings', async () => {

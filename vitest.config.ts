@@ -5,8 +5,28 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
     setupFiles: ['./src/test/setup.ts'],
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
+          exclude: ['src/integration/**'],
+        },
+      },
+      {
+        // These share one PostgreSQL database (DATABASE_URL), so their files run one at a time.
+        // Without a database they are skipped.
+        extends: true,
+        test: {
+          name: 'database',
+          include: ['src/integration/**/*.test.ts'],
+          maxWorkers: 1,
+          sequence: { groupOrder: 1 },
+        },
+      },
+    ],
     env: {
       JWT_SECRET: 'vitest-only-secret-with-at-least-32-characters',
       JWT_EXPIRES_IN: '15m',

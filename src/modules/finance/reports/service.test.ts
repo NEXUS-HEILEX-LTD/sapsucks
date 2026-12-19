@@ -54,7 +54,7 @@ describe('ReportsService', () => {
           ]) as never);
     const fromDate = new Date('2026-01-01');
     const toDate = new Date('2026-12-31');
-    const service = new ReportsService();
+    const service = new ReportsService(db);
 
     const result = await service.trialBalanceReport('org-a', { fromDate, toDate });
 
@@ -97,7 +97,7 @@ describe('ReportsService', () => {
       { accountId: 'revenue', ...sums(0, 100) },
     ] as never);
 
-    const result = await new ReportsService().trialBalanceReport('org-a', {});
+    const result = await new ReportsService(db).trialBalanceReport('org-a', {});
 
     expect(db.finJournalLine.groupBy).toHaveBeenCalledTimes(1);
     expect(result.rows).toEqual([
@@ -114,7 +114,7 @@ describe('ReportsService', () => {
     vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([{ accountId: 'cash', ...sums(125, 25) }] as never);
     const fromDate = new Date('2026-01-01');
 
-    const result = await new ReportsService().trialBalance('org-a', { fromDate });
+    const result = await new ReportsService(db).trialBalance('org-a', { fromDate });
 
     expect(db.finJournalLine.groupBy).toHaveBeenCalledTimes(1);
     expect(result.rows).toEqual([expect.objectContaining({ code: '1000', debit: 125, credit: 25, balance: 100 })]);
@@ -125,7 +125,7 @@ describe('ReportsService', () => {
       { id: 'cash', code: '1000', name: 'Cash', type: 'ASSET' },
     ] as never);
     vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([{ accountId: 'cash', ...sums(100, 100) }] as never);
-    const service = new ReportsService();
+    const service = new ReportsService(db);
 
     const result = await service.trialBalance('org-a', {});
 
@@ -145,7 +145,7 @@ describe('ReportsService', () => {
     vi.mocked(db.finJournalLine.aggregate).mockResolvedValue(sums(300, 100) as never);
     const fromDate = new Date('2026-11-01T00:00:00Z');
 
-    const result = await new ReportsService().generalLedger('org-a', 'cash', { fromDate });
+    const result = await new ReportsService(db).generalLedger('org-a', 'cash', { fromDate });
 
     expect(db.finJournalLine.aggregate).toHaveBeenCalledWith({
       where: {
@@ -161,7 +161,7 @@ describe('ReportsService', () => {
 
   it('returns null instead of leaking a general ledger account from another tenant', async () => {
     vi.mocked(db.finAccount.findFirst).mockResolvedValue(null);
-    const service = new ReportsService();
+    const service = new ReportsService(db);
 
     await expect(service.generalLedger('org-a', 'account-from-org-b', {})).resolves.toBeNull();
 
@@ -177,7 +177,7 @@ describe('ReportsService', () => {
       { id: 'line-1', debit: 100, credit: 0, journal: {} },
       { id: 'line-2', debit: 0, credit: 30, journal: {} },
     ]) as never);
-    const service = new ReportsService();
+    const service = new ReportsService(db);
 
     const result = await service.generalLedger('org-a', 'cash', {});
 
@@ -198,7 +198,7 @@ describe('ReportsService', () => {
       { id: 'original-line', debit: 100, credit: 0, journal: { status: 'REVERSED' } },
       { id: 'reversal-line', debit: 0, credit: 100, journal: { status: 'POSTED' } },
     ]) as never);
-    const service = new ReportsService();
+    const service = new ReportsService(db);
 
     const result = await service.generalLedger('org-a', 'cash', {});
 
@@ -214,7 +214,7 @@ describe('ReportsService', () => {
   });
 
   it('rolls current-period earnings into balance-sheet equity', async () => {
-    const service = new ReportsService();
+    const service = new ReportsService(db);
     vi.spyOn(service, 'trialBalance').mockResolvedValue(prismaDecimals({
       range: {},
       totalDebit: 0,
@@ -251,7 +251,7 @@ describe('ReportsService', () => {
       { id: 'revenue', code: '4000' },
       { id: 'tax', code: '2100' },
     ] as never);
-    const service = new ReportsService();
+    const service = new ReportsService(db);
 
     const result = await service.salesSummary('org-a', {});
 
@@ -279,7 +279,7 @@ describe('ReportsService', () => {
       { id: 'revenue', code: '4000' },
       { id: 'tax', code: '2100' },
     ] as never);
-    const service = new ReportsService();
+    const service = new ReportsService(db);
 
     const result = await service.salesSummary('org-a', {
       fromDate: new Date('2026-08-01'),
@@ -294,7 +294,7 @@ describe('ReportsService', () => {
       { id: 'stock-1', quantity: 3, product: { cost: 19.995 }, warehouse: {} },
       { id: 'stock-2', quantity: 2, product: { cost: 10 }, warehouse: {} },
     ]) as never);
-    const service = new ReportsService();
+    const service = new ReportsService(db);
 
     const result = await service.inventoryValuation('org-a');
 
@@ -311,7 +311,7 @@ describe('ReportsService', () => {
       { id: 'stock-2', quantity: 1, product: { cost: 0.005 }, warehouse: {} },
     ]) as never);
 
-    const result = await new ReportsService().inventoryValuation('org-a');
+    const result = await new ReportsService(db).inventoryValuation('org-a');
 
     // Reconciliation, the valuation adjustment and the dashboard all round the sum: 0.01, not 0.02.
     expect(result.rows.map((row) => row.value)).toEqual([0.005, 0.005]);
@@ -341,7 +341,7 @@ describe('ReportsService', () => {
     vi.mocked(db.purBill.findMany).mockResolvedValue(prismaDecimals([
       { id: 'bill-1', taxRate: 8, subtotal: 140, taxAmount: 11.2 },
     ]) as never);
-    const service = new ReportsService();
+    const service = new ReportsService(db);
 
     const result = await service.taxSummary('org-a', {});
 
@@ -376,7 +376,7 @@ describe('ReportsService', () => {
     vi.mocked(db.finJournalLine.aggregate)
       .mockResolvedValueOnce(sums(2400, 1500) as never)
       .mockResolvedValueOnce(sums(5000, 1000) as never);
-    const service = new ReportsService();
+    const service = new ReportsService(db);
 
     const result = await service.cashFlow('org-a', { fromDate: new Date('2026-11-01T00:00:00Z') });
 
@@ -429,7 +429,7 @@ describe('ReportsService', () => {
       stockValue: new Prisma.Decimal(200),
       difference: new Prisma.Decimal(0),
     });
-    const service = new ReportsService();
+    const service = new ReportsService(db);
 
     const result = await service.reconciliation('org-a');
 
@@ -461,7 +461,7 @@ describe('ReportsService', () => {
       difference: new Prisma.Decimal('0.01'),
     });
 
-    const result = await new ReportsService().reconciliation('org-a');
+    const result = await new ReportsService(db).reconciliation('org-a');
 
     expect(result.rows[0]).toMatchObject({ code: '1100', difference: 10, status: 'OUT_OF_BALANCE' });
     // Inventory reconciles with its posted values; valuation drift is reported, not a mismatch.
@@ -471,7 +471,7 @@ describe('ReportsService', () => {
   });
 
   it('splits earnings at the start of the fiscal year containing the balance-sheet date', async () => {
-    const service = new ReportsService();
+    const service = new ReportsService(db);
     const rows = (revenue: number, expense: number) => prismaDecimals({
       range: {},
       totalDebit: 0,

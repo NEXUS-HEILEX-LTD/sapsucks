@@ -44,14 +44,13 @@ export function numeric(value: unknown): number {
 }
 
 type TransactionRunner = (arg: unknown, options?: unknown) => Promise<unknown>;
+type ModelName = Uncapitalize<Prisma.ModelName>;
 
 /**
- * Runs `interleave` (another user's request, in its own transaction) right after the first
- * `findFirst` on `model` inside an interactive transaction, before that transaction writes: a
- * deterministic version of a concurrent change landing between a read and the writes based on it.
- * Transactions that don't read the model run unchanged. Restore the returned spy when done.
+ * Hands the first `model.method` call inside an interactive transaction to `around`, which makes the
+ * call itself. Transactions without such a call run unchanged. Restore the returned spy when done.
  */
-export function interleaveAfterFirstRead(model: Uncapitalize<Prisma.ModelName>, interleave: () => Promise<unknown>) {
+function aroundFirstCall(model: ModelName, method: string, around: (call: () => Promise<unknown>) => Promise<unknown>) {
   const original = db.$transaction.bind(db) as unknown as TransactionRunner;
   const spy = vi.spyOn(db, '$transaction');
   let pending = true;
@@ -64,15 +63,13 @@ export function interleaveAfterFirstRead(model: Uncapitalize<Prisma.ModelName>, 
           if (property !== model) return typeof value === 'function' ? value.bind(target) : value;
           const delegate = value as Record<string | symbol, unknown>;
           return new Proxy(delegate, {
-            get(modelTarget, method) {
-              const member = Reflect.get(modelTarget, method);
+            get(modelTarget, name) {
+              const member = Reflect.get(modelTarget, name);
               if (typeof member !== 'function') return member;
-              if (method !== 'findFirst' || !pending) return member.bind(modelTarget);
-              return async (args: unknown) => {
-                const result = await member.call(modelTarget, args);
+              if (name !== method || !pending) return member.bind(modelTarget);
+              return (args: unknown) => {
                 pending = false;
-                await interleave();
-                return result;
+                return around(() => member.call(modelTarget, args));
               };
             },
           });
@@ -81,6 +78,32 @@ export function interleaveAfterFirstRead(model: Uncapitalize<Prisma.ModelName>, 
       return callback(wrapped);
     }, options)) as never);
   return spy;
+}
+
+/**
+ * Runs `interleave` (another user's request, in its own transaction) right after the first
+ * `findFirst` on `model` inside an interactive transaction, before that transaction writes: a
+ * deterministic version of a concurrent change landing between a read and the writes based on it.
+ * Restore the returned spy when done.
+ */
+export function interleaveAfterFirstRead(model: ModelName, interleave: () => Promise<unknown>) {
+  return aroundFirstCall(model, 'findFirst', async (read) => {
+    const result = await read();
+    await interleave();
+    return result;
+  });
+}
+
+/**
+ * Runs `interleave` right before the first `model.method` query inside an interactive
+ * transaction, while the queries started before it carry on: a change that lands between the
+ * queries of a report. Restore the returned spy when done.
+ */
+export function interleaveBeforeQuery(model: ModelName, method: string, interleave: () => Promise<unknown>) {
+  return aroundFirstCall(model, method, async (query) => {
+    await interleave();
+    return query();
+  });
 }
 
 /**

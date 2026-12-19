@@ -1,5 +1,5 @@
-import { Prisma, type AccountType } from '@prisma/client';
-import { db } from '@/shared/db/client';
+import type { AccountType, Prisma } from '@prisma/client';
+import type { TransactionClient } from '@/shared/db/erp';
 import { roundMoney, sumDecimals, toDecimal, type Decimal } from '@/shared/money';
 import {
   addDays,
@@ -10,8 +10,6 @@ import {
   organizationFiscalYearStartMonth,
   organizationTimeZone,
 } from '@/shared/business-date';
-import { ReceivablesService } from '@/modules/finance/receivables/service';
-import { PayablesService } from '@/modules/finance/payables/service';
 import { inventoryValuation } from '@/modules/inventory/valuation';
 
 interface DateRange {
@@ -56,7 +54,14 @@ export function cashFlowActivity(account: { code: string; type: AccountType }): 
 /** Control accounts reconciled against their sub-ledgers. */
 const RECONCILED_ACCOUNTS = ['1100', '1200', '2000'] as const;
 
+/**
+ * Reports put the results of several queries side by side. Give them a client that reads one
+ * snapshot of the database (readSnapshot), or a posting committed between two queries makes the
+ * figures disagree.
+ */
 export class ReportsService {
+  constructor(private readonly client: TransactionClient) {}
+
   /**
    * Debit, credit and normal balance of every account (including inactive ones, whose history must
    * stay visible) for posted and reversed journals in the range. The sums are aggregated in the
@@ -64,12 +69,12 @@ export class ReportsService {
    */
   async trialBalance(orgId: string, range: DateRange) {
     const [accounts, sums] = await Promise.all([
-      db.finAccount.findMany({
+      this.client.finAccount.findMany({
         where: { orgId },
         orderBy: { code: 'asc' },
         select: { id: true, code: true, name: true, type: true },
       }),
-      db.finJournalLine.groupBy({
+      this.client.finJournalLine.groupBy({
         by: ['accountId'],
         where: { account: { orgId }, journal: { orgId, status: { in: LEDGER_STATUSES }, ...dateFilter(range) } },
         _sum: { debit: true, credit: true },
@@ -99,7 +104,7 @@ export class ReportsService {
     const [period, before] = await Promise.all([
       this.trialBalance(orgId, range),
       range.fromDate
-        ? db.finJournalLine.groupBy({
+        ? this.client.finJournalLine.groupBy({
             by: ['accountId'],
             where: { account: { orgId }, journal: { orgId, status: { in: LEDGER_STATUSES }, date: { lt: range.fromDate } } },
             _sum: { debit: true, credit: true },
@@ -144,16 +149,16 @@ export class ReportsService {
    * from the account's balance before the range.
    */
   async generalLedger(orgId: string, accountId: string, range: DateRange) {
-    const account = await db.finAccount.findFirst({ where: { id: accountId, orgId } });
+    const account = await this.client.finAccount.findFirst({ where: { id: accountId, orgId } });
     if (!account) return null;
     const [lines, before] = await Promise.all([
-      db.finJournalLine.findMany({
+      this.client.finJournalLine.findMany({
         where: { accountId, journal: { orgId, status: { in: LEDGER_STATUSES }, ...dateFilter(range) } },
         include: { journal: true },
         orderBy: [{ journal: { date: 'asc' } }, { journal: { createdAt: 'asc' } }, { lineNumber: 'asc' }],
       }),
       range.fromDate
-        ? db.finJournalLine.aggregate({
+        ? this.client.finJournalLine.aggregate({
             where: { accountId, journal: { orgId, status: { in: LEDGER_STATUSES }, date: { lt: range.fromDate } } },
             _sum: { debit: true, credit: true },
           })
@@ -174,7 +179,7 @@ export class ReportsService {
    * the year so far is current-year earnings.
    */
   async balanceSheet(orgId: string, asOf?: Date) {
-    const organization = await db.organization.findUnique({ where: { id: orgId }, select: { settings: true } });
+    const organization = await this.client.organization.findUnique({ where: { id: orgId }, select: { settings: true } });
     const settings = organization?.settings ?? null;
     // Journal dates are calendar days: by default the balance sheet includes all of the
     // organization's current day.
@@ -226,14 +231,14 @@ export class ReportsService {
    * to the cash movement. Transfers between cash accounts contribute nothing.
    */
   async cashFlow(orgId: string, range: DateRange) {
-    const cashAccounts = await db.finAccount.findMany({
+    const cashAccounts = await this.client.finAccount.findMany({
       where: { orgId, type: 'ASSET', code: { startsWith: '10' } },
       select: { id: true },
     });
     const cashIds = cashAccounts.map((account) => account.id);
     const periodJournals: Prisma.FinJournalWhereInput = { orgId, status: { in: LEDGER_STATUSES }, ...dateFilter(range) };
     const [counterparts, cashMovement, opening] = await Promise.all([
-      db.finJournalLine.groupBy({
+      this.client.finJournalLine.groupBy({
         by: ['accountId'],
         where: {
           accountId: { notIn: cashIds },
@@ -241,12 +246,12 @@ export class ReportsService {
         },
         _sum: { debit: true, credit: true },
       }),
-      db.finJournalLine.aggregate({
+      this.client.finJournalLine.aggregate({
         where: { accountId: { in: cashIds }, journal: periodJournals },
         _sum: { debit: true, credit: true },
       }),
       range.fromDate
-        ? db.finJournalLine.aggregate({
+        ? this.client.finJournalLine.aggregate({
             where: {
               accountId: { in: cashIds },
               journal: { orgId, status: { in: LEDGER_STATUSES }, date: { lt: range.fromDate } },
@@ -256,7 +261,7 @@ export class ReportsService {
         : Promise.resolve({ _sum: { debit: null, credit: null } }),
     ]);
     const accounts = counterparts.length
-      ? await db.finAccount.findMany({
+      ? await this.client.finAccount.findMany({
           where: { orgId, id: { in: counterparts.map((group) => group.accountId) } },
           select: { id: true, code: true, name: true, type: true },
         })
@@ -302,7 +307,7 @@ export class ReportsService {
    */
   async reconciliation(orgId: string) {
     const asOf = new Date();
-    const accounts = await db.finAccount.findMany({
+    const accounts = await this.client.finAccount.findMany({
       where: { orgId, code: { in: [...RECONCILED_ACCOUNTS] } },
       select: { id: true, code: true, name: true, type: true },
     });
@@ -319,7 +324,7 @@ export class ReportsService {
       vendorRefunds,
     ] =
       await Promise.all([
-        db.finJournalLine.groupBy({
+        this.client.finJournalLine.groupBy({
           by: ['accountId'],
           where: {
             accountId: { in: accounts.map((account) => account.id) },
@@ -327,24 +332,24 @@ export class ReportsService {
           },
           _sum: { debit: true, credit: true },
         }),
-        db.finArEntry.aggregate({ where: { orgId }, _sum: { balance: true } }),
-        db.finApEntry.aggregate({ where: { orgId }, _sum: { balance: true } }),
-        db.finPayment.aggregate({ where: { orgId, type: 'CUSTOMER_PAYMENT', reversedAt: null }, _sum: { amount: true } }),
-        db.finPaymentApplication.aggregate({
+        this.client.finArEntry.aggregate({ where: { orgId }, _sum: { balance: true } }),
+        this.client.finApEntry.aggregate({ where: { orgId }, _sum: { balance: true } }),
+        this.client.finPayment.aggregate({ where: { orgId, type: 'CUSTOMER_PAYMENT', reversedAt: null }, _sum: { amount: true } }),
+        this.client.finPaymentApplication.aggregate({
           where: { payment: { orgId, type: 'CUSTOMER_PAYMENT', reversedAt: null } },
           _sum: { amount: true },
         }),
-        db.finPayment.aggregate({ where: { orgId, type: 'VENDOR_PAYMENT', reversedAt: null }, _sum: { amount: true } }),
-        db.finPaymentApplication.aggregate({
+        this.client.finPayment.aggregate({ where: { orgId, type: 'VENDOR_PAYMENT', reversedAt: null }, _sum: { amount: true } }),
+        this.client.finPaymentApplication.aggregate({
           where: { payment: { orgId, type: 'VENDOR_PAYMENT', reversedAt: null } },
           _sum: { amount: true },
         }),
-        inventoryValuation(db, orgId),
-        db.finPaymentRefund.aggregate({
+        inventoryValuation(this.client, orgId),
+        this.client.finPaymentRefund.aggregate({
           where: { orgId, payment: { type: 'CUSTOMER_PAYMENT', reversedAt: null } },
           _sum: { amount: true },
         }),
-        db.finPaymentRefund.aggregate({
+        this.client.finPaymentRefund.aggregate({
           where: { orgId, payment: { type: 'VENDOR_PAYMENT', reversedAt: null } },
           _sum: { amount: true },
         }),
@@ -408,7 +413,7 @@ export class ReportsService {
 
   async salesSummary(orgId: string, range: DateRange) {
     const [invoices, ledgerLines] = await Promise.all([
-      db.salesInvoice.findMany({
+      this.client.salesInvoice.findMany({
         where: {
           orgId,
           // Cancellation is a new-period reversal; it does not erase the
@@ -434,7 +439,7 @@ export class ReportsService {
         orderBy: { issueDate: 'asc' },
       }),
       // Revenue and tax come from the period's ledger activity, summed in the database.
-      db.finJournalLine.groupBy({
+      this.client.finJournalLine.groupBy({
         by: ['accountId'],
         where: {
           account: { orgId, code: { in: ['4000', '2100'] } },
@@ -444,7 +449,7 @@ export class ReportsService {
       }),
     ]);
     const salesAccounts = ledgerLines.length
-      ? await db.finAccount.findMany({
+      ? await this.client.finAccount.findMany({
           where: { orgId, id: { in: ledgerLines.map((group) => group.accountId) } },
           select: { id: true, code: true },
         })
@@ -474,7 +479,7 @@ export class ReportsService {
    * total cents more or less than those figures.
    */
   async inventoryValuation(orgId: string) {
-    const stock = await db.invStock.findMany({
+    const stock = await this.client.invStock.findMany({
       where: { orgId, quantity: { gt: 0 } },
       select: {
         id: true,
@@ -503,12 +508,12 @@ export class ReportsService {
     const periodJournals: Prisma.FinJournalWhereInput = { orgId, status: { in: LEDGER_STATUSES }, ...dateFilter(range) };
     const documentTypes = ['SALES_INVOICE', 'PURCHASE_BILL'];
     const [ledger, journals] = await Promise.all([
-      db.finJournalLine.groupBy({
+      this.client.finJournalLine.groupBy({
         by: ['accountId'],
         where: { account: { orgId, code: { in: ['2100', '1300'] } }, journal: periodJournals },
         _sum: { debit: true, credit: true },
       }),
-      db.finJournal.findMany({
+      this.client.finJournal.findMany({
         where: {
           ...periodJournals,
           OR: [
@@ -523,7 +528,7 @@ export class ReportsService {
         },
       }),
     ]);
-    const taxAccounts = await db.finAccount.findMany({
+    const taxAccounts = await this.client.finAccount.findMany({
       where: { orgId, code: { in: ['2100', '1300'] } },
       select: { id: true, code: true },
     });
@@ -544,11 +549,11 @@ export class ReportsService {
     });
     const idsOf = (type: string) => [...new Set(postings.filter((posting) => posting.type === type).map((posting) => posting.documentId))];
     const [invoices, bills] = await Promise.all([
-      db.salesInvoice.findMany({
+      this.client.salesInvoice.findMany({
         where: { orgId, id: { in: idsOf('SALES_INVOICE') } },
         select: { id: true, taxRate: true, subtotal: true, taxAmount: true },
       }),
-      db.purBill.findMany({
+      this.client.purBill.findMany({
         where: { orgId, id: { in: idsOf('PURCHASE_BILL') } },
         select: { id: true, taxRate: true, subtotal: true, taxAmount: true },
       }),
@@ -591,13 +596,5 @@ export class ReportsService {
       }
     }
     return { range, outputTax, inputTax, netTaxPayable: outputTax.minus(inputTax), rates };
-  }
-
-  arAging(orgId: string, asOf?: Date) {
-    return new ReceivablesService().aging(orgId, asOf);
-  }
-
-  apAging(orgId: string, asOf?: Date) {
-    return new PayablesService().aging(orgId, asOf);
   }
 }

@@ -1,24 +1,33 @@
 import { z } from 'zod';
 import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
+import { PayablesService } from '@/modules/finance/payables/service';
+import { ReceivablesService } from '@/modules/finance/receivables/service';
+import { readSnapshot } from '@/shared/db/snapshot';
 import { ReportsService } from './service';
 
-const service = new ReportsService();
+const receivables = new ReceivablesService();
+const payables = new PayablesService();
 const range = z.object({ fromDate: z.date().optional(), toDate: z.date().optional() });
 const reportProcedure = permissionProcedure('finance.reports.read');
 
+/** Reads a report from one snapshot of the database, so that all of its figures agree. */
+const report = <T>(read: (reports: ReportsService) => Promise<T>) =>
+  readSnapshot((client) => read(new ReportsService(client)));
+
 export const reportsRouter = createTRPCRouter({
-  trialBalance: reportProcedure.input(range).query(({ ctx, input }) => service.trialBalanceReport(ctx.user.orgId, input)),
+  trialBalance: reportProcedure.input(range).query(({ ctx, input }) => report((reports) => reports.trialBalanceReport(ctx.user.orgId, input))),
   generalLedger: reportProcedure.input(range.extend({ accountId: z.string() })).query(({ ctx, input }) => {
     const { accountId, ...dates } = input;
-    return service.generalLedger(ctx.user.orgId, accountId, dates);
+    return report((reports) => reports.generalLedger(ctx.user.orgId, accountId, dates));
   }),
-  balanceSheet: reportProcedure.input(z.object({ asOf: z.date().optional() })).query(({ ctx, input }) => service.balanceSheet(ctx.user.orgId, input.asOf)),
-  incomeStatement: reportProcedure.input(range).query(({ ctx, input }) => service.incomeStatement(ctx.user.orgId, input)),
-  cashFlow: reportProcedure.input(range).query(({ ctx, input }) => service.cashFlow(ctx.user.orgId, input)),
-  salesSummary: reportProcedure.input(range).query(({ ctx, input }) => service.salesSummary(ctx.user.orgId, input)),
-  inventoryValuation: reportProcedure.query(({ ctx }) => service.inventoryValuation(ctx.user.orgId)),
-  reconciliation: reportProcedure.query(({ ctx }) => service.reconciliation(ctx.user.orgId)),
-  taxSummary: reportProcedure.input(range).query(({ ctx, input }) => service.taxSummary(ctx.user.orgId, input)),
-  arAging: reportProcedure.input(z.object({ asOf: z.date().optional() })).query(({ ctx, input }) => service.arAging(ctx.user.orgId, input.asOf)),
-  apAging: reportProcedure.input(z.object({ asOf: z.date().optional() })).query(({ ctx, input }) => service.apAging(ctx.user.orgId, input.asOf)),
+  balanceSheet: reportProcedure.input(z.object({ asOf: z.date().optional() })).query(({ ctx, input }) => report((reports) => reports.balanceSheet(ctx.user.orgId, input.asOf))),
+  incomeStatement: reportProcedure.input(range).query(({ ctx, input }) => report((reports) => reports.incomeStatement(ctx.user.orgId, input))),
+  cashFlow: reportProcedure.input(range).query(({ ctx, input }) => report((reports) => reports.cashFlow(ctx.user.orgId, input))),
+  salesSummary: reportProcedure.input(range).query(({ ctx, input }) => report((reports) => reports.salesSummary(ctx.user.orgId, input))),
+  inventoryValuation: reportProcedure.query(({ ctx }) => report((reports) => reports.inventoryValuation(ctx.user.orgId))),
+  reconciliation: reportProcedure.query(({ ctx }) => report((reports) => reports.reconciliation(ctx.user.orgId))),
+  taxSummary: reportProcedure.input(range).query(({ ctx, input }) => report((reports) => reports.taxSummary(ctx.user.orgId, input))),
+  // One query computes all amounts of an aging report.
+  arAging: reportProcedure.input(z.object({ asOf: z.date().optional() })).query(({ ctx, input }) => receivables.aging(ctx.user.orgId, input.asOf)),
+  apAging: reportProcedure.input(z.object({ asOf: z.date().optional() })).query(({ ctx, input }) => payables.aging(ctx.user.orgId, input.asOf)),
 });

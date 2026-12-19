@@ -130,6 +130,7 @@ model RefreshToken {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@index([userId, family])
   @@map("refresh_tokens")
 }
 
@@ -226,6 +227,7 @@ model SalesQuote {
 
   @@unique([orgId, quoteNumber])
   @@index([orgId, status])
+  @@index([customerId])
   @@map("sales_quotes")
 }
 
@@ -252,6 +254,8 @@ model SalesQuoteLine {
   quote   SalesQuote @relation(fields: [quoteId], references: [id], onDelete: Cascade)
   product InvProduct @relation(fields: [productId], references: [id])
 
+  @@index([quoteId])
+  @@index([productId])
   @@map("sales_quote_lines")
 }
 
@@ -282,6 +286,8 @@ model SalesOrder {
 
   @@unique([orgId, orderNumber])
   @@index([orgId, status])
+  @@index([customerId])
+  @@index([quoteId])
   @@map("sales_orders")
 }
 
@@ -311,6 +317,8 @@ model SalesOrderLine {
   order   SalesOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product InvProduct @relation(fields: [productId], references: [id])
 
+  @@index([orderId])
+  @@index([productId])
   @@map("sales_order_lines")
 }
 
@@ -344,6 +352,8 @@ model SalesInvoice {
 
   @@unique([orgId, invoiceNumber])
   @@index([orgId, status])
+  @@index([customerId])
+  @@index([orderId])
   @@map("sales_invoices")
 }
 
@@ -370,6 +380,8 @@ model SalesInvoiceLine {
   invoice SalesInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   product InvProduct   @relation(fields: [productId], references: [id])
 
+  @@index([invoiceId])
+  @@index([productId])
   @@map("sales_invoice_lines")
 }
 
@@ -404,6 +416,7 @@ model SalesPrice {
   product   InvProduct     @relation(fields: [productId], references: [id])
 
   @@unique([priceListId, productId, minQuantity])
+  @@index([productId])
   @@map("sales_prices")
 }
 
@@ -484,6 +497,7 @@ model InvStock {
   warehouse InvWarehouse @relation(fields: [warehouseId], references: [id])
 
   @@unique([orgId, productId, warehouseId])
+  @@index([productId])
   @@map("inv_stock")
 }
 
@@ -506,7 +520,7 @@ model InvMovement {
   product   InvProduct   @relation(fields: [productId], references: [id])
   warehouse InvWarehouse @relation(fields: [warehouseId], references: [id])
 
-  @@index([orgId, productId])
+  @@index([productId])
   @@index([orgId, createdAt])
   @@index([referenceType, referenceId])
   @@map("inv_movements")
@@ -556,6 +570,8 @@ model InvAdjustmentLine {
   adjustment InvAdjustment @relation(fields: [adjustmentId], references: [id], onDelete: Cascade)
   product    InvProduct    @relation(fields: [productId], references: [id])
 
+  @@index([adjustmentId])
+  @@index([productId])
   @@map("inv_adjustment_lines")
 }
 
@@ -615,6 +631,7 @@ model PurOrder {
 
   @@unique([orgId, orderNumber])
   @@index([orgId, status])
+  @@index([vendorId])
   @@map("pur_orders")
 }
 
@@ -647,6 +664,8 @@ model PurOrderLine {
   receiptLines PurReceiptLine[]
   billLines    PurBillLine[]
 
+  @@index([orderId])
+  @@index([productId])
   @@map("pur_order_lines")
 }
 
@@ -672,6 +691,7 @@ model PurReceipt {
   lines     PurReceiptLine[]
 
   @@index([orgId, createdAt])
+  @@index([orderId])
   @@map("pur_receipts")
 }
 
@@ -692,7 +712,9 @@ model PurReceiptLine {
   orderLine PurOrderLine @relation(fields: [orderLineId], references: [id])
   product   InvProduct   @relation(fields: [productId], references: [id])
 
+  @@index([receiptId])
   @@index([orderLineId])
+  @@index([productId])
   @@map("pur_receipt_lines")
 }
 
@@ -726,6 +748,8 @@ model PurBill {
   // The bill number is the vendor's own invoice number, so two vendors may use the same one.
   @@unique([orgId, vendorId, billNumber])
   @@index([orgId, status])
+  @@index([vendorId])
+  @@index([orderId])
   @@map("pur_bills")
 }
 
@@ -755,6 +779,8 @@ model PurBillLine {
   product   InvProduct   @relation(fields: [productId], references: [id])
 
   @@index([orderLineId])
+  @@index([billId])
+  @@index([productId])
   @@map("pur_bill_lines")
 }
 
@@ -821,6 +847,7 @@ model FinJournal {
   @@unique([orgId, journalNumber])
   @@unique([orgId, referenceType, referenceId])
   @@index([orgId, date])
+  @@index([reversalOfId])
   @@map("fin_journals")
 }
 
@@ -862,7 +889,7 @@ model FinArEntry {
   invoice  SalesInvoice  @relation(fields: [invoiceId], references: [id])
 
   @@unique([invoiceId])
-  @@index([orgId, customerId])
+  @@index([customerId])
   @@index([orgId, dueDate])
   @@map("fin_ar_entries")
 }
@@ -883,7 +910,7 @@ model FinApEntry {
   bill   PurBill      @relation(fields: [billId], references: [id])
 
   @@unique([billId])
-  @@index([orgId, vendorId])
+  @@index([vendorId])
   @@index([orgId, dueDate])
   @@map("fin_ap_entries")
 }

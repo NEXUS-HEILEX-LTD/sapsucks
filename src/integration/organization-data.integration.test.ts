@@ -219,6 +219,25 @@ describe.skipIf(!databaseAvailable)('organization data on PostgreSQL', () => {
     expect(tables.AuditLog.map((row: { id: string }) => row.id)).toContain(events[0].id);
   });
 
+  it('can look up what refers to a row without reading whole tables', async () => {
+    // Deleting a row makes PostgreSQL look for rows that refer to it. An organization has few rows
+    // in these tables, so reading another table once for each of them is fine.
+    const small = ['organizations', 'users', 'inv_warehouses', 'fin_accounts', 'sales_price_lists'];
+    const unindexed = await db.$queryRaw<Array<{ column: string }>>`
+      SELECT c.relname::text || '.' || a.attname::text AS "column"
+      FROM pg_constraint k
+      JOIN pg_class c ON c.oid = k.conrelid
+      JOIN pg_class p ON p.oid = k.confrelid
+      JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = k.conkey[1]
+      WHERE k.contype = 'f' AND k.connamespace = current_schema()::regnamespace
+        AND p.relname::text <> ALL (${small}::text[])
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_index i WHERE i.indrelid = k.conrelid AND i.indkey[0] = k.conkey[1] AND i.indpred IS NULL
+        )
+      ORDER BY 1`;
+    expect(unindexed.map(({ column }) => `${column} needs an index (@@index in schema.prisma)`)).toEqual([]);
+  });
+
   it('deletes every row of a closed organization, and nothing else', async () => {
     const leaving = await busyOrganization('Leaving');
     const { slug } = await db.organization.findUniqueOrThrow({ where: { id: leaving.orgId } });

@@ -41,7 +41,7 @@ function LineFields({ line, entry, prefix, currency, warehouses, onChange }: {
         {discount > 0 ? ` less ${formatPercent(discount)}` : ''} · {left > 0 ? `${formatNumber(left, 4)} left to credit` : 'credited already'}
       </p>
       {left > 0 ? (
-        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+        <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_1fr_1.6fr]">
           <div>
             <label htmlFor={`${prefix}-quantity`} className="erp-label">Quantity to credit</label>
             <input
@@ -67,7 +67,7 @@ function LineFields({ line, entry, prefix, currency, warehouses, onChange }: {
             >
               <option value="">Choose</option>
               <option value={STAYED}>No</option>
-              {line.canComeBack ? warehouses.map((warehouse) => <option key={warehouse.id} value={warehouse.id}>Yes, into {warehouse.name}</option>) : null}
+              {line.canComeBack ? warehouses.map((warehouse) => <option key={warehouse.id} value={warehouse.id}>Into {warehouse.name}</option>) : null}
             </select>
           </div>
         </div>
@@ -204,8 +204,11 @@ export function CreditInvoiceDialog({ row, onClose, onSaved }: RowDialogProps) {
                       </button>
                     ) : null}
                   </div>
-                  {invoice.lines.length === 0 ? <p className="text-sm text-slate-500">This invoice has no lines that could be credited.</p> : null}
-                  <p className="mb-3 mt-1 text-xs text-slate-500">Each unit can be credited once, even if only its price is reduced.</p>
+                  {invoice.lines.length === 0 ? (
+                    <p className="mt-1 text-sm text-slate-500">This invoice has no lines that could be credited. You can write off what the customer will not pay.</p>
+                  ) : (
+                    <p className="mb-3 mt-1 text-xs text-slate-500">Each unit can be credited once, even if only its price is reduced.</p>
+                  )}
                   <div className="space-y-3">
                     {invoice.lines.map((line, index) => (
                       <LineFields

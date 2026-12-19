@@ -784,24 +784,27 @@ describe('row actions the server allows', () => {
       ['INV-PART-CREDITED', 'SENT', '40', '100'],
       ['INV-PAID', 'PAID', '0', '100'],
       ['INV-CREDITED', 'CREDITED', '100', '100'],
+      ['INV-WRITTEN-OFF', 'WRITTEN_OFF', '0', '100'],
       ['INV-FREE', 'PAID', '0', '0'],
       ['INV-CANCELLED', 'CANCELLED', '0', '100'],
     ];
     serve({
       'sales.invoices.list': page(invoices.map(([invoiceNumber, status, creditedAmount, total]) => ({
-        id: invoiceNumber, invoiceNumber, status, creditedAmount, total, paidAmount: invoiceNumber === 'INV-PAID' ? '100' : '0', customer: { name: 'Northwind' },
+        id: invoiceNumber, invoiceNumber, status, creditedAmount, total, paidAmount: invoiceNumber === 'INV-PAID' ? '100' : '0',
+        writtenOffAmount: status === 'WRITTEN_OFF' ? '100' : '0', customer: { name: 'Northwind' },
       }))),
     });
     const { unmount } = render(<ResourcePage config={resourceConfigs.invoices} />);
     const offering = (action: string) => invoices.map(([number]) => number).filter((number) => offers(`${number}Northwind`, action));
 
     expect(offering('Credit')).toEqual(['INV-SENT', 'INV-PART-CREDITED', 'INV-PAID', 'INV-FREE']);
+    expect(offering('Write off')).toEqual(['INV-SENT', 'INV-PART-CREDITED']);
     expect(offering('Cancel')).toEqual(['INV-DRAFT', 'INV-SENT', 'INV-FREE']);
 
     unmount();
     authState.user = { id: 'user-1', role: 'VIEWER', permissions: ['*.read'] };
     render(<ResourcePage config={resourceConfigs.invoices} />);
-    expect(offering('Credit')).toEqual([]);
+    expect([...offering('Credit'), ...offering('Write off')]).toEqual([]);
     authState.user = { id: 'user-1', role: 'OWNER', permissions: ['*'] };
   });
 
@@ -970,10 +973,36 @@ describe('detail panel', () => {
     expect([detail('Credited Amount'), detail('Balance')]).toEqual(['$22.00', '$24.00']);
     const list = within(within(screen.getByRole('dialog')).getByRole('list'));
     expect(list.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      'CN-000001CANCELLEDDec 19, 2026 · Wrong price',
+      'CN-000001CANCELLED$22.00Dec 19, 2026 · Wrong price',
       'CN-000002$22.00Dec 19, 2026 · Broken',
     ]);
     expect(list.getByRole('link', { name: 'CN-000002' }).getAttribute('href')).toBe('/sales/credit-notes/CN-000002/print');
+  });
+
+  it('undoes a write-off of an invoice with a reason, and says why it was refused', async () => {
+    configureFormatting({ locale: 'en-US', timeZone: 'UTC' });
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValue('Paid after all');
+    const writeOff = (id: string, cancelledOn: Date | null) => ({
+      id, date: new Date('2026-12-19T00:00:00.000Z'), amount: '10', reason: 'Went out of business', cancelledOn, account: { code: '6500', name: 'Bad debts' },
+    });
+    const invoice = {
+      id: 'invoice-1', invoiceNumber: 'INV-000001', status: 'WRITTEN_OFF', customer: { name: 'Northwind' }, total: '66', paidAmount: '56',
+      writtenOffAmount: '10', balance: '0', writeOffs: [writeOff('first', new Date('2026-12-20T00:00:00.000Z')), writeOff('second', null)],
+    };
+    serve({ 'sales.invoices.list': page([invoice]), 'sales.invoices.getById': invoice });
+    trpcCalls.mutate.mockReset().mockRejectedValue(new Error('The books are locked through 2026-12-31'));
+    render(<ResourcePage config={resourceConfigs.invoices} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+
+    expect(detail('Written Off Amount')).toBe('$10.00');
+    const [undone, standing] = within(screen.getByRole('list', { name: 'Written off' })).getAllByRole('listitem');
+    expect(undone.textContent).toBe('6500 Bad debtsUndone$10.00Dec 19, 2026 · Went out of business');
+    expect(within(undone).queryByRole('button')).toBeNull();
+    fireEvent.click(within(standing).getByRole('button', { name: 'Undo write-off' }));
+
+    expect((await screen.findByRole('alert')).textContent).toBe('The books are locked through 2026-12-31');
+    expect(trpcCalls.mutate).toHaveBeenCalledWith('sales.invoices.undoWriteOff', { id: 'second', reason: 'Paid after all' });
+    prompt.mockRestore();
   });
 
   it('shows the validity dates of a quote', () => {

@@ -348,6 +348,7 @@ describe('InvoiceService', () => {
       paidAmount: 0,
       arEntries: [{ id: 'ar-1' }],
       creditNotes: [],
+      writtenOffAmount: 0,
     }));
     tx.finJournal.findFirst.mockResolvedValue(null);
     tx.salesInvoice.update.mockResolvedValue(prismaDecimals({ id: 'invoice-1', status: 'CANCELLED' }));
@@ -458,6 +459,7 @@ describe('InvoiceService', () => {
       paidAmount: 0,
       arEntries: [{ id: 'ar-1' }],
       creditNotes: [],
+      writtenOffAmount: 0,
     }));
     tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1' });
     tx.salesInvoice.update.mockResolvedValue(prismaDecimals({ id: 'invoice-1', status: 'CANCELLED' }));
@@ -511,6 +513,18 @@ describe('InvoiceService', () => {
     await expect(service.updateStatus(orgId, 'invoice-1', 'CANCELLED', actorId)).rejects.toMatchObject({
       code: 'CONFLICT',
       message: 'This invoice was credited. Cancel its credit notes first: CN-000001, CN-000004',
+    });
+    expect(posting.reverseJournal).not.toHaveBeenCalled();
+  });
+
+  it('cancels an invoice only once its write-offs are undone', async () => {
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'invoice-1', status: 'SENT', paidAmount: 0, writtenOffAmount: 5, arEntries: [{ id: 'ar-1' }], creditNotes: [],
+    }));
+
+    await expect(service.updateStatus(orgId, 'invoice-1', 'CANCELLED', actorId)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'Part of this invoice was written off. Undo the write-off first',
     });
     expect(posting.reverseJournal).not.toHaveBeenCalled();
   });

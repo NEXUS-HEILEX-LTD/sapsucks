@@ -22,6 +22,7 @@ const RECORDS: Record<string, string> = {
   FIN_PAYMENT_REFUND: 'Payment refund',
   SALES_CREDIT_NOTE: 'Credit note',
   SALES_CREDIT_NOTE_CANCELLATION: 'Credit note cancellation',
+  SALES_WRITE_OFF: 'Write-off',
 };
 
 /** Audited actions whose code reads badly, or says less than it means, as plain words. */
@@ -57,9 +58,11 @@ const ACTIONS: Record<string, string> = {
   REVERSE_SHIPMENT: 'Shipment reversed',
   STATUS_CHANGE: 'Status changed',
   TRANSFER: 'Transferred',
+  UNDO_WRITE_OFF: 'Write-off undone',
   UPDATE: 'Updated',
   UPDATE_LINES: 'Lines updated',
   UPSERT: 'Saved',
+  WRITE_OFF: 'Written off',
 };
 
 /** A code in plain words: BANK_TRANSFER is "Bank transfer" and PurOrder "Purchase order". */

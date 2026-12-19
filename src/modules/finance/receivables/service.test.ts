@@ -109,9 +109,10 @@ describe('receivables aging', () => {
     expect(query.values).toContain('2026-08-31');
     expect(query.values).toContain('2026-09-01');
     expect(query.values).toContain('2026-09-01T06:59:59.999Z');
-    // Credit notes count from their date until the day they were cancelled.
-    expect(query.sql).toContain('note."date" <= CAST(');
-    expect(query.sql).toContain('note."cancelled_on" IS NULL OR note."cancelled_on" > CAST(');
+    // Credit notes and write-offs count from their date until the day they were undone.
+    expect(query.sql).toMatch(/"sales_credit_notes"\s+UNION ALL[^)]*"sales_write_offs"/);
+    expect(query.sql).toContain('correction."date" <= CAST(');
+    expect(query.sql).toContain('correction."cancelled_on" IS NULL OR correction."cancelled_on" > CAST(');
   });
 
   it('skips items whose partner is not in the tenant', () => {

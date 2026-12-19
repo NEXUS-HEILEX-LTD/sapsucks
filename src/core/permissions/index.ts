@@ -21,8 +21,9 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
   WAREHOUSE: ['dashboard.read', 'inventory.*', 'purchasing.receipts.*', 'purchasing.purchase-orders.read'],
   // Customers and vendors are readable because payments are recorded against them (the payments
   // page picks the customer or vendor from these lists). sales.invoices.credit corrects issued
-  // invoices with credit notes; sales.* includes it. finance.* includes closing the books
-  // (finance.books.close); reopening them is settings.books.reopen, for administrators and owners.
+  // invoices with credit notes and writes off what is never paid; sales.* includes it. finance.*
+  // includes closing the books (finance.books.close); reopening them is settings.books.reopen, for
+  // administrators and owners.
   ACCOUNTANT: [
     'dashboard.read',
     'finance.*',

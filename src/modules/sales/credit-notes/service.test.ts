@@ -49,7 +49,7 @@ const day = (date: string) => new Date(`${date}T00:00:00.000Z`);
 const invoice = (changes: Record<string, unknown> = {}) => prismaDecimals({
   id: 'invoice-1', invoiceNumber: 'INV-000009', customerId: 'customer-1', customer: { name: 'Northwind' },
   status: 'SENT', issueDate: day('2026-12-01'), currency: 'USD', paidAt: null,
-  subtotal: 110, taxRate: 10, taxAmount: 11, total: 121, paidAmount: 0, creditedAmount: 0,
+  subtotal: 110, taxRate: 10, taxAmount: 11, total: 121, paidAmount: 0, creditedAmount: 0, writtenOffAmount: 0,
   order: { warehouseId: 'wh-2', lines: [{ productId: 'widget', fulfillmentUnitCost: 4 }, { productId: 'work', fulfillmentUnitCost: 0 }] },
   lines: [
     {
@@ -162,6 +162,18 @@ describe('CreditNoteService', () => {
       entityType: 'FinPayment', entityId: 'payment-1', action: 'RELEASE',
       newValues: { released: 23, invoiceNumber: 'INV-000009', creditNoteNumber: 'CN-000003' },
     }));
+  });
+
+  it('credits only what was not written off', async () => {
+    // 10.00 of 121.00 are still to pay and 70.00 were paid; the other 41.00 are written off.
+    tx.salesInvoice.findFirst.mockResolvedValue(invoice({ status: 'PARTIAL', paidAmount: 70, writtenOffAmount: 41 }));
+    const lines = [{ invoiceLineId: 'line-1', quantity: 2 }, { invoiceLineId: 'line-2', quantity: 1 }];
+
+    await expect(credit({ lines })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: '41.00 of this invoice was written off, so only 80.00 of it can be credited. Undo the write-off to credit more',
+    });
+    expect(tx.salesCreditNote.create).not.toHaveBeenCalled();
   });
 
   it('posts no cost when the goods stay with the customer', async () => {

@@ -39,6 +39,7 @@ const DECIMAL_FIELDS = new Set([
   'totalDebits',
   'unitCost',
   'unitPrice',
+  'writtenOffAmount',
 ]);
 
 /**

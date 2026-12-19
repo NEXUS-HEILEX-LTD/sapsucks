@@ -69,10 +69,14 @@ const invoiceInclude = {
     select: { id: true, creditNoteNumber: true, date: true, status: true, total: true, reason: true },
     orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }],
   },
+  writeOffs: {
+    include: { account: { select: { code: true, name: true } } },
+    orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }],
+  },
 };
 
-/** The statuses people choose or the calendar gives; a credit note makes an invoice CREDITED. */
-export type RequestedInvoiceStatus = Exclude<InvoiceStatus, 'CREDITED'>;
+/** The statuses people can ask for. Credit notes and write-offs give the others. */
+export type RequestedInvoiceStatus = Exclude<InvoiceStatus, 'CREDITED' | 'WRITTEN_OFF'>;
 
 /** Adds what is still to pay. Nothing is, on a cancelled invoice. */
 function withBalance<T extends InvoiceAmounts & { status: InvoiceStatus }>(invoice: T) {
@@ -274,7 +278,7 @@ export class InvoiceService {
       if (status === 'PARTIAL' && (invoice.paidAmount.lessThanOrEqualTo(0) || balance.lessThanOrEqualTo(0))) {
         throw new DomainError('Invoice does not have a partial payment balance', 'CONFLICT');
       }
-      if (['PAID', 'CREDITED', 'CANCELLED'].includes(invoice.status)) {
+      if (['PAID', 'CREDITED', 'WRITTEN_OFF', 'CANCELLED'].includes(invoice.status)) {
         throw new DomainError(`Invoice in ${invoice.status} status cannot be changed`, 'CONFLICT');
       }
       const updated = await tx.salesInvoice.update({ where: { id }, data: { status }, include: invoiceInclude });
@@ -464,6 +468,9 @@ export class InvoiceService {
       if (invoice.creditNotes.length > 0) {
         const numbers = invoice.creditNotes.map((note) => note.creditNoteNumber).join(', ');
         throw new DomainError(`This invoice was credited. Cancel its credit notes first: ${numbers}`, 'CONFLICT');
+      }
+      if (invoice.writtenOffAmount.greaterThan(0)) {
+        throw new DomainError('Part of this invoice was written off. Undo the write-off first', 'CONFLICT');
       }
       // A zero-total invoice is PAID from its issue without any money collected (see issue).
       const issuedWithNothingToCollect = invoice.status === 'PAID' && invoice.total.isZero();

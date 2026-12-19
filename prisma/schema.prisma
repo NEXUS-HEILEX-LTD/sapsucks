@@ -40,6 +40,7 @@ model Organization {
   orders           SalesOrder[]
   invoices         SalesInvoice[]
   creditNotes      SalesCreditNote[]
+  writeOffs        SalesWriteOff[]
   priceLists       SalesPriceList[]
   // Inventory
   products         InvProduct[]
@@ -108,6 +109,8 @@ model User {
 
   createdCreditNotes   SalesCreditNote[] @relation("CreditNoteCreatedBy")
   cancelledCreditNotes SalesCreditNote[] @relation("CreditNoteCancelledBy")
+  createdWriteOffs     SalesWriteOff[]   @relation("WriteOffCreatedBy")
+  cancelledWriteOffs   SalesWriteOff[]   @relation("WriteOffCancelledBy")
 
   @@index([orgId, email])
   @@map("users")
@@ -354,9 +357,10 @@ model SalesInvoice {
   companyDetails  Json? @map("company_details")
   customerDetails Json? @map("customer_details")
 
-  /// What credit notes took off the invoice. The customer still owes the total less this and the
-  /// paid amount.
-  creditedAmount Decimal @default(0) @map("credited_amount") @db.Decimal(19, 4)
+  /// What credit notes took off the invoice, and what was written off because the customer will never
+  /// pay it. The customer still owes the total less these and the paid amount.
+  creditedAmount   Decimal @default(0) @map("credited_amount") @db.Decimal(19, 4)
+  writtenOffAmount Decimal @default(0) @map("written_off_amount") @db.Decimal(19, 4)
 
   org                 Organization            @relation(fields: [orgId], references: [id], onDelete: Cascade)
   customer            SalesCustomer           @relation(fields: [customerId], references: [id])
@@ -366,6 +370,7 @@ model SalesInvoice {
   paymentApplications FinPaymentApplication[]
 
   creditNotes SalesCreditNote[]
+  writeOffs   SalesWriteOff[]
 
   @@unique([orgId, invoiceNumber])
   @@index([orgId, status])
@@ -383,6 +388,8 @@ enum InvoiceStatus {
   CANCELLED
   /// Nothing is left to pay, and nothing was paid: credit notes took back all of it.
   CREDITED
+  /// Nothing is left to pay, because what the customer didn't pay was written off.
+  WRITTEN_OFF
 }
 
 model SalesInvoiceLine {
@@ -494,6 +501,33 @@ model SalesCreditNoteLine {
   @@index([invoiceLineId])
   @@index([productId])
   @@map("sales_credit_note_lines")
+}
+
+/// Part of an invoice that the customer will never pay, posted to an expense account.
+model SalesWriteOff {
+  id                 String    @id @default(cuid())
+  orgId              String    @map("org_id")
+  invoiceId          String    @map("invoice_id")
+  accountId          String    @map("account_id")
+  amount             Decimal   @db.Decimal(19, 4)
+  date               DateTime  @db.Date
+  reason             String
+  createdBy          String    @map("created_by")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  /// The day an undone write-off stopped counting: that of the journal that reversed it.
+  cancelledOn        DateTime? @map("cancelled_on") @db.Date
+  cancelledBy        String?   @map("cancelled_by")
+  cancellationReason String?   @map("cancellation_reason")
+
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  invoice   SalesInvoice @relation(fields: [invoiceId], references: [id])
+  account   FinAccount   @relation(fields: [accountId], references: [id])
+  creator   User         @relation("WriteOffCreatedBy", fields: [createdBy], references: [id])
+  canceller User?        @relation("WriteOffCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
+
+  @@index([orgId, date])
+  @@index([invoiceId])
+  @@map("sales_write_offs")
 }
 
 model SalesPriceList {
@@ -921,6 +955,7 @@ model FinAccount {
   children     FinAccount[]     @relation("AccountHierarchy")
   journalLines FinJournalLine[]
   payments     FinPayment[]
+  writeOffs    SalesWriteOff[]
 
   @@unique([orgId, code])
   @@index([orgId, type])

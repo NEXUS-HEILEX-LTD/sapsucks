@@ -339,6 +339,15 @@ const cases: Record<string, BuildInput | BuildInput[]> = {
   'sales.invoices.recordPayment': async (t) => ({ id: (await t.issuedInvoice(t.terms)).id, amount: 1 }),
   'sales.invoices.update': async (t) => ({ id: (await t.draftInvoice(t.terms)).id, taxRate: 5 }),
 
+  'sales.invoices.writeOff': async (t) => ({
+    invoiceId: (await t.issuedInvoice(t.terms)).id, amount: 1, accountId: t.expenses.id, reason: 'Never paid',
+  }),
+  'sales.invoices.undoWriteOff': async (t) => {
+    const { id } = await t.issuedInvoice(t.terms);
+    const writeOff = await t.caller.sales.invoices.writeOff({ invoiceId: id, amount: 1, accountId: t.expenses.id, reason: 'Never paid' });
+    return { id: writeOff.id, reason: 'Paid after all' };
+  },
+
   'sales.creditNotes.creditable': (t) => ({ invoiceId: t.invoice.id }),
   'sales.creditNotes.preview': (t) => ({
     invoiceId: t.invoice.id, lines: [{ invoiceLineId: t.invoice.lines[0].id, quantity: 1 }],

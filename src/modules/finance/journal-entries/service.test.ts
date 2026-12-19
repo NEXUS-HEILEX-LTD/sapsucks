@@ -353,7 +353,7 @@ describe('JournalEntryService', () => {
           { accountId: 'receivables', credit: 10 },
         ],
       })).rejects.toThrow(
-        '1100 Accounts Receivable is a control account; post to it through invoices, credit notes and customer payments, not a manual journal'
+        '1100 Accounts Receivable is a control account; post to it through invoices, credit notes, write-offs and customer payments, not a manual journal'
       );
       expect(tx.finAccount.findMany).toHaveBeenCalledWith({
         where: { orgId, id: { in: ['expense', 'receivables'] }, code: { in: ['1100', '1200', '2000'] } },

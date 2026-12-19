@@ -171,7 +171,7 @@ export function printableInvoice(invoice: Invoice): PrintableDocument {
     facts: [
       { label: 'Invoice date', value: formatDate(invoice.issueDate) },
       { label: 'Due date', value: formatDate(invoice.dueDate) },
-      statusFact(invoice.status, { PARTIAL: 'Partially paid' }),
+      statusFact(invoice.status, { PARTIAL: 'Partially paid', WRITTEN_OFF: 'Written off' }),
     ],
     parties: [customerParty('Bill to', invoice)],
     lines: invoice.lines.map((line) => printableLine(line, line.unitPrice, invoice.currency)),
@@ -181,6 +181,7 @@ export function printableInvoice(invoice: Invoice): PrintableDocument {
       ...(cancelled ? [] : [
         { label: 'Paid', value: formatMoney(invoice.paidAmount, invoice.currency) },
         ...(Number(invoice.creditedAmount) > 0 ? [{ label: 'Credited', value: formatMoney(invoice.creditedAmount, invoice.currency) }] : []),
+        ...(Number(invoice.writtenOffAmount) > 0 ? [{ label: 'Written off', value: formatMoney(invoice.writtenOffAmount, invoice.currency) }] : []),
         { label: `Balance due (${invoice.currency})`, value: formatMoney(centsToAmount(balanceCents), invoice.currency), strong: true },
       ]),
     ],

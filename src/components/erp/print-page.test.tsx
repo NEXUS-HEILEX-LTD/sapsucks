@@ -207,6 +207,15 @@ describe('printed documents', () => {
     expect(within(sheet()).queryByText('Payment instructions')).toBeNull();
   });
 
+  it('prints what was written off, so that the balance adds up', () => {
+    show('invoice', { record: { status: 'WRITTEN_OFF', creditedAmount: '13.2600', writtenOffAmount: '1000.0000' } });
+
+    expect(facts().at(-1)).toEqual(['Status', 'Written off']);
+    expect(totals().slice(3)).toEqual([
+      ['Paid', '$100.10'], ['Credited', '$13.26'], ['Written off', '$1,000.00'], ['Balance due (USD)', '$0.00'],
+    ]);
+  });
+
   it('prints a credit note that names the invoice it corrects', () => {
     show('credit note');
 
@@ -355,7 +364,7 @@ describe('marks on documents that are not valid', () => {
 
   it.each([
     ['quote', ['SENT', 'ACCEPTED', 'CONVERTED']],
-    ['invoice', ['SENT', 'PARTIAL', 'PAID', 'CREDITED', 'OVERDUE']],
+    ['invoice', ['SENT', 'PARTIAL', 'PAID', 'CREDITED', 'WRITTEN_OFF', 'OVERDUE']],
     ['credit note', ['ISSUED']],
     ['purchase order', ['APPROVED', 'SENT', 'PARTIAL', 'RECEIVED']],
   ] as const)('leaves a valid %s unmarked', (kind, statuses) => {

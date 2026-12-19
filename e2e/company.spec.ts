@@ -213,7 +213,7 @@ test('a company signs up, trades, reports and recovers its account', async ({ pa
     await row(page, 'Harbor Hotel').getByRole('button', { name: 'Credit', exact: true }).click();
     let form = page.getByRole('dialog');
     await form.getByLabel('Quantity to credit').fill('1');
-    await form.getByLabel('Goods back in stock?').selectOption({ label: 'Yes, into Main warehouse' });
+    await form.getByLabel('Goods back in stock?').selectOption({ label: 'Into Main warehouse' });
     await form.getByLabel('Reason').fill('The switch is broken');
     await expect(form.getByRole('region', { name: 'Credit note totals' })).toContainText('$27.50 of the credit was already paid');
     await shot(page, '07-credit-form', false);
@@ -269,6 +269,32 @@ test('a company signs up, trades, reports and recovers its account', async ({ pa
     await expect(page.getByRole('cell', { name: 'Balanced', exact: true })).toHaveCount(3);
   });
 
+  await test.step('write off an invoice that the customer will never pay', async () => {
+    let form = await openForm(page, '/sales/orders', 'New sales order');
+    await choose(form.locator('#resource-customerId'), 'Harbor Hotel');
+    await choose(form.locator('#line-0-productId'), 'Desk lamp');
+    await form.locator('#line-0-unitPrice').fill('30');
+    await save(form, 'Create sales order');
+    await act(page, 'SO-000002', 'Confirm', /confirmed/i);
+    await act(page, 'SO-000002', 'Ship', /shipped/i);
+    await row(page, 'SO-000002').getByRole('button', { name: 'Invoice', exact: true }).click();
+    await expect(row(page, 'SO-000002').getByRole('button', { name: 'Invoice', exact: true })).toBeHidden();
+    await page.goto('/sales/invoices');
+    await act(page, 'INV-000002', 'Send', /sent/i);
+
+    await row(page, 'INV-000002').getByRole('button', { name: 'Write off', exact: true }).click();
+    form = page.getByRole('dialog');
+    await expect(form.getByLabel('Amount')).toHaveValue('30.00');
+    await choose(form.getByLabel('Expense account'), '5100');
+    await form.getByLabel('Reason').fill('The customer went out of business');
+    await shot(page, '10-write-off-form', false);
+    await save(form, 'Write off');
+    await expect(row(page, 'INV-000002')).toContainText(/written off/i);
+    await row(page, 'INV-000002').getByRole('button', { name: 'View' }).click();
+    await page.getByRole('button', { name: 'Undo write-off' }).scrollIntoViewIfNeeded();
+    await shot(page, '10-write-off-details', false);
+  });
+
   await test.step('open every screen, on a desktop and a phone', async () => {
     await page.goto('/dashboard');
     const links = page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link');
@@ -292,7 +318,7 @@ test('a company signs up, trades, reports and recovers its account', async ({ pa
       expect.soft(overflow, `${path} scrolls sideways on a phone`).toBeLessThanOrEqual(0);
     }
     await page.goto('/sales/invoices');
-    await row(page, 'Harbor Hotel').getByRole('button', { name: 'Credit', exact: true }).click();
+    await row(page, 'INV-000001').getByRole('button', { name: 'Credit', exact: true }).click();
     await page.getByRole('button', { name: 'Credit all that is left' }).click();
     await expect(page.getByRole('region', { name: 'Credit note totals' })).toContainText('$55.00');
     await shot(page, '11-phone-credit-form', false);
@@ -334,7 +360,9 @@ test('a company signs up, trades, reports and recovers its account', async ({ pa
     expect(file.suggestedFilename()).toMatch(/^sapsucks-brightline-supply-.+\.json$/);
     const { tables } = JSON.parse(await readFile(await file.path(), 'utf8'));
     expect(tables.SalesCustomer).toEqual([expect.objectContaining({ name: 'Harbor Hotel' })]);
-    expect(tables.SalesInvoice).toEqual([expect.objectContaining({ total: '82.5', status: 'PAID' })]);
+    expect(tables.SalesInvoice).toEqual([
+      expect.objectContaining({ total: '82.5', status: 'PAID' }), expect.objectContaining({ total: '30', status: 'WRITTEN_OFF' }),
+    ]);
     await expect(page.getByText('The export is complete')).toBeVisible();
 
     await page.getByRole('button', { name: 'Close organization…' }).click();

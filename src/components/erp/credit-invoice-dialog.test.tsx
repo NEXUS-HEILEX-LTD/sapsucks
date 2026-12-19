@@ -94,7 +94,7 @@ describe('CreditInvoiceDialog', () => {
     expect(dialog.form().checkValidity()).toBe(false);
 
     const options = [...(dialog.field('0-goods') as unknown as HTMLSelectElement).options].map((option) => option.textContent);
-    expect(options).toEqual(['Choose', 'No', 'Yes, into Main', 'Yes, into Annex']);
+    expect(options).toEqual(['Choose', 'No', 'Into Main', 'Into Annex']);
     dialog.enter('0-goods', 'stayed');
     expect(dialog.form().checkValidity()).toBe(true);
     // A product without stock of its own can't come back.
@@ -159,7 +159,7 @@ describe('CreditInvoiceDialog', () => {
   it('says that an invoice without lines cannot be credited', () => {
     open({ 'sales.creditNotes.creditable': queryResult({ ...invoice, lines: [] }) });
 
-    expect(screen.getByText('This invoice has no lines that could be credited.')).toBeTruthy();
+    expect(screen.getByText(/^This invoice has no lines that could be credited\./)).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Create credit note' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

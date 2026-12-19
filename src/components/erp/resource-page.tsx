@@ -649,12 +649,14 @@ function DetailPanel({
   row,
   onClose,
   onEdit,
+  onChanged,
   detailProcedure,
 }: {
   config: ResourceConfig;
   row: Record<string, any>;
   onClose: () => void;
   onEdit?: (row: Record<string, any>) => void;
+  onChanged: () => Promise<void>;
   detailProcedure?: string;
 }) {
   const { currency: organizationCurrency } = useOrganizationPreferences();
@@ -715,7 +717,7 @@ function DetailPanel({
             </div>
           </div>
         ) : null}
-        {config.detailSection ? <config.detailSection record={resolvedRow} currency={currency} /> : null}
+        {config.detailSection ? <config.detailSection record={resolvedRow} currency={currency} onChanged={onChanged} /> : null}
       </section>
     </div>
   );
@@ -973,6 +975,7 @@ export function ResourcePage({ config }: { config: ResourceConfig }) {
           detailProcedure={config.detailProcedure}
           onClose={() => setSelected(null)}
           onEdit={canEdit ? openEdit : undefined}
+          onChanged={refresh}
         />
       ) : null}
       {opened ? (

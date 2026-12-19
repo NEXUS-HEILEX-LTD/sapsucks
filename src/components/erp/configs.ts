@@ -2,6 +2,7 @@ import { CreditInvoiceDialog } from './credit-invoice-dialog';
 import { InvoiceCorrections } from './invoice-corrections';
 import type { FieldConfig, ResourceConfig, SelectOption } from './types';
 import { addDaysIso, calendarDate, todayIso } from './utils';
+import { WriteOffDialog } from './write-off-dialog';
 
 const activeOptions: SelectOption[] = [
   { label: 'Active', value: 'true' },
@@ -12,7 +13,7 @@ const quoteStatuses: SelectOption[] = ['DRAFT', 'SENT', 'ACCEPTED', 'REJECTED', 
   .map((value) => ({ label: value.replaceAll('_', ' '), value }));
 const orderStatuses: SelectOption[] = ['DRAFT', 'CONFIRMED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED']
   .map((value) => ({ label: value.replaceAll('_', ' '), value }));
-const invoiceStatuses: SelectOption[] = ['DRAFT', 'SENT', 'PARTIAL', 'PAID', 'CREDITED', 'OVERDUE', 'CANCELLED']
+const invoiceStatuses: SelectOption[] = ['DRAFT', 'SENT', 'PARTIAL', 'PAID', 'CREDITED', 'WRITTEN_OFF', 'OVERDUE', 'CANCELLED']
   .map((value) => ({ label: value.replaceAll('_', ' '), value }));
 const poStatuses: SelectOption[] = ['DRAFT', 'PENDING', 'APPROVED', 'SENT', 'PARTIAL', 'RECEIVED', 'CANCELLED']
   .map((value) => ({ label: value.replaceAll('_', ' '), value }));
@@ -30,8 +31,8 @@ const addressFields = (prefix: string): FieldConfig[] => [
 
 /** A document with a payment applied cannot be cancelled until the payment is reversed. */
 const hasPayments = (row: Record<string, unknown>) => Number(row.paidAmount ?? 0) > 0;
-/** Nor can an invoice with credit notes, until they are cancelled. */
-const hasCredits = (row: Record<string, unknown>) => Number(row.creditedAmount ?? 0) > 0;
+/** Nor can an invoice with credit notes or write-offs, until they are undone. */
+const isCorrected = (row: Record<string, unknown>) => Number(row.creditedAmount ?? 0) > 0 || Number(row.writtenOffAmount ?? 0) > 0;
 // Orders list their active (not cancelled) invoices; the server refuses a second invoice and a
 // shipment reversal while one exists.
 const hasActiveInvoice = (row: Record<string, unknown>) =>
@@ -188,13 +189,14 @@ export const resourceConfigs = {
     ],
     rowDialogs: [
       // An invoice with a zero total can have free goods that come back.
-      { label: 'Credit', permission: 'sales.invoices.credit', visible: (row) => !['DRAFT', 'CANCELLED'].includes(String(row.status)) && (Number(row.creditedAmount ?? 0) < Number(row.total) || Number(row.total) === 0), dialog: CreditInvoiceDialog },
+      { label: 'Credit', permission: 'sales.invoices.credit', visible: (row) => !['DRAFT', 'CANCELLED'].includes(String(row.status)) && (Number(row.creditedAmount ?? 0) + Number(row.writtenOffAmount ?? 0) < Number(row.total) || Number(row.total) === 0), dialog: CreditInvoiceDialog },
+      { label: 'Write off', permission: 'sales.invoices.credit', visible: (row) => ['SENT', 'PARTIAL', 'OVERDUE'].includes(String(row.status)), dialog: WriteOffDialog },
     ],
     detailSection: InvoiceCorrections,
     rowActions: [
       { label: 'Send', procedure: 'sales.invoices.updateStatus', input: (row) => ({ id: row.id, status: 'SENT' }), visible: (row) => row.status === 'DRAFT', tone: 'positive' },
       // An invoice with a zero total is paid as soon as it is issued; with nothing paid, it can still be cancelled.
-      { label: 'Cancel', procedure: 'sales.invoices.updateStatus', input: (row) => ({ id: row.id, status: 'CANCELLED' }), visible: (row) => !hasPayments(row) && !hasCredits(row) && (['DRAFT', 'SENT', 'OVERDUE'].includes(String(row.status)) || (row.status === 'PAID' && Number(row.total) === 0)), tone: 'danger', confirm: 'Cancel this invoice?' },
+      { label: 'Cancel', procedure: 'sales.invoices.updateStatus', input: (row) => ({ id: row.id, status: 'CANCELLED' }), visible: (row) => !hasPayments(row) && !isCorrected(row) && (['DRAFT', 'SENT', 'OVERDUE'].includes(String(row.status)) || (row.status === 'PAID' && Number(row.total) === 0)), tone: 'danger', confirm: 'Cancel this invoice?' },
     ],
   },
   creditNotes: {

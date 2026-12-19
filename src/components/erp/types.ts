@@ -118,6 +118,8 @@ export interface RowDialogConfig {
 export interface DetailSectionProps {
   record: Record<string, unknown>;
   currency: string;
+  /** Reloads the record and the list. */
+  onChanged: () => Promise<void>;
 }
 
 export interface ResourceConfig {

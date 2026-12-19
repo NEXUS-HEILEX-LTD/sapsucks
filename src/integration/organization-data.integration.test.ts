@@ -51,8 +51,10 @@ async function busyOrganization(label: string) {
   const invoice = await caller.sales.invoices.createFromOrder({ orderId: order.id, dueDate: DUE_DATE });
   await caller.sales.invoices.updateStatus({ id: invoice.id, status: 'SENT' });
   const payment = await caller.finance.payments.createCustomer({
-    customerId: customer.id, amount: 50, method: 'ACH', date, applications: [{ invoiceId: invoice.id, amount: 40.5 }],
+    customerId: customer.id, amount: 50, method: 'ACH', date, applications: [{ invoiceId: invoice.id, amount: 40 }],
   });
+  const [{ id: expenses }] = await caller.sales.invoices.writeOffAccounts();
+  await caller.sales.invoices.writeOff({ invoiceId: invoice.id, amount: 0.5, accountId: expenses, reason: 'Never paid' });
   await caller.finance.payments.refund({ id: payment.id, amount: 9.5, method: 'ACH' });
   await caller.sales.creditNotes.create({
     invoiceId: invoice.id, reason: 'Broken', lines: [{ invoiceLineId: invoice.lines[0].id, quantity: 1, warehouseId: warehouse.id }],

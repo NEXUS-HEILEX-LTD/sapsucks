@@ -117,6 +117,10 @@ describe.skipIf(!databaseAvailable)('Closing the books on PostgreSQL', () => {
     });
     const toCredit = await org.sentInvoice();
     const creditNote = await creditAll(await org.sentInvoice());
+    const writeOff = (amount: number) => caller.sales.invoices.writeOff({
+      invoiceId: toPay.id, amount, accountId: org.accounts.get('5100')!, reason: 'Never paid',
+    });
+    const writtenOff = await writeOff(2);
     const toReceive = await org.approvedPurchase();
     const toBill = await org.approvedPurchase();
     await org.receive(toBill);
@@ -141,6 +145,8 @@ describe.skipIf(!databaseAvailable)('Closing the books on PostgreSQL', () => {
       'record a payment on an invoice': () => caller.sales.invoices.recordPayment({ id: toPay.id, amount: 1 }),
       'credit an invoice': () => creditAll(toCredit),
       'cancel a credit note': () => caller.sales.creditNotes.cancel({ id: creditNote.id, reason: 'Wrong invoice' }),
+      'write off an invoice': () => writeOff(3),
+      'undo a write-off': () => caller.sales.invoices.undoWriteOff({ id: writtenOff.id, reason: 'Paid after all' }),
       'receive a customer payment': () => org.customerPayment(today),
       'pay a vendor': () => caller.finance.payments.createVendor({ vendorId: vendor.id, amount: 5, method: 'ACH', date: today }),
       'refund a payment': () => caller.finance.payments.refund({ id: onAccount.id, amount: 5, method: 'ACH' }),

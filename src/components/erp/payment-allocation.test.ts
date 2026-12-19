@@ -16,7 +16,7 @@ describe('payment allocation', () => {
     expect(centsToAmount(1005)).toBe('10.05');
     expect(openBalanceCents({ total: '110.10', paidAmount: '20.05' })).toBe(9005);
     expect(openBalanceCents({ total: '10', paidAmount: '10' })).toBe(0);
-    expect(openBalanceCents({ total: '110.10', paidAmount: '20.05', creditedAmount: '0.05' })).toBe(9000);
+    expect(openBalanceCents({ total: '110.10', paidAmount: '20.05', creditedAmount: '0.05', writtenOffAmount: '10' })).toBe(8000);
   });
 
   it('allocates oldest documents first until the payment runs out', () => {

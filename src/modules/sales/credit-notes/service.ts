@@ -90,7 +90,16 @@ function shippedCost(invoice: CreditedInvoice, productId: string) {
 
 /** How much of a credit was already paid. The rest takes off what is still to pay. */
 function alreadyPaid(invoice: CreditedInvoice, total: Prisma.Decimal) {
-  return total.minus(minDecimal(total, openBalance(invoice)));
+  const open = openBalance(invoice);
+  const paid = total.minus(minDecimal(total, open));
+  if (paid.greaterThan(invoice.paidAmount)) {
+    throw new DomainError(
+      `${invoice.writtenOffAmount.toFixed(2)} of this invoice was written off, so only ${open.plus(invoice.paidAmount).toFixed(2)} ` +
+        'of it can be credited. Undo the write-off to credit more',
+      'CONFLICT'
+    );
+  }
+  return paid;
 }
 
 export class CreditNoteService {

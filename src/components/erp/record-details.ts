@@ -25,8 +25,8 @@ const RELATION_LABELS: Record<string, string> = {
 const HIDDEN = ['id', 'orgId', 'passwordHash', 'lines', 'companyDetails', 'customerDetails'];
 const CODES = ['type', 'method', 'reason', 'referenceType', 'entityType'];
 const AMOUNTS = ['total', 'subtotal', 'cost', 'returnedCost', 'balance', 'totalDebits', 'totalCredits'];
-// Most invoices are never credited.
-const HIDDEN_IF_ZERO = ['creditedAmount'];
+// Most invoices are never corrected.
+const HIDDEN_IF_ZERO = ['creditedAmount', 'writtenOffAmount'];
 
 /** Database ids mean nothing to people. What they point to is shown by its name or number instead. */
 const isInternalId = (value: unknown) => typeof value === 'string' && /^c[a-z0-9]{24}$/.test(value);

@@ -2,8 +2,10 @@ import { z } from 'zod';
 import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { idsSchema } from '@/shared/listing';
 import { InvoiceService } from './service';
+import { WriteOffService } from './write-offs';
 
 const invoiceService = new InvoiceService();
+const writeOffService = new WriteOffService();
 
 const invoiceLineSchema = z.object({
   productId: z.string(),
@@ -20,6 +22,7 @@ const invoiceStatusSchema = z.enum([
   'OVERDUE',
   'CANCELLED',
   'CREDITED',
+  'WRITTEN_OFF',
 ]);
 
 export const invoicesRouter = createTRPCRouter({
@@ -89,8 +92,8 @@ export const invoicesRouter = createTRPCRouter({
     .input(
       z.object({
         id: z.string(),
-        // Only a credit note makes an invoice CREDITED.
-        status: invoiceStatusSchema.exclude(['CREDITED']),
+        // Only credit notes and write-offs give the others.
+        status: invoiceStatusSchema.exclude(['CREDITED', 'WRITTEN_OFF']),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -107,6 +110,26 @@ export const invoicesRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       return invoiceService.recordPayment(ctx.user.orgId, input.id, input.amount, ctx.user.id);
     }),
+
+  // Writing off needs the same permission as crediting: both make the customer owe less.
+  writeOffAccounts: permissionProcedure('sales.invoices.credit')
+    .query(({ ctx }) => writeOffService.accounts(ctx.user.orgId)),
+
+  writeOff: permissionProcedure('sales.invoices.credit')
+    .input(
+      z.object({
+        invoiceId: z.string(),
+        amount: z.number().positive(),
+        accountId: z.string(),
+        reason: z.string().trim().min(1, 'Enter a reason').max(2_000),
+        date: z.date().optional(),
+      }).strict()
+    )
+    .mutation(({ ctx, input }) => writeOffService.create(ctx.user.orgId, input, ctx.user.id)),
+
+  undoWriteOff: permissionProcedure('sales.invoices.credit')
+    .input(z.object({ id: z.string(), reason: z.string().trim().min(1, 'Enter a reason').max(2_000) }).strict())
+    .mutation(({ ctx, input }) => writeOffService.undo(ctx.user.orgId, input.id, input.reason, ctx.user.id)),
 
   update: permissionProcedure('sales.invoices.update')
     .input(

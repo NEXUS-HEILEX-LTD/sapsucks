@@ -9,6 +9,8 @@ node_modules
 npm-debug.log*
 pnpm-debug.log*
 *.tsbuildinfo
+deploy
+docker-compose*.yml
 docs
 e2e
 playwright-report

@@ -1,0 +1,49 @@
+#!/bin/sh
+# Keeps a recent full backup in every pgBackRest repository: the one on this server and, if configured,
+# the one away from it. In between, PostgreSQL sends every change to the same places (archive_command).
+#
+#   backup       run forever; this is the backup service
+#   backup now   take a backup in every repository and stop
+set -eu
+
+# The repositories whose last good backup is older than this many hours.
+due() {
+  pgbackrest info --output=json |
+    jq -L /usr/local/lib --argjson hours "$1" \
+      'include "backups"; repositories | select(.age == null or .age >= $hours * 3600) | .key'
+}
+
+take() { # repositories
+  failed=0
+  for repository in "$@"; do
+    # Wait for a backup that is already running.
+    flock /tmp/backup.lock pgbackrest --repo="$repository" --type=full --log-level-console=info backup || failed=1
+  done
+  return "$failed"
+}
+
+if [ "${1:-}" = now ]; then
+  # shellcheck disable=SC2046
+  take $(due 0)
+  exit
+fi
+
+until pgbackrest stanza-create; do sleep 10; done
+
+# A restored database continues on a new timeline. Its history file was written while archiving was off;
+# the archive needs it so that a later restore does not use the same timeline number again.
+for history in /var/lib/postgresql/data/pg_wal/*.history; do
+  if [ -e "$history" ]; then pgbackrest archive-push "$history"; fi
+done
+
+# Write something every minute, so that there is always something to archive. Otherwise a quiet night
+# would look like a stalled archive, and a restore could not stop at a moment without any changes after it.
+while :; do
+  psql -qtA -c "SELECT pg_logical_emit_message(true, 'sapsucks', 'heartbeat')" > /dev/null || true
+  sleep 60
+done &
+
+while :; do
+  # shellcheck disable=SC2046
+  if take $(due "$BACKUP_INTERVAL_HOURS"); then sleep 60; else sleep 600; fi
+done

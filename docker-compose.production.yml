@@ -1,6 +1,13 @@
-# Adds what real use needs to docker-compose.yml: an HTTPS proxy with rate limits. With
-# COMPOSE_FILE=docker-compose.yml:docker-compose.production.yml in .env, every docker compose command
-# uses both files. docs/PRODUCTION.md explains the settings.
+# Adds what real use needs to docker-compose.yml: an HTTPS proxy with rate limits, and backups that can
+# go back to any moment. With COMPOSE_FILE=docker-compose.yml:docker-compose.production.yml in .env,
+# every docker compose command uses both files. docs/PRODUCTION.md explains the settings.
+
+# For every container that reads or writes backups. .env.offsite adds storage away from this server.
+x-backup-settings: &backup-settings
+  image: sapsucks-postgres
+  env_file:
+    - path: .env.offsite
+      required: false
 
 services:
   migrate:
@@ -71,6 +78,98 @@ services:
     cap_drop:
       - ALL
 
+  db:
+    <<: *backup-settings
+    build: ./deploy/postgres
+    command:
+      - postgres
+      # Send every change to the backups: whenever 16 MB are full, and after 5 minutes at the latest.
+      - --archive_mode=on
+      - --archive_command=pgbackrest archive-push %p
+      - --archive_timeout=300
+    volumes:
+      - backups:/var/lib/pgbackrest
+    stop_grace_period: 1m
+
+  # Takes the daily full backups. Unhealthy while the last good backup or archived change is too old.
+  backup:
+    <<: *backup-settings
+    command: ["backup"]
+    user: postgres
+    init: true
+    environment:
+      PGHOST: db
+      PGUSER: sapsucks
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      PGDATABASE: sapsucks
+      PGBACKREST_REPO1_RETENTION_FULL: ${BACKUP_KEEP_DAYS:-14}
+      BACKUP_INTERVAL_HOURS: 24
+      BACKUP_MAX_AGE_HOURS: 26
+      WAL_MAX_AGE_MINUTES: 15
+    volumes:
+      - postgres_data:/var/lib/postgresql/data:ro
+      - backups:/var/lib/pgbackrest
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "check-backups"]
+      interval: 5m
+      timeout: 1m
+      retries: 1
+      # Time for the first backup, which "docker compose up --wait" waits for.
+      start_period: 10m
+      start_interval: 5s
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  # The next two only run when deploy/restore.sh starts them: the database as it was at RESTORE_TIME, in
+  # a volume of its own, and the app on top of it to show that it works.
+  restored-db:
+    <<: *backup-settings
+    profiles: [restore]
+    command: ["restore-and-run"]
+    user: postgres
+    environment:
+      RESTORE_TIME: ${RESTORE_TIME:-latest}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD is required}
+    volumes:
+      - restored_data:/var/lib/postgresql/data
+      - backups:/var/lib/pgbackrest:ro
+    healthcheck:
+      # Ready once it has caught up with RESTORE_TIME and accepts changes.
+      test: ["CMD-SHELL", "psql -U sapsucks -tAc 'SELECT NOT pg_is_in_recovery()' | grep -qx t"]
+      interval: 5s
+      timeout: 5s
+      start_period: 4h
+    stop_grace_period: 1m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  restored-app:
+    profiles: [restore]
+    image: sapsucks-app
+    init: true
+    environment:
+      DATABASE_URL: postgresql://sapsucks_app:${APP_DB_PASSWORD:?APP_DB_PASSWORD is required}@restored-db:5432/sapsucks
+      JWT_SECRET: ${RESTORED_JWT_SECRET:-}
+      NODE_ENV: production
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8877/api/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
 networks:
   edge:
     # Without IPv6 here, Docker would give every IPv6 visitor the same address. Only a server whose
@@ -78,4 +177,10 @@ networks:
     enable_ipv6: ${PROXY_IPV6:-true}
 
 volumes:
+  postgres_data:
+    # deploy/restore.sh --make-live sets DB_VOLUME to the volume of the restored database.
+    name: ${DB_VOLUME:-${COMPOSE_PROJECT_NAME}_postgres_data}
+  restored_data:
+    name: ${COMPOSE_PROJECT_NAME}_restored_${RESTORE_ID:-data}
+  backups:
   certificates:

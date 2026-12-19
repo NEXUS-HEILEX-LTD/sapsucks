@@ -1,6 +1,14 @@
 # Extra containers for the checks in CI. Not part of any deployment.
 
+# backups.sh runs an S3 server outside of this project, as storage.example.
+x-storage: &storage
+  extra_hosts: ["storage.example:host-gateway"]
+
 services:
+  db: *storage
+  backup: *storage
+  restored-db: *storage
+
   # Visitors, each with an address of its own.
   visitor-a: &visitor
     image: curlimages/curl:8.24.0

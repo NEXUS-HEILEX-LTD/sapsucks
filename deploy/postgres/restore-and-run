@@ -1,0 +1,25 @@
+#!/bin/sh
+# Restores the backups into this container's own, empty volume and runs PostgreSQL on the result. This is
+# the restored-db service; deploy/restore.sh starts it. The live database is not involved.
+#
+# RESTORE_TIME is "latest", or a moment such as 2026-12-19 14:30:00+00.
+set -eu
+
+if [ ! -e "$PGDATA/PG_VERSION" ]; then
+  # Running out of space would also stop the live database, which is usually on the same disk.
+  needed=$(pgbackrest info --output=json | jq '[.[0].backup[].info.size] | (max // 0) * 1.2 / 1048576 | ceil')
+  free=$(df -Pm "$PGDATA" | awk 'NR == 2 { print $4 }')
+  if [ "$free" -lt "$needed" ]; then
+    echo "The restored database needs about $needed MB, but only $free MB are free." >&2
+    exit 1
+  fi
+
+  # Follow the history that the backup belongs to, and never write to the backups of the live database.
+  set -- --target-timeline=current --archive-mode=off
+  if [ "$RESTORE_TIME" != latest ]; then
+    set -- "$@" --type=time "--target=$RESTORE_TIME" --target-action=promote
+  fi
+  pgbackrest "$@" --log-level-console=info restore
+fi
+
+exec postgres

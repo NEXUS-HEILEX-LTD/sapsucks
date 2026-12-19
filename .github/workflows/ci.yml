@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16.16-alpine3.24
+        image: postgres:16.16-alpine3.25
         env:
           POSTGRES_DB: sapsucks_test
           POSTGRES_USER: postgres
@@ -53,7 +53,7 @@ jobs:
         run: pnpm exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code
       - run: pnpm db:seed
       - run: pnpm lint
-      - run: shellcheck deploy/ci/*.sh
+      - run: shellcheck deploy/*.sh deploy/ci/*.sh deploy/postgres/{backup,check-backups,restore-and-run}
       - run: pnpm typecheck
       - run: pnpm test:coverage
       # Managed PostgreSQL gives nobody a superuser. Prepare a database the way docs/PRODUCTION.md says,
@@ -212,6 +212,9 @@ jobs:
           docker compose up --detach --wait visitor-a visitor-b visitor-c
       - name: Check the proxy and its limits
         run: deploy/ci/proxy.sh
+      - name: Check the backups, the restore drill and recovery on a new server
+        if: ${{ !cancelled() }}
+        run: deploy/ci/backups.sh
       - name: Check that the proxy gets a certificate for a real domain
         if: ${{ !cancelled() }}
         run: deploy/ci/certificate.sh

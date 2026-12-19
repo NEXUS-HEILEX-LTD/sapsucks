@@ -1,0 +1,23 @@
+#!/bin/sh
+# Says what is wrong with the backups and fails, or says nothing. The backup service is unhealthy while
+# this fails. By hand: docker compose exec backup check-backups
+set -eu
+
+problems=$(
+  pgbackrest info --output=json |
+    jq --raw-output -L /usr/local/lib --argjson hours "$BACKUP_MAX_AGE_HOURS" '
+      include "backups"; repositories
+      | if .age == null then "There is no good backup in repository \(.key) (\(.state))."
+        elif .age > $hours * 3600 then "The last good backup in repository \(.key) is \(.age / 3600 | floor) hours old."
+        else empty end'
+
+  psql -qtA -v ON_ERROR_STOP=1 -v minutes="$WAL_MAX_AGE_MINUTES" <<'SQL'
+SELECT format('The last changes were archived %s minutes ago.', age / 60)
+FROM (
+  SELECT extract(epoch FROM now() - greatest(last_archived_time, pg_postmaster_start_time()))::int AS age
+  FROM pg_stat_archiver
+) AS archive
+WHERE age > :minutes * 60;
+SQL
+)
+[ -z "$problems" ] || { echo "$problems"; exit 1; }

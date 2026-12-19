@@ -22,9 +22,15 @@ function getBaseUrl() {
 export function useClearCacheWhenIdentityChanges(queryClient: QueryClient, identity: string | null) {
   const previous = useRef(identity);
   useEffect(() => {
-    if (previous.current === identity) return;
+    const before = previous.current;
     previous.current = identity;
-    queryClient.clear();
+    // Nothing private is cached while signed out, and by now the new user's first requests have
+    // started (on every page load, when the session is restored). Clearing the cache here would
+    // cancel them and leave the page loading forever.
+    if (before === null || before === identity) return;
+    queryClient.removeQueries({ type: 'inactive' });
+    // What is still on screen is loaded again, as the new user.
+    void queryClient.resetQueries({ type: 'active' });
   }, [identity, queryClient]);
 }
 

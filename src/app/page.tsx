@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { registrationMode, type RegistrationMode } from '@/core/auth/registration-mode';
+import { SOURCE_CODE_URL } from '@/shared/source-code';
 
 // REGISTRATION_MODE is read for every request; the build does not know it.
 export const dynamic = 'force-dynamic';
@@ -119,7 +120,7 @@ export default function HomePage() {
         </section>
       </main>
 
-      <footer className="border-t border-white/10 px-4 py-8 text-center text-xs text-slate-500">SAPSucks · Open source under the AGPL-3.0 license</footer>
+      <footer className="border-t border-white/10 px-4 py-8 text-center text-xs text-slate-500">SAPSucks · Open source under the AGPL-3.0 license · <a href={SOURCE_CODE_URL} className="underline hover:text-slate-300">Source code</a></footer>
     </div>
   );
 }

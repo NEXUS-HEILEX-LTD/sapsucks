@@ -8,6 +8,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { useRequireSession } from '@/hooks/useRequireSession';
 import { hasPermission } from '@/core/permissions';
+import { SOURCE_CODE_URL } from '@/shared/source-code';
 import { configureFormatting, initials } from './utils';
 
 interface NavItem {
@@ -106,6 +107,11 @@ export function OrganizationFormatting({ children }: { children: React.ReactNode
   return <Fragment key={`${locale}|${timezone}`}>{children}</Fragment>;
 }
 
+/** The menu is longer than most screens: show where the user is in it. */
+function scrollIntoMenu(link: HTMLAnchorElement | null) {
+  link?.scrollIntoView?.({ block: 'nearest' });
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -165,6 +171,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     key={item.href}
                     href={item.href}
                     aria-current={active ? 'page' : undefined}
+                    ref={active ? scrollIntoMenu : undefined}
                     className={`erp-sidebar-link ${active ? 'erp-sidebar-link-active' : ''}`}
                   >
                     <span>{item.label}</span>
@@ -225,11 +232,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="relative flex items-center gap-2">
-            {hasPermission(user?.permissions ?? [], 'sales.orders.read') ? (
-              <Link href="/sales/orders" className="erp-button erp-button-secondary hidden sm:inline-flex">
-                Find records
-              </Link>
-            ) : null}
             <button
               type="button"
               className="flex items-center gap-2 rounded-xl px-2 py-1.5 text-left transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
@@ -260,6 +262,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <Link href="/change-password" className="erp-account-link" role="menuitem">
                   Change password
                 </Link>
+                <a href={SOURCE_CODE_URL} className="erp-account-link" role="menuitem" target="_blank" rel="noreferrer">
+                  Source code
+                </a>
                 <button
                   type="button"
                   role="menuitem"

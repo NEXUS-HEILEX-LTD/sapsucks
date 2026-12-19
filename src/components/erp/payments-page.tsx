@@ -15,7 +15,7 @@ import {
   openBalanceCents,
   toCents,
 } from './payment-allocation';
-import { calendarDate, formatDate, formatMoney, normalizeRows, resolvePath, todayIso, totalPages, totalRows } from './utils';
+import { calendarDate, formatDate, formatMoney, humanize, normalizeRows, resolvePath, todayIso, totalPages, totalRows } from './utils';
 
 type PaymentKind = 'customer' | 'vendor';
 type Allocations = Record<string, string>;
@@ -30,6 +30,16 @@ const OPEN_STATUSES: Record<PaymentKind, string[]> = {
   customer: ['SENT', 'PARTIAL', 'OVERDUE'],
   vendor: ['RECEIVED', 'PARTIAL', 'OVERDUE'],
 };
+
+const PAYMENT_METHODS = [
+  { value: 'BANK_TRANSFER', label: 'Bank transfer' },
+  { value: 'CARD', label: 'Card' },
+  { value: 'CHECK', label: 'Check' },
+  { value: 'CASH', label: 'Cash' },
+  { value: 'OTHER', label: 'Other' },
+];
+// The server takes payments and refunds only through active cash and bank accounts.
+const CASH_ACCOUNTS = { isActive: true, type: 'ASSET', codePrefix: '10' };
 
 function emptyForm() {
   return {
@@ -157,12 +167,97 @@ function OpenDocumentAllocation({
   );
 }
 
+/** Pays back what is still on account: to the customer, or from a prepaid vendor. */
+function RefundDialog({
+  payment,
+  currency,
+  onClose,
+  onRefunded,
+}: {
+  payment: Record<string, any>;
+  currency: string;
+  onClose: () => void;
+  onRefunded: () => Promise<void>;
+}) {
+  const refundProcedure = resolvePath(trpc, 'finance.payments.refund') as any;
+  const refundPayment = refundProcedure.useMutation({ retry: false });
+  const available = centsToAmount(toCents(payment.unappliedAmount));
+  const [form, setForm] = useState({ amount: available, method: String(payment.method), accountId: '' });
+  const [message, setMessage] = useState('');
+  // Payments recorded through the API can have a method of their own, such as ACH.
+  const methods = PAYMENT_METHODS.some((method) => method.value === payment.method)
+    ? PAYMENT_METHODS
+    : [{ value: String(payment.method), label: humanize(String(payment.method)) }, ...PAYMENT_METHODS];
+  const account = payment.account ? `${payment.account.code} · ${payment.account.name}` : null;
+  // Without a choice the refund goes through the payment's own account, which may be closed by now.
+  const accountClosed = payment.account?.isActive === false;
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setMessage('');
+    try {
+      await refundPayment.mutateAsync({
+        id: String(payment.id),
+        amount: Number(form.amount),
+        method: form.method,
+        accountId: form.accountId || undefined,
+      });
+      await onRefunded();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'The refund could not be recorded.');
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="refund-title">
+      <button type="button" className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm" onClick={onClose} aria-label="Close refund form" />
+      <form onSubmit={submit} className="relative max-h-[calc(100vh-2rem)] w-full max-w-xl overflow-y-auto rounded-3xl bg-white shadow-2xl">
+        <div className="border-b border-slate-200 px-6 py-5">
+          <p className="erp-eyebrow">Cash management</p>
+          <h2 id="refund-title" className="mt-1 text-xl font-bold text-slate-950">Refund {formatMoney(available, currency)} on account</h2>
+          <p className="mt-1 text-sm text-slate-500">{String(payment.partnerName ?? '')} · {formatDate(payment.date)} · {String(payment.reference ?? payment.method ?? '')}</p>
+        </div>
+        <div className="grid gap-5 p-6 sm:grid-cols-2">
+          {message ? <div className="sm:col-span-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">{message}</div> : null}
+          <label><span className="erp-label">Refund amount *</span><input className="erp-input" required type="number" min="0.01" step="0.01" max={available} value={form.amount} onChange={(event) => setForm({ ...form, amount: event.target.value })} /></label>
+          <label><span className="erp-label">Method *</span><select className="erp-input" required value={form.method} onChange={(event) => setForm({ ...form, method: event.target.value })}>{methods.map((method) => <option key={method.value} value={method.value}>{method.label}</option>)}</select></label>
+          <div className="sm:col-span-2">
+            <label htmlFor="refund-account" className="erp-label">Cash / bank account{accountClosed ? ' *' : ''}</label>
+            <LookupSelect
+              id="refund-account"
+              procedure="finance.accounts.list"
+              label="Cash account"
+              labelKey="code"
+              secondaryKey="name"
+              filters={CASH_ACCOUNTS}
+              required={accountClosed}
+              emptyLabel={accountClosed ? 'Choose an active account' : account ? `Account of the payment (${account})` : 'Use default account'}
+              value={form.accountId}
+              onChange={(value) => setForm({ ...form, accountId: value })}
+            />
+            <p className="mt-1.5 text-xs text-slate-500">
+              {accountClosed ? `The account of the payment (${account}) is inactive. Choose another one for the refund.`
+                : payment.type === 'VENDOR_PAYMENT' ? 'The vendor pays the money into this account.'
+                  : 'The money is paid out of this account.'}
+            </p>
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 rounded-b-3xl border-t border-slate-200 bg-slate-50 px-6 py-4">
+          <SecondaryButton onClick={onClose}>Cancel</SecondaryButton>
+          <PrimaryButton type="submit" disabled={refundPayment.isPending}>{refundPayment.isPending ? 'Saving…' : 'Record refund'}</PrimaryButton>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 export function PaymentsPage() {
   const { user } = useAuth();
   const { currency } = useOrganizationPreferences();
   const [type, setType] = useState('');
   const [page, setPage] = useState(1);
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [refunding, setRefunding] = useState<Record<string, any> | null>(null);
   const [message, setMessage] = useState('');
   const [form, setForm] = useState(emptyForm);
   const [allocations, setAllocations] = useState<Allocations>({});
@@ -171,13 +266,11 @@ export function PaymentsPage() {
   const vendorProcedure = resolvePath(trpc, 'finance.payments.createVendor') as any;
   const applyProcedure = resolvePath(trpc, 'finance.payments.applyToDocuments') as any;
   const reverseProcedure = resolvePath(trpc, 'finance.payments.reverse') as any;
-  const refundProcedure = resolvePath(trpc, 'finance.payments.refund') as any;
   const payments = listProcedure.useQuery({ page, pageSize: PAGE_SIZE, type: type || undefined }, { retry: false });
   const customerPayment = customerProcedure.useMutation({ retry: false });
   const vendorPayment = vendorProcedure.useMutation({ retry: false });
   const applyPayment = applyProcedure.useMutation({ retry: false });
   const reversePayment = reverseProcedure.useMutation({ retry: false });
-  const refundPayment = refundProcedure.useMutation({ retry: false });
   const rows = normalizeRows(payments.data).map((row) => ({ ...row, currency }));
   const pages = totalPages(payments.data, 1);
   const pending = customerPayment.isPending || vendorPayment.isPending || applyPayment.isPending;
@@ -241,29 +334,6 @@ export function PaymentsPage() {
     }
   };
 
-  // Pays back what is still on account: to the customer, or from a prepaid vendor.
-  const refund = async (row: Record<string, any>) => {
-    const available = toCents(row.unappliedAmount) / 100;
-    const requested = window.prompt(
-      `Refund how much of the ${formatMoney(row.unappliedAmount, currency)} on account?`,
-      available.toFixed(2)
-    );
-    if (!requested?.trim()) return;
-    const amount = Number(requested);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      window.alert('Enter a positive amount.');
-      return;
-    }
-    const method = window.prompt('Refund method (for example ACH or check)?', String(row.method ?? ''));
-    if (!method?.trim()) return;
-    try {
-      await refundPayment.mutateAsync({ id: String(row.id), amount, method: method.trim() });
-      await payments.refetch();
-    } catch (error) {
-      window.alert(error instanceof Error ? error.message : 'The refund could not be recorded.');
-    }
-  };
-
   const reverse = async (row: Record<string, any>) => {
     const reason = window.prompt('Reason for reversing this payment?');
     if (!reason?.trim()) return;
@@ -320,7 +390,7 @@ export function PaymentsPage() {
                     <button type="button" className="erp-table-action text-emerald-700" onClick={() => openApply(row)}>Apply</button>
                   ) : null}
                   {canCreate && !row.reversedAt && toCents(row.unappliedAmount) > 0 ? (
-                    <button type="button" className="erp-table-action text-amber-700" disabled={refundPayment.isPending} onClick={() => refund(row)}>Refund</button>
+                    <button type="button" className="erp-table-action text-amber-700" onClick={() => setRefunding(row)}>Refund</button>
                   ) : null}
                   {/* A payment with refunds cannot be reversed. */}
                   {canReverse && !row.reversedAt && toCents(row.refundedAmount) === 0 ? (
@@ -338,6 +408,15 @@ export function PaymentsPage() {
           </div>
         ) : null}
       </section>
+
+      {refunding ? (
+        <RefundDialog
+          payment={refunding}
+          currency={currency}
+          onClose={() => setRefunding(null)}
+          onRefunded={async () => { setRefunding(null); await payments.refetch(); }}
+        />
+      ) : null}
 
       {dialog ? (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="payment-title">
@@ -359,8 +438,8 @@ export function PaymentsPage() {
                   <div className="sm:col-span-2"><label htmlFor="payment-partner" className="erp-label">{partnerLabel} *</label><LookupSelect key={dialog.kind} id="payment-partner" procedure={dialog.kind === 'customer' ? 'sales.customers.list' : 'purchasing.vendors.list'} label={partnerLabel} secondaryKey={dialog.kind === 'customer' ? 'email' : 'code'} filters={{ isActive: true }} required value={form.partnerId} onChange={(value) => { setForm({ ...form, partnerId: value }); setAllocations({}); }} /></div>
                   <label><span className="erp-label">Payment amount *</span><input className="erp-input" required type="number" min="0.01" step="0.01" value={form.amount} onChange={(event) => setForm({ ...form, amount: event.target.value })} /></label>
                   <label><span className="erp-label">Payment date *</span><input className="erp-input" required type="date" value={form.date} onChange={(event) => setForm({ ...form, date: event.target.value })} /></label>
-                  <label><span className="erp-label">Method *</span><select className="erp-input" required value={form.method} onChange={(event) => setForm({ ...form, method: event.target.value })}><option value="BANK_TRANSFER">Bank transfer</option><option value="CARD">Card</option><option value="CHECK">Check</option><option value="CASH">Cash</option><option value="OTHER">Other</option></select></label>
-                  <div><label htmlFor="payment-account" className="erp-label">Cash / bank account</label><LookupSelect id="payment-account" procedure="finance.accounts.list" label="Cash account" labelKey="code" secondaryKey="name" filters={{ isActive: true, type: 'ASSET', codePrefix: '10' }} emptyLabel="Use default account" value={form.accountId} onChange={(value) => setForm({ ...form, accountId: value })} /></div>
+                  <label><span className="erp-label">Method *</span><select className="erp-input" required value={form.method} onChange={(event) => setForm({ ...form, method: event.target.value })}>{PAYMENT_METHODS.map((method) => <option key={method.value} value={method.value}>{method.label}</option>)}</select></label>
+                  <div><label htmlFor="payment-account" className="erp-label">Cash / bank account</label><LookupSelect id="payment-account" procedure="finance.accounts.list" label="Cash account" labelKey="code" secondaryKey="name" filters={CASH_ACCOUNTS} emptyLabel="Use default account" value={form.accountId} onChange={(value) => setForm({ ...form, accountId: value })} /></div>
                   <label className="sm:col-span-2"><span className="erp-label">Reference</span><input className="erp-input" value={form.reference} onChange={(event) => setForm({ ...form, reference: event.target.value })} placeholder="Bank reference" /></label>
                 </>
               ) : null}

@@ -152,18 +152,78 @@ describe('PaymentsPage', () => {
     expect(within(row('REFUNDED')).queryByRole('button', { name: 'Refund' })).not.toBeNull();
   });
 
-  it('refunds what is left on account', async () => {
-    const prompt = vi.spyOn(window, 'prompt').mockReturnValueOnce('20.00').mockReturnValueOnce('Check');
-    render(<PaymentsPage />);
+  describe('refunds', () => {
+    const cash = { id: 'account-1', code: '1000', name: 'Cash', isActive: true };
+    const bank = { id: 'account-2', code: '1010', name: 'Bank', isActive: true };
 
-    fireEvent.click(screen.getByRole('button', { name: 'Refund' }));
+    /** Opens the refund form of the on-account payment, with changes to that payment. */
+    function openRefund(changes: Record<string, unknown> = {}) {
+      trpcCalls.query.mockImplementation((path: string, input: Record<string, any> | undefined, options?: { enabled?: boolean }) =>
+        path === 'finance.payments.list' ? queryResult(pageOf([{ ...onAccountPayment, account: cash, ...changes }]))
+          : path === 'finance.accounts.list' && options?.enabled !== false ? queryResult(pageOf([cash, bank]))
+            : respond(path, input, options));
+      const { container } = render(<PaymentsPage />);
+      fireEvent.click(screen.getByRole('button', { name: 'Refund' }));
+      const account = container.querySelector('#refund-account') as HTMLSelectElement;
+      return { dialog: within(screen.getByRole('dialog')), form: container.querySelector('form')!, account };
+    }
 
-    await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalledWith('finance.payments.refund', {
-      id: 'payment-9',
-      amount: 20,
-      method: 'Check',
-    }));
-    expect(prompt.mock.calls[0][1]).toBe('20.00');
-    prompt.mockRestore();
+    it('offers everything on account, through the method and account of the payment', async () => {
+      const { dialog, form, account } = openRefund();
+      expect((dialog.getByLabelText('Refund amount *') as HTMLInputElement).value).toBe('20.00');
+      expect((dialog.getByLabelText('Method *') as HTMLSelectElement).value).toBe('ACH');
+      expect(account.selectedOptions[0].textContent).toBe('Account of the payment (1000 · Cash)');
+
+      fireEvent.submit(form);
+
+      await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalledWith('finance.payments.refund', {
+        id: 'payment-9', amount: 20, method: 'ACH', accountId: undefined,
+      }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    });
+
+    it('refunds a chosen amount from a chosen cash or bank account', async () => {
+      const { dialog, form, account } = openRefund();
+      setValue(dialog.getByLabelText('Refund amount *'), '12.50');
+      setValue(dialog.getByLabelText('Method *'), 'CHECK');
+      setValue(account, 'account-2');
+      fireEvent.submit(form);
+
+      await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalledWith('finance.payments.refund', {
+        id: 'payment-9', amount: 12.5, method: 'CHECK', accountId: 'account-2',
+      }));
+      expect(trpcCalls.query).toHaveBeenCalledWith(
+        'finance.accounts.list',
+        expect.objectContaining({ isActive: true, type: 'ASSET', codePrefix: '10' }),
+        expect.anything()
+      );
+    });
+
+    it('asks for another account when the one of the payment is inactive', () => {
+      const { dialog, form, account } = openRefund({ account: { ...cash, code: '1020', name: 'Old bank', isActive: false } });
+      expect(dialog.getByText('The account of the payment (1020 · Old bank) is inactive. Choose another one for the refund.')).toBeTruthy();
+      expect(form.checkValidity()).toBe(false);
+
+      setValue(account, 'account-2');
+      expect(form.checkValidity()).toBe(true);
+    });
+
+    it('accepts only amounts that are on account', () => {
+      const { dialog } = openRefund();
+      const amount = dialog.getByLabelText('Refund amount *') as HTMLInputElement;
+
+      for (const [value, valid] of [['20', true], ['0.01', true], ['20.01', false], ['0', false], ['', false]] as const) {
+        setValue(amount, value);
+        expect(amount.checkValidity(), value).toBe(valid);
+      }
+    });
+
+    it('keeps the form open and shows why the server refused a refund', async () => {
+      trpcCalls.mutate.mockRejectedValue(new Error('The refund exceeds the unapplied amount of 5.00'));
+      const { dialog, form } = openRefund();
+      fireEvent.submit(form);
+
+      expect((await dialog.findByRole('alert')).textContent).toBe('The refund exceeds the unapplied amount of 5.00');
+    });
   });
 });

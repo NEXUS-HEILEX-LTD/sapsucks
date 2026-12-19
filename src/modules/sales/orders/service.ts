@@ -7,6 +7,7 @@ import {
   DomainError,
   retaxDocument,
 } from '@/shared/domain';
+import { LINE_ORDER } from '@/shared/listing';
 import { roundMoney, sumDecimals, toDecimal, type DecimalValue } from '@/shared/money';
 import {
   assertCustomer,
@@ -66,7 +67,7 @@ interface ListOptions {
 }
 
 const orderInclude = {
-  lines: { include: { product: true }, orderBy: { id: 'asc' as const } },
+  lines: { include: { product: true }, orderBy: LINE_ORDER },
   customer: true,
   quote: true,
   warehouse: true,
@@ -173,6 +174,7 @@ export class OrderService {
           total: totals.total,
           lines: {
             create: lines.map((line, index) => ({
+              lineNumber: index + 1,
               productId: line.productId,
               quantity: totals.lines[index].quantity,
               unitPrice: totals.lines[index].unitPrice,
@@ -199,7 +201,7 @@ export class OrderService {
   async createFromQuote(orgId: string, quoteId: string, warehouseId?: string, actorId?: string) {
     const quote = await db.salesQuote.findFirst({
       where: { id: quoteId, orgId },
-      include: { lines: true },
+      include: { lines: { orderBy: LINE_ORDER } },
     });
     if (!quote) throw new DomainError('Quote not found', 'NOT_FOUND');
     // The organization's default warehouse, else any active warehouse.
@@ -594,6 +596,7 @@ export class OrderService {
       await tx.salesOrderLine.deleteMany({ where: { orderId: id } });
       await tx.salesOrderLine.createMany({
         data: pricedLines.map((line, index) => ({
+          lineNumber: index + 1,
           orderId: id,
           productId: line.productId,
           quantity: totals.lines[index].quantity,
@@ -652,6 +655,7 @@ export class OrderService {
         await tx.salesOrderLine.deleteMany({ where: { orderId: id } });
         await tx.salesOrderLine.createMany({
           data: lines.map((line, index) => ({
+            lineNumber: index + 1,
             orderId: id,
             productId: line.productId,
             quantity: totals.lines[index].quantity,

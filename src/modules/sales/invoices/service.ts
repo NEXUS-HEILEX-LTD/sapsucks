@@ -17,6 +17,7 @@ import {
 } from '@/shared/db/erp';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
+import { LINE_ORDER } from '@/shared/listing';
 import { calendarDay } from '@/shared/business-date';
 
 export interface InvoiceLineInput {
@@ -57,7 +58,7 @@ interface ListOptions {
 }
 
 const invoiceInclude = {
-  lines: { include: { product: true }, orderBy: { id: 'asc' as const } },
+  lines: { include: { product: true }, orderBy: LINE_ORDER },
   customer: true,
   order: true,
   arEntries: true,
@@ -126,6 +127,7 @@ export class InvoiceService {
           total: totals.total,
           lines: {
             create: input.lines.map((line, index) => ({
+              lineNumber: index + 1,
               productId: line.productId,
               quantity: totals.lines[index].quantity,
               unitPrice: totals.lines[index].unitPrice,
@@ -151,7 +153,7 @@ export class InvoiceService {
   async createFromOrder(orgId: string, orderId: string, dueDate: Date, actorId?: string) {
     const order = await db.salesOrder.findFirst({
       where: { id: orderId, orgId },
-      include: { lines: true },
+      include: { lines: { orderBy: LINE_ORDER } },
     });
     if (!order) throw new DomainError('Order not found', 'NOT_FOUND');
     return this.create(

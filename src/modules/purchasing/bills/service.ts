@@ -54,7 +54,7 @@ const transactionOptions = {
 const billInclude = {
   vendor: true,
   order: true,
-  lines: { include: { product: true, orderLine: true } },
+  lines: { include: { product: true, orderLine: true }, orderBy: { orderLine: { lineNumber: 'asc' } } },
   apEntries: true,
   paymentApplications: { include: { payment: true } },
 } as const;

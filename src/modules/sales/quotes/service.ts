@@ -4,6 +4,7 @@ import { assertDocumentLines, calculateDocumentTotals, DomainError, retaxDocumen
 import type { DecimalValue } from '@/shared/money';
 import { withListPrices } from '@/modules/sales/pricing/resolution';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
+import { LINE_ORDER } from '@/shared/listing';
 import { defaultTaxRate, organizationSettings } from '@/shared/db/organization-defaults';
 import {
   assertCustomer,
@@ -49,7 +50,7 @@ interface ListOptions {
 }
 
 const quoteInclude = {
-  lines: { include: { product: true }, orderBy: { id: 'asc' as const } },
+  lines: { include: { product: true }, orderBy: LINE_ORDER },
   customer: true,
 };
 
@@ -112,6 +113,7 @@ export class QuoteService {
           total: totals.total,
           lines: {
             create: lines.map((line, index) => ({
+              lineNumber: index + 1,
               productId: line.productId,
               quantity: totals.lines[index].quantity,
               unitPrice: totals.lines[index].unitPrice,
@@ -225,6 +227,7 @@ export class QuoteService {
       await tx.salesQuoteLine.deleteMany({ where: { quoteId: id } });
       await tx.salesQuoteLine.createMany({
         data: pricedLines.map((line, index) => ({
+          lineNumber: index + 1,
           quoteId: id,
           productId: line.productId,
           quantity: totals.lines[index].quantity,
@@ -277,6 +280,7 @@ export class QuoteService {
         await tx.salesQuoteLine.deleteMany({ where: { quoteId: id } });
         await tx.salesQuoteLine.createMany({
           data: lines.map((line, index) => ({
+            lineNumber: index + 1,
             quoteId: id,
             productId: line.productId,
             quantity: totals.lines[index].quantity,

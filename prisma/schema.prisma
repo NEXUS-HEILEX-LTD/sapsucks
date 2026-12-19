@@ -220,13 +220,15 @@ enum QuoteStatus {
 }
 
 model SalesQuoteLine {
-  id        String  @id @default(cuid())
-  quoteId   String  @map("quote_id")
-  productId String  @map("product_id")
-  quantity  Decimal @db.Decimal(19, 4)
-  unitPrice Decimal @map("unit_price") @db.Decimal(19, 4)
-  discount  Decimal @default(0) @db.Decimal(5, 2)
-  total     Decimal @db.Decimal(19, 4)
+  id         String  @id @default(cuid())
+  quoteId    String  @map("quote_id")
+  productId  String  @map("product_id")
+  /// The line's place in the document, from 1.
+  lineNumber Int     @default(0) @map("line_number")
+  quantity   Decimal @db.Decimal(19, 4)
+  unitPrice  Decimal @map("unit_price") @db.Decimal(19, 4)
+  discount   Decimal @default(0) @db.Decimal(5, 2)
+  total      Decimal @db.Decimal(19, 4)
 
   quote   SalesQuote @relation(fields: [quoteId], references: [id], onDelete: Cascade)
   product InvProduct @relation(fields: [productId], references: [id])
@@ -277,6 +279,8 @@ model SalesOrderLine {
   id                  String   @id @default(cuid())
   orderId             String   @map("order_id")
   productId           String   @map("product_id")
+  /// The line's place in the document, from 1.
+  lineNumber          Int      @default(0) @map("line_number")
   quantity            Decimal  @db.Decimal(19, 4)
   unitPrice           Decimal  @map("unit_price") @db.Decimal(19, 4)
   discount            Decimal  @default(0) @db.Decimal(5, 2)
@@ -334,13 +338,15 @@ enum InvoiceStatus {
 }
 
 model SalesInvoiceLine {
-  id        String  @id @default(cuid())
-  invoiceId String  @map("invoice_id")
-  productId String  @map("product_id")
-  quantity  Decimal @db.Decimal(19, 4)
-  unitPrice Decimal @map("unit_price") @db.Decimal(19, 4)
-  discount  Decimal @default(0) @db.Decimal(5, 2)
-  total     Decimal @db.Decimal(19, 4)
+  id         String  @id @default(cuid())
+  invoiceId  String  @map("invoice_id")
+  productId  String  @map("product_id")
+  /// The line's place in the document, from 1.
+  lineNumber Int     @default(0) @map("line_number")
+  quantity   Decimal @db.Decimal(19, 4)
+  unitPrice  Decimal @map("unit_price") @db.Decimal(19, 4)
+  discount   Decimal @default(0) @db.Decimal(5, 2)
+  total      Decimal @db.Decimal(19, 4)
 
   invoice SalesInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   product InvProduct   @relation(fields: [productId], references: [id])

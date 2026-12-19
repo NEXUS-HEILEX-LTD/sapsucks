@@ -47,6 +47,7 @@ const receiptInclude = {
       product: true,
       orderLine: true,
     },
+    orderBy: { orderLine: { lineNumber: 'asc' } },
   },
 } as const;
 

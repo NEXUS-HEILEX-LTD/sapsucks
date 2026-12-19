@@ -40,3 +40,6 @@ export function pageResult<T>(data: T[], total: number, options: { page: number;
 export function idsFilter(ids?: string[]): { id?: { in: string[] } } {
   return ids && ids.length > 0 ? { id: { in: ids } } : {};
 }
+
+/** The lines of a sales document in the order they were entered. */
+export const LINE_ORDER = [{ lineNumber: 'asc' as const }, { id: 'asc' as const }];

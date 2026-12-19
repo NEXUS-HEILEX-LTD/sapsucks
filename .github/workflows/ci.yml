@@ -185,8 +185,8 @@ jobs:
         working-directory: /tmp/quick-start/sapsucks
         run: |
           # The first test uses the link that the commands in README.md have printed.
-          second=$(docker compose run --rm -T migrate pnpm --silent invite:create | sed -n 's/^Invite code: *//p')
-          echo "E2E_INVITE_CODES=$(cat /tmp/first-invite),$second" >> "$GITHUB_ENV"
+          invite() { docker compose run --rm -T migrate pnpm --silent invite:create | sed -n 's/^Invite code: *//p'; }
+          echo "E2E_INVITE_CODES=$(cat /tmp/first-invite),$(invite),$(invite)" >> "$GITHUB_ENV"
       - name: Start a large export over a slow connection
         working-directory: /tmp/quick-start/sapsucks
         run: deploy/ci/slow-export.sh start

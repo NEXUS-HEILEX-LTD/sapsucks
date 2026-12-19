@@ -1,9 +1,7 @@
-x-app-environment: &app-environment
-  DATABASE_URL: postgresql://sapsucks:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/sapsucks
-  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
-  JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-15m}
-  REFRESH_TOKEN_EXPIRY_DAYS: ${REFRESH_TOKEN_EXPIRY_DAYS:-7}
-  TRUST_PROXY: ${TRUST_PROXY:-false}
+x-postgres-image: &postgres-image postgres:16.16-alpine3.24
+
+# For the app, and for the operator commands in the migrate service.
+x-settings: &settings
   REGISTRATION_MODE: ${REGISTRATION_MODE:-invite}
   CLOSED_ORGANIZATION_RETENTION_DAYS: ${CLOSED_ORGANIZATION_RETENTION_DAYS:-3653}
   APP_URL: ${APP_URL:-}
@@ -14,22 +12,51 @@ services:
     build:
       context: .
       target: migration
-    environment: *app-environment
+    image: sapsucks-migration
+    environment:
+      <<: *settings
+      # The role that owns the tables. Only migrations and operator commands use it.
+      DATABASE_URL: postgresql://sapsucks:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/sapsucks
     depends_on:
       db:
         condition: service_healthy
+    restart: "no"
+
+  # Creates the app's role, and gives it its rights again after every migration.
+  app-role:
+    image: *postgres-image
+    command: ["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-f", "/app-role.sql"]
+    environment:
+      PGHOST: db
+      PGUSER: sapsucks
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      PGDATABASE: sapsucks
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD is required}
+    volumes:
+      - ./deploy/postgres/app-role.sql:/app-role.sql:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     restart: "no"
 
   app:
     build:
       context: .
       target: runner
+    image: sapsucks-app
     init: true
     ports:
       - "8877:8877"
-    environment: *app-environment
+    environment:
+      <<: *settings
+      # The app's own role, limited to reading and changing rows (deploy/postgres/app-role.sql).
+      DATABASE_URL: postgresql://sapsucks_app:${APP_DB_PASSWORD:?APP_DB_PASSWORD is required}@db:5432/sapsucks
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-15m}
+      REFRESH_TOKEN_EXPIRY_DAYS: ${REFRESH_TOKEN_EXPIRY_DAYS:-7}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
     depends_on:
-      migrate:
+      app-role:
         condition: service_completed_successfully
     restart: unless-stopped
     security_opt:
@@ -39,7 +66,7 @@ services:
     stop_grace_period: 30s
 
   db:
-    image: postgres:16.16-alpine3.24
+    image: *postgres-image
     volumes:
       - postgres_data:/var/lib/postgresql/data
     environment:
@@ -47,7 +74,8 @@ services:
       POSTGRES_USER: sapsucks
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sapsucks -d sapsucks"]
+      # Over TCP, because the first start briefly runs a server that only listens on its socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U sapsucks -d sapsucks"]
       interval: 5s
       timeout: 5s
       retries: 10

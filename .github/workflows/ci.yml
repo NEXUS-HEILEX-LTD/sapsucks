@@ -55,6 +55,34 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test:coverage
+      # Managed PostgreSQL gives nobody a superuser. Prepare a database the way docs/PRODUCTION.md says,
+      # then run the database tests as the role the app has in production.
+      - name: Prepare a database without a superuser
+        env:
+          OWNER_DATABASE_URL: postgresql://sapsucks_owner:ci-only-owner-password@localhost:5432/sapsucks_managed
+          APP_DB_PASSWORD: ci-only-app-password
+        run: |
+          psql postgresql://postgres:postgres@localhost:5432/postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE sapsucks_owner LOGIN CREATEROLE PASSWORD 'ci-only-owner-password'" \
+            -c "CREATE DATABASE sapsucks_managed OWNER sapsucks_owner"
+          DATABASE_URL="$OWNER_DATABASE_URL" pnpm db:migrate:deploy
+          for repeat in 1 2; do
+            psql "$OWNER_DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f deploy/postgres/app-role.sql
+          done
+      - name: Check the limits of the app's database role
+        run: |
+          database=localhost:5432/sapsucks_managed
+          owner() { psql "postgresql://sapsucks_owner:ci-only-owner-password@$database" -v ON_ERROR_STOP=1 "$@"; }
+          owner -c 'CREATE TABLE later_migration (id serial PRIMARY KEY, note text)'
+          psql "postgresql://sapsucks_app:ci-only-app-password@$database" -v ON_ERROR_STOP=1 -f deploy/ci/app-role-limits.sql
+          owner -c 'DROP TABLE later_migration'
+      - name: Run the database tests and an operator command as the app's database role
+        env:
+          DATABASE_URL: postgresql://sapsucks_app:ci-only-app-password@localhost:5432/sapsucks_managed
+        run: |
+          # Tests of migrations create databases, which this role must not do.
+          pnpm exec vitest run --project database $(grep -L "from './migrations'" src/integration/*.integration.test.ts)
+          pnpm --silent invite:create | grep 'Invite code'
       - run: pnpm build
       - run: pnpm audit --prod --audit-level high
       - uses: actions/upload-artifact@v7
@@ -70,15 +98,19 @@ jobs:
     timeout-minutes: 25
     env:
       JWT_SECRET: ci-only-secret-with-at-least-32-characters
-      POSTGRES_PASSWORD: ci-only-database-password
+      POSTGRES_PASSWORD: ci-only-owner-password
+      APP_DB_PASSWORD: ci-only-app-password
     steps:
       - uses: actions/checkout@v7
-      - run: docker build --target migration --tag sapsucks-migration:test .
-      - run: docker build --target runner --tag sapsucks:test .
-      - run: docker image inspect sapsucks:test --format '{{.Config.User}}' | grep -qx nextjs
-      - run: docker run --rm --entrypoint node sapsucks:test --version
       - run: docker compose config --quiet
-      - name: Start migrated application stack
+      - run: docker compose build
+      - run: docker image inspect sapsucks-app --format '{{.Config.User}}' | grep -qx nextjs
+      - run: docker run --rm --entrypoint node sapsucks-app --version
+      - name: Create a database as installations had it before the app got its own role
+        run: |
+          docker compose run --rm migrate
+          docker compose down
+      - name: Start the application on that database
         run: docker compose up --detach --wait --wait-timeout 120
       - name: Verify container readiness
         run: curl --fail --show-error --retry 10 --retry-delay 2 http://127.0.0.1:8877/api/ready
@@ -109,6 +141,8 @@ jobs:
           echo "$slug" | docker compose run --rm -T --env CLOSED_ORGANIZATION_RETENTION_DAYS=0 migrate \
             pnpm --silent org:delete-closed | grep 'Deleted CI'
           test "$(call auth.login "$owner")" = 401
+      - name: Verify the app's database role
+        run: deploy/ci/app-role.sh
       - name: Container logs
         if: always()
         run: docker compose logs --no-color
@@ -121,7 +155,8 @@ jobs:
     timeout-minutes: 20
     env:
       JWT_SECRET: ci-only-secret-with-at-least-32-characters
-      POSTGRES_PASSWORD: ci-only-database-password
+      POSTGRES_PASSWORD: ci-only-owner-password
+      APP_DB_PASSWORD: ci-only-app-password
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6

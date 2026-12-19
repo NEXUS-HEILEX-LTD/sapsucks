@@ -56,11 +56,12 @@ password / Account security page after confirming the current password.
 
 ### Docker
 
-Docker Compose runs the production image with PostgreSQL. It needs two secrets:
+Docker Compose runs the production image with PostgreSQL. It needs three secrets:
 
 ```bash
-# Creates .env. If you already have one, set these two values in it instead.
+# Creates .env. If you already have one, set these three values in it instead.
 echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env
+echo "APP_DB_PASSWORD=$(openssl rand -hex 24)" >> .env
 echo "JWT_SECRET=$(openssl rand -base64 48)" >> .env
 
 docker compose up -d --build

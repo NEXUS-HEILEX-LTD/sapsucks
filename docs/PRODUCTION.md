@@ -126,14 +126,44 @@ runs it to completion before starting the application. On Kubernetes or a
 similar platform, run that target as a pre-deployment Job and stop the rollout
 if it fails.
 
+### Database roles
+
+SAPSucks uses two PostgreSQL roles:
+
+- The owner has the tables and runs the migrations. In Docker Compose it is
+  `sapsucks`, with `POSTGRES_PASSWORD`.
+- The app connects as `sapsucks_app`, with `APP_DB_PASSWORD`. It can read, add,
+  change and delete rows. It owns nothing and cannot create, alter, drop or
+  truncate anything, so a fault in the app cannot change the schema or switch
+  off the checks that keep journals balanced.
+
+`deploy/postgres/app-role.sql` creates the app's role and gives it its rights.
+Docker Compose runs it after every migration, also on databases that were
+created before the role existed. It stops the deployment if the role can do more
+than it should.
+
+With managed PostgreSQL, create the database with an owner role that may create
+roles (the administrator account your provider gives you is enough; it does not
+have to be a superuser). Then do this for every release, always as that owner:
+
+```sh
+export OWNER_DATABASE_URL='postgresql://OWNER:PASSWORD@HOST:5432/sapsucks?sslmode=require'
+export APP_DB_PASSWORD='the password of the app role'
+DATABASE_URL="$OWNER_DATABASE_URL" pnpm db:migrate:deploy
+psql "$OWNER_DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f deploy/postgres/app-role.sql
+```
+
+Start the app with
+`DATABASE_URL=postgresql://sapsucks_app:APP_DB_PASSWORD@HOST:5432/sapsucks?sslmode=require`.
+
 Schema migrations must be backward compatible during rolling deployments.
 Destructive column and table removal requires a later release after all old
 application instances have been removed and backups have been verified.
 
 ## Container deployment
 
-Create a local `.env` containing strong `POSTGRES_PASSWORD` and `JWT_SECRET`
-values, then build and start:
+Create a local `.env` containing strong `POSTGRES_PASSWORD`, `APP_DB_PASSWORD`
+and `JWT_SECRET` values, then build and start:
 
 ```sh
 docker compose build --pull

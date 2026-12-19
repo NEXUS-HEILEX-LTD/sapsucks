@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { Prisma, type AccountType } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { getEffectivePermissions } from '@/core/permissions';
+import { normalizeEmail } from './email';
 import {
   hashPassword,
   passwordStrengthError,
@@ -145,10 +146,6 @@ function generateSlug(name: string): string {
       .replace(/^-|-$/g, '') || 'organization';
 
   return `${base}-${randomBytes(5).toString('hex')}`;
-}
-
-function normalizeEmail(email: string): string {
-  return email.trim().toLowerCase();
 }
 
 function assertStrongPassword(password: string): void {

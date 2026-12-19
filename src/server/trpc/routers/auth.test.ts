@@ -34,6 +34,7 @@ vi.mock('@/core/auth/service', () => ({
   },
 }));
 
+import { isKnownDevice } from '@/core/auth/known-device';
 import { resetRateLimitsForTests } from '@/core/security/rate-limit';
 import { appRouter } from '../root';
 import { createCallerFactory, type Context } from '../trpc';
@@ -188,23 +189,69 @@ describe('auth router', () => {
     });
   });
 
-  it('rate limits repeated owner recovery attempts by client and account', async () => {
-    mockRecoverOwner.mockResolvedValue({ recoveryCode: 'replacement-code' });
-    const input = {
+  it('limits wrong recovery codes, which never hold up the right one', async () => {
+    mockRecoverOwner.mockRejectedValue(
+      new AuthError('Invalid email or recovery code', 'INVALID_RECOVERY_CODE')
+    );
+    const attempt = (ctx: Context) => createCaller(ctx).auth.recoverOwner({
       email: 'owner@example.com',
-      recoveryCode: 'original-recovery-code-12345678901',
+      recoveryCode: 'guessed-recovery-code-1234567890123',
       newPassword: 'ReplacementPassword456!',
-    };
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      await createCaller(context()).auth.recoverOwner(input);
+    });
+    for (let failure = 0; failure < 5; failure += 1) {
+      await expect(attempt(context())).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     }
-
     const blockedContext = context();
-    await expect(
-      createCaller(blockedContext).auth.recoverOwner(input)
-    ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    await expect(attempt(blockedContext)).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
     expect(blockedContext.responseHeaders?.get('retry-after')).toBeTruthy();
-    expect(mockRecoverOwner).toHaveBeenCalledTimes(5);
+
+    mockRecoverOwner.mockResolvedValue({ recoveryCode: 'replacement-code' });
+    await expect(attempt(context())).resolves.toMatchObject({ success: true });
+  });
+
+  it('lets nobody lock a browser that signed in before out of its account', async () => {
+    const attempt = (ctx: Context, email = 'test@example.com') =>
+      createCaller(ctx).auth.login({ email, password: 'a long secure password' });
+    // Without a trusted proxy every client has the same address.
+    const client = (deviceToken: string | null = null) => context({ clientIp: 'unknown', deviceToken });
+    mockLogin.mockResolvedValue(session);
+    const signedIn = client();
+    await attempt(signedIn);
+    const deviceToken = /sapsucks-device=([^;]+)/.exec(signedIn.responseHeaders!.get('set-cookie')!)![1];
+
+    mockLogin.mockRejectedValue(new AuthError('Invalid email or password'));
+    for (let failure = 0; failure < 9; failure += 1) {
+      await expect(attempt(client())).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    }
+    await expect(attempt(client())).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    await expect(attempt(client(`${deviceToken}x`))).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+
+    // The known browser has its own ten attempts, and no more than those.
+    mockLogin.mockResolvedValue(session);
+    await expect(attempt(client(deviceToken), ' TEST@example.com ')).resolves.toMatchObject({ accessToken: 'access-token' });
+    mockLogin.mockRejectedValue(new AuthError('Invalid email or password'));
+    for (let failure = 0; failure < 9; failure += 1) {
+      await expect(attempt(client(deviceToken))).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    }
+    await expect(attempt(client(deviceToken))).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+  });
+
+  it.each([
+    ['registration', mockRegister, (ctx: Context) => createCallerFactory(appRouter)(ctx).auth.register({
+      email: 'test@example.com', password: 'StrongPassword123!', name: 'Test User', orgName: 'Test Org',
+    })],
+    ['a session refresh', mockRefreshTokens, (ctx: Context) => createCallerFactory(appRouter)(ctx).auth.refresh()],
+    ['owner recovery', mockRecoverOwner, (ctx: Context) => createCallerFactory(appRouter)(ctx).auth.recoverOwner({
+      email: ' Test@example.com', recoveryCode: 'original-recovery-code-12345678901', newPassword: 'ReplacementPassword456!',
+    })],
+  ] as const)('remembers the browser after %s', async (_label, mock, act) => {
+    mock.mockResolvedValue({ ...session, recoveryCode: 'code' });
+    const ctx = context({ refreshToken: 'current-token' });
+
+    await act(ctx);
+
+    const cookie = /sapsucks-device=([^;]+)/.exec(ctx.responseHeaders!.get('set-cookie')!)![1];
+    expect(isKnownDevice(cookie, 'test@example.com')).toBe(true);
   });
 
   it('rotates from the request cookie without accepting a body token', async () => {
@@ -353,7 +400,10 @@ describe('auth router', () => {
         email: 'test@example.com',
         password: 'a long secure password',
       })
-    ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+    ).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+      message: 'Too many attempts. Try again in 15 minutes.',
+    });
     expect(blockedContext.responseHeaders?.get('retry-after')).toBeTruthy();
   });
 

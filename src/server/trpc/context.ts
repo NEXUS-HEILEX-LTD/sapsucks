@@ -1,5 +1,5 @@
 import { type NextRequest } from 'next/server';
-import { getRefreshCookieName } from '@/core/auth/cookies';
+import { getDeviceCookieName, getRefreshCookieName } from '@/core/auth/cookies';
 import { verifyAccessToken } from '@/core/auth/jwt';
 import { requestIdFor } from '@/core/logging/request-id';
 import { getEffectivePermissions } from '@/core/permissions';
@@ -26,6 +26,7 @@ export async function createContext(
   const context: Context = {
     user: null,
     clientIp: getClientIp(req),
+    deviceToken: req.cookies.get(getDeviceCookieName())?.value ?? null,
     refreshToken: req.cookies.get(getRefreshCookieName())?.value ?? null,
     requestId,
     responseHeaders: new Headers(),

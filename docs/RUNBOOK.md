@@ -50,6 +50,9 @@ is not affected.
   revoke active refresh sessions as appropriate, and require reauthentication.
 - Repeated sign-in attacks: confirm edge rate limits and `TRUST_PROXY` behavior;
   never trust client-supplied forwarded headers without a controlled proxy.
+  `auth.rate_limited` events with the scope `login` are attempts from browsers
+  that never signed in to that account. The account's user can keep signing in
+  from a browser used before (scope `login-known-device`).
 - Sole-owner password loss: direct the owner to `/recover-account` and require
   the saved recovery code. Successful recovery revokes all sessions and returns
   a replacement code that must be stored immediately. Verify the

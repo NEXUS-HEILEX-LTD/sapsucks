@@ -33,6 +33,13 @@ Set `TRUST_PROXY=true` only if clients cannot reach the application except
 through a controlled proxy that overwrites `X-Forwarded-For`. Otherwise leave
 it false.
 
+While it is false, all clients look like one address, so strangers can use up
+the sign-in attempts of an account by failing on purpose. Browsers that have
+signed in to the account before are counted apart, and a correct owner recovery
+code always works, so this only holds up people on a new device. Limit requests
+at the proxy as well: each sign-in attempt takes its own request and keeps the
+server busy for about a quarter of a second, whether or not the account exists.
+
 ## Owner credential recovery
 
 - Onboard production organizations through `/register`. The newly registered

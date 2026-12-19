@@ -96,11 +96,14 @@ describe('createContext', () => {
     expect((await createContext(req)).user).toBeNull();
   });
 
-  it('reads the refresh secret from an HttpOnly-cookie-shaped request context', async () => {
+  it('reads the refresh secret and the known accounts from HttpOnly cookies', async () => {
     const req = new NextRequest('http://localhost:8877/api/trpc/test', {
-      headers: { cookie: 'sapsucks-refresh=opaque-secret' },
+      headers: { cookie: 'sapsucks-refresh=opaque-secret; sapsucks-device=one.digest~two.digest' },
     });
 
-    expect((await createContext(req)).refreshToken).toBe('opaque-secret');
+    expect(await createContext(req)).toMatchObject({
+      refreshToken: 'opaque-secret',
+      deviceToken: 'one.digest~two.digest',
+    });
   });
 });

@@ -16,6 +16,8 @@ export interface Context {
     mustChangePassword?: boolean;
   } | null;
   clientIp?: string;
+  /** Names the accounts this browser has signed in to before; see known-device.ts. */
+  deviceToken?: string | null;
   refreshToken?: string | null;
   requestId?: string;
   responseHeaders?: Headers;

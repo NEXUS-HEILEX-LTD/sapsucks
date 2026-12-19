@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import jwt, { type SignOptions } from 'jsonwebtoken';
 
 const JWT_ALGORITHM = 'HS256' as const;
@@ -88,6 +88,13 @@ export function verifyAccessToken(token: string): JwtPayload | null {
   } catch {
     return null;
   }
+}
+
+/** A digest only this server can make. The purpose keeps its different uses apart. */
+export function keyedDigest(purpose: string, value: string): string {
+  return createHmac('sha256', getJwtSecret())
+    .update(`sapsucks:${purpose}\0${value}`)
+    .digest('base64url');
 }
 
 export function generateRefreshToken(): string {

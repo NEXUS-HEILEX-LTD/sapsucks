@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import { clearRefreshCookie, createRefreshCookie } from '@/core/auth/cookies';
+import {
+  clearRefreshCookie,
+  createDeviceCookie,
+  createRefreshCookie,
+} from '@/core/auth/cookies';
+import { normalizeEmail } from '@/core/auth/email';
+import { isKnownDevice, rememberDevice } from '@/core/auth/known-device';
 import {
   AuthService,
   AuthError,
@@ -10,7 +16,6 @@ import {
   PASSWORD_MAX_LENGTH,
   passwordStrengthError,
 } from '@/core/auth/password';
-import { log } from '@/core/logging/logger';
 import { db } from '@/shared/db/client';
 import {
   organizationFiscalYearStartMonth,
@@ -22,11 +27,8 @@ import {
   defaultTaxRate,
   defaultWarehouseIdFor,
 } from '@/shared/db/organization-defaults';
-import {
-  consumeRateLimit,
-  createRateLimitKey,
-  type RateLimitPolicy,
-} from '@/core/security/rate-limit';
+import type { RateLimitPolicy } from '@/core/security/rate-limit';
+import { enforceRateLimit } from '../rate-limit';
 import {
   authenticatedProcedure,
   createTRPCRouter,
@@ -58,30 +60,12 @@ const strongPasswordSchema = z.string().superRefine((password, ctx) => {
   if (message) ctx.addIssue({ code: 'custom', message });
 });
 
-function enforceRateLimit(
-  ctx: Context,
-  scope: string,
-  policy: RateLimitPolicy,
-  ...identifiers: string[]
-): void {
-  const key = createRateLimitKey(
-    scope,
-    ctx.clientIp ?? 'unknown',
-    ...identifiers
+function setDeviceCookie(ctx: Context, email: string): void {
+  const device = rememberDevice(ctx.deviceToken, email);
+  ctx.responseHeaders?.append(
+    'set-cookie',
+    createDeviceCookie(device.token, device.expiresAt)
   );
-  const result = consumeRateLimit(key, policy);
-  if (result.allowed) return;
-
-  ctx.responseHeaders?.set('retry-after', String(result.retryAfterSeconds));
-  log('warn', 'auth.rate_limited', {
-    requestId: ctx.requestId,
-    scope,
-    retryAfterSeconds: result.retryAfterSeconds,
-  });
-  throw new TRPCError({
-    code: 'TOO_MANY_REQUESTS',
-    message: 'Too many attempts. Please try again later.',
-  });
 }
 
 function setSessionCookie(ctx: Context, session: AuthSessionResult): void {
@@ -89,6 +73,7 @@ function setSessionCookie(ctx: Context, session: AuthSessionResult): void {
     'set-cookie',
     createRefreshCookie(session.refreshToken, session.refreshTokenExpiresAt)
   );
+  setDeviceCookie(ctx, session.user.email);
 }
 
 function clearSessionCookie(ctx: Context): void {
@@ -149,7 +134,7 @@ export const authRouter = createTRPCRouter({
         ctx,
         'register',
         REGISTER_POLICY,
-        input.email.trim().toLowerCase()
+        normalizeEmail(input.email)
       );
       try {
         const registration = await authService.register(input);
@@ -179,12 +164,7 @@ export const authRouter = createTRPCRouter({
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
-      enforceRateLimit(
-        ctx,
-        'owner-recovery',
-        OWNER_RECOVERY_POLICY,
-        input.email.trim().toLowerCase()
-      );
+      const email = normalizeEmail(input.email);
       try {
         const result = await authService.recoverOwner({
           ...input,
@@ -192,14 +172,21 @@ export const authRouter = createTRPCRouter({
           userAgent: ctx.userAgent,
         });
         clearSessionCookie(ctx);
+        // The owner signs in next, which strangers must not be able to prevent.
+        setDeviceCookie(ctx, email);
         return {
           success: true,
           requiresLogin: true,
           recoveryCode: result.recoveryCode,
         };
       } catch (error) {
-        if (error instanceof AuthError) throw authError(error);
-        throw error;
+        if (!(error instanceof AuthError)) throw error;
+        // Only wrong codes count, and they never hold up the right one. The code is far too long
+        // to guess, but a stranger could use up the attempts of the owner who has it.
+        if (error.code === 'INVALID_RECOVERY_CODE') {
+          enforceRateLimit(ctx, 'owner-recovery', OWNER_RECOVERY_POLICY, email);
+        }
+        throw authError(error);
       }
     }),
 
@@ -211,12 +198,9 @@ export const authRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      enforceRateLimit(
-        ctx,
-        'login',
-        LOGIN_POLICY,
-        input.email.trim().toLowerCase()
-      );
+      const email = normalizeEmail(input.email);
+      const scope = isKnownDevice(ctx.deviceToken, email) ? 'login-known-device' : 'login';
+      enforceRateLimit(ctx, scope, LOGIN_POLICY, email);
       try {
         const session = await authService.login(input);
         setSessionCookie(ctx, session);

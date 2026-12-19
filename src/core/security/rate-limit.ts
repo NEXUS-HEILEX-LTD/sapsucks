@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 
 export interface RateLimitPolicy {
   limit: number;
@@ -11,48 +11,60 @@ export interface RateLimitResult {
   retryAfterSeconds: number;
 }
 
-interface RateLimitEntry {
-  count: number;
-  resetAt: number;
+/** Per scope: 65,536 slots are 12 bytes each, so a scope takes less than 1 MB. */
+const SLOTS = 65_536;
+
+interface Counters {
+  counts: Uint32Array;
+  resetAt: Float64Array;
 }
 
-const MAX_TRACKED_KEYS = 10_000;
+interface RateLimitState {
+  slotKey: Buffer;
+  scopes: Map<string, Counters>;
+}
 
 const globalRateLimits = globalThis as typeof globalThis & {
-  __sapsucksRateLimits?: Map<string, RateLimitEntry>;
+  __sapsucksRateLimits?: RateLimitState;
 };
 
-const entries =
-  globalRateLimits.__sapsucksRateLimits ?? new Map<string, RateLimitEntry>();
+const state: RateLimitState = globalRateLimits.__sapsucksRateLimits ?? {
+  slotKey: randomBytes(32),
+  scopes: new Map(),
+};
 
 if (process.env.NODE_ENV !== 'production') {
-  globalRateLimits.__sapsucksRateLimits = entries;
+  globalRateLimits.__sapsucksRateLimits = state;
 }
 
-function pruneExpired(now: number): void {
-  for (const [key, entry] of entries) {
-    if (entry.resetAt <= now) entries.delete(key);
+function countersFor(scope: string): Counters {
+  let counters = state.scopes.get(scope);
+  if (!counters) {
+    counters = { counts: new Uint32Array(SLOTS), resetAt: new Float64Array(SLOTS) };
+    state.scopes.set(scope, counters);
   }
-
-  while (entries.size >= MAX_TRACKED_KEYS) {
-    const oldestKey = entries.keys().next().value as string | undefined;
-    if (!oldestKey) break;
-    entries.delete(oldestKey);
-  }
+  return counters;
 }
 
-export function createRateLimitKey(
-  scope: string,
-  ...identifiers: Array<string | null | undefined>
-): string {
-  const digest = createHash('sha256')
-    .update(identifiers.map((value) => value ?? '').join('\u0000'))
-    .digest('hex');
-  return `${scope}:${digest}`;
+/** A secret key decides the slot, so nobody can work out which other attempts share theirs. */
+function slotFor(scope: string, identifiers: readonly string[]): number {
+  return createHmac('sha256', state.slotKey)
+    .update(JSON.stringify([scope, ...identifiers]))
+    .digest()
+    .readUInt16BE(0);
 }
 
+/**
+ * Counts an attempt by whoever the identifiers name and says whether it is within the policy.
+ *
+ * Each scope has a fixed number of counters, and the same identifiers always use the same one.
+ * Nothing is ever evicted to make room, so a flood of new identifiers cannot make the limiter
+ * forget an active count. Two identifiers may share a counter, which can only refuse an attempt
+ * too early, never allow one too many.
+ */
 export function consumeRateLimit(
-  key: string,
+  scope: string,
+  identifiers: readonly string[],
   policy: RateLimitPolicy,
   now = Date.now()
 ): RateLimitResult {
@@ -60,23 +72,21 @@ export function consumeRateLimit(
     throw new Error('Rate-limit policy must have positive values');
   }
 
-  let entry = entries.get(key);
-  if (!entry || entry.resetAt <= now) {
-    if (entries.size >= MAX_TRACKED_KEYS) pruneExpired(now);
-    entry = { count: 0, resetAt: now + policy.windowMs };
+  const { counts, resetAt } = countersFor(scope);
+  const slot = slotFor(scope, identifiers);
+  if (resetAt[slot] <= now) {
+    counts[slot] = 0;
+    resetAt[slot] = now + policy.windowMs;
   }
-
-  entry.count += 1;
-  entries.delete(key);
-  entries.set(key, entry);
+  counts[slot] += 1;
 
   return {
-    allowed: entry.count <= policy.limit,
-    remaining: Math.max(0, policy.limit - entry.count),
-    retryAfterSeconds: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
+    allowed: counts[slot] <= policy.limit,
+    remaining: Math.max(0, policy.limit - counts[slot]),
+    retryAfterSeconds: Math.max(1, Math.ceil((resetAt[slot] - now) / 1000)),
   };
 }
 
 export function resetRateLimitsForTests(): void {
-  if (process.env.NODE_ENV === 'test') entries.clear();
+  if (process.env.NODE_ENV === 'test') state.scopes.clear();
 }

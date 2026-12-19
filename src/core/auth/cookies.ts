@@ -1,19 +1,19 @@
 import { serialize } from 'cookie';
 
-const DEVELOPMENT_COOKIE_NAME = 'sapsucks-refresh';
-const PRODUCTION_COOKIE_NAME = '__Host-sapsucks-refresh';
-
-export function getRefreshCookieName(): string {
-  return process.env.NODE_ENV === 'production'
-    ? PRODUCTION_COOKIE_NAME
-    : DEVELOPMENT_COOKIE_NAME;
+function cookieName(name: string): string {
+  return process.env.NODE_ENV === 'production' ? `__Host-${name}` : name;
 }
 
-export function createRefreshCookie(
-  token: string,
-  expiresAt: Date
-): string {
-  return serialize(getRefreshCookieName(), token, {
+export function getRefreshCookieName(): string {
+  return cookieName('sapsucks-refresh');
+}
+
+export function getDeviceCookieName(): string {
+  return cookieName('sapsucks-device');
+}
+
+function createCookie(name: string, value: string, expiresAt: Date): string {
+  return serialize(name, value, {
     expires: expiresAt,
     httpOnly: true,
     maxAge: Math.max(
@@ -24,6 +24,14 @@ export function createRefreshCookie(
     sameSite: 'strict',
     secure: process.env.NODE_ENV === 'production',
   });
+}
+
+export function createRefreshCookie(token: string, expiresAt: Date): string {
+  return createCookie(getRefreshCookieName(), token, expiresAt);
+}
+
+export function createDeviceCookie(token: string, expiresAt: Date): string {
+  return createCookie(getDeviceCookieName(), token, expiresAt);
 }
 
 export function clearRefreshCookie(): string {

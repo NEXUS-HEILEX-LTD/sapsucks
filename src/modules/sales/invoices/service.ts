@@ -6,7 +6,7 @@ import {
   DomainError,
   retaxDocument,
 } from '@/shared/domain';
-import { assertMoneyAmount, type DecimalValue } from '@/shared/money';
+import { assertMoneyAmount, ZERO, type DecimalValue } from '@/shared/money';
 import {
   assertCustomer,
   assertBaseCurrency,
@@ -20,6 +20,7 @@ import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 import { LINE_ORDER } from '@/shared/listing';
 import { calendarDay } from '@/shared/business-date';
 import { printedParties } from '../printed-details';
+import { openBalance, settlement, type InvoiceAmounts } from './settlement';
 
 export interface InvoiceLineInput {
   productId: string;
@@ -64,7 +65,19 @@ const invoiceInclude = {
   order: true,
   arEntries: true,
   paymentApplications: { include: { payment: true } },
+  creditNotes: {
+    select: { id: true, creditNoteNumber: true, date: true, status: true, total: true, reason: true },
+    orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }],
+  },
 };
+
+/** The statuses people choose or the calendar gives; a credit note makes an invoice CREDITED. */
+export type RequestedInvoiceStatus = Exclude<InvoiceStatus, 'CREDITED'>;
+
+/** Adds what is still to pay. Nothing is, on a cancelled invoice. */
+function withBalance<T extends InvoiceAmounts & { status: InvoiceStatus }>(invoice: T) {
+  return { ...invoice, balance: invoice.status === 'CANCELLED' ? ZERO : openBalance(invoice) };
+}
 
 const transactionOptions = {
   isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
@@ -181,7 +194,7 @@ export class InvoiceService {
     await refreshAutomaticStatuses(orgId);
     const invoice = await db.salesInvoice.findFirst({ where: { id, orgId }, include: invoiceInclude });
     if (!invoice) throw new DomainError('Invoice not found', 'NOT_FOUND');
-    return invoice;
+    return withBalance(invoice);
   }
 
   async getByNumber(orgId: string, invoiceNumber: string) {
@@ -191,7 +204,7 @@ export class InvoiceService {
       include: invoiceInclude,
     });
     if (!invoice) throw new DomainError('Invoice not found', 'NOT_FOUND');
-    return invoice;
+    return withBalance(invoice);
   }
 
   async list(orgId: string, options: ListOptions) {
@@ -233,7 +246,7 @@ export class InvoiceService {
       db.salesInvoice.count({ where }),
     ]);
     return {
-      data,
+      data: data.map(withBalance),
       total,
       page: options.page,
       pageSize: options.pageSize,
@@ -241,7 +254,7 @@ export class InvoiceService {
     };
   }
 
-  async updateStatus(orgId: string, id: string, status: InvoiceStatus, actorId: string) {
+  async updateStatus(orgId: string, id: string, status: RequestedInvoiceStatus, actorId: string) {
     if (status === 'SENT') return this.issue(orgId, id, actorId);
     if (status === 'CANCELLED') return this.cancel(orgId, id, actorId);
     return db.$transaction(async (tx) => {
@@ -254,13 +267,14 @@ export class InvoiceService {
       if (status === 'OVERDUE' && calendarDay(invoice.dueDate) >= (await businessDateFor(tx, orgId))) {
         throw new DomainError('Invoice is not overdue', 'CONFLICT');
       }
-      if (status === 'PAID' && invoice.paidAmount.lessThan(invoice.total)) {
+      const balance = openBalance(invoice);
+      if (status === 'PAID' && balance.greaterThan(0)) {
         throw new DomainError('Invoice balance has not been fully paid', 'CONFLICT');
       }
-      if (status === 'PARTIAL' && (invoice.paidAmount.lessThanOrEqualTo(0) || invoice.paidAmount.greaterThanOrEqualTo(invoice.total))) {
+      if (status === 'PARTIAL' && (invoice.paidAmount.lessThanOrEqualTo(0) || balance.lessThanOrEqualTo(0))) {
         throw new DomainError('Invoice does not have a partial payment balance', 'CONFLICT');
       }
-      if (['PAID', 'CANCELLED'].includes(invoice.status)) {
+      if (['PAID', 'CREDITED', 'CANCELLED'].includes(invoice.status)) {
         throw new DomainError(`Invoice in ${invoice.status} status cannot be changed`, 'CONFLICT');
       }
       const updated = await tx.salesInvoice.update({ where: { id }, data: { status }, include: invoiceInclude });
@@ -346,8 +360,7 @@ export class InvoiceService {
       if (!['SENT', 'PARTIAL', 'OVERDUE'].includes(invoice.status)) {
         throw new DomainError('Invoice is not open for payment', 'CONFLICT');
       }
-      const balance = invoice.total.minus(invoice.paidAmount);
-      if (amount.greaterThan(balance)) throw new DomainError('Payment exceeds the invoice balance');
+      if (amount.greaterThan(openBalance(invoice))) throw new DomainError('Payment exceeds the invoice balance');
       const accounts = await getAccountsByCode(tx, orgId, ['1000', '1100']);
       // The payment and its journal carry the organization's business date.
       const date = await businessDateFor(tx, orgId);
@@ -365,7 +378,6 @@ export class InvoiceService {
         },
       });
       const paidAmount = invoice.paidAmount.plus(amount);
-      const paid = paidAmount.greaterThanOrEqualTo(invoice.total);
       const arUpdate = await tx.finArEntry.updateMany({
         where: { orgId, invoiceId: invoice.id, balance: { gte: amount } },
         data: { balance: { decrement: amount } },
@@ -385,7 +397,7 @@ export class InvoiceService {
       });
       const updated = await tx.salesInvoice.update({
         where: { id },
-        data: { paidAmount, status: paid ? 'PAID' : 'PARTIAL', paidAt: paid ? new Date() : null },
+        data: settlement(invoice, { paidAmount }),
         include: invoiceInclude,
       });
       await writeAudit(tx, {
@@ -441,10 +453,18 @@ export class InvoiceService {
     return db.$transaction(async (tx) => {
       const invoice = await tx.salesInvoice.findFirst({
         where: { id, orgId },
-        include: { arEntries: true },
+        include: {
+          arEntries: true,
+          creditNotes: { where: { status: 'ISSUED' }, select: { creditNoteNumber: true }, orderBy: { creditNoteNumber: 'asc' } },
+        },
       });
       if (!invoice) throw new DomainError('Invoice not found', 'NOT_FOUND');
       if (invoice.paidAmount.greaterThan(0)) throw new DomainError('Paid invoices cannot be cancelled', 'CONFLICT');
+      // Their goods may be back in stock, and reversing the shipment would return them once more.
+      if (invoice.creditNotes.length > 0) {
+        const numbers = invoice.creditNotes.map((note) => note.creditNoteNumber).join(', ');
+        throw new DomainError(`This invoice was credited. Cancel its credit notes first: ${numbers}`, 'CONFLICT');
+      }
       // A zero-total invoice is PAID from its issue without any money collected (see issue).
       const issuedWithNothingToCollect = invoice.status === 'PAID' && invoice.total.isZero();
       if (!['DRAFT', 'SENT', 'OVERDUE'].includes(invoice.status) && !issuedWithNothingToCollect) {

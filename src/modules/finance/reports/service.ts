@@ -23,7 +23,7 @@ function normalBalance(type: AccountType, debit: Decimal, credit: Decimal): Deci
 
 const LEDGER_STATUSES: Array<'POSTED' | 'REVERSED'> = ['POSTED', 'REVERSED'];
 
-function dateFilter(range: DateRange): Prisma.FinJournalWhereInput {
+function dateFilter(range: DateRange): { date?: { gte?: Date; lte?: Date } } {
   return range.fromDate || range.toDate
     ? { date: { ...(range.fromDate ? { gte: range.fromDate } : {}), ...(range.toDate ? { lte: range.toDate } : {}) } }
     : {};
@@ -374,7 +374,7 @@ export class ReportsService {
         balance: toDecimal(openReceivables._sum.balance).minus(unappliedReceipts),
       },
       '1200': {
-        label: 'Values posted for receipts, shipments, stock adjustments and revaluations',
+        label: 'Values posted for receipts, shipments, returns, stock adjustments and revaluations',
         balance: valuation.postedValue,
       },
       '2000': {
@@ -411,8 +411,12 @@ export class ReportsService {
     };
   }
 
+  /**
+   * Revenue and tax of the period from the ledger, with the invoices and credit notes dated in it.
+   * Credit notes reduce both in their own period, not in that of their invoice.
+   */
   async salesSummary(orgId: string, range: DateRange) {
-    const [invoices, ledgerLines] = await Promise.all([
+    const [invoices, creditNotes, ledgerLines] = await Promise.all([
       this.client.salesInvoice.findMany({
         where: {
           orgId,
@@ -437,6 +441,23 @@ export class ReportsService {
           customer: { select: { id: true, name: true } },
         },
         orderBy: { issueDate: 'asc' },
+      }),
+      // Like an invoice, a cancelled credit note stays in its period, and its cancellation is a
+      // reversal in a later one.
+      this.client.salesCreditNote.findMany({
+        where: { orgId, ...dateFilter(range) },
+        select: {
+          id: true,
+          creditNoteNumber: true,
+          date: true,
+          status: true,
+          subtotal: true,
+          taxAmount: true,
+          total: true,
+          currency: true,
+          customer: { select: { id: true, name: true } },
+        },
+        orderBy: [{ date: 'asc' }, { creditNoteNumber: 'asc' }],
       }),
       // Revenue and tax come from the period's ledger activity, summed in the database.
       this.client.finJournalLine.groupBy({
@@ -464,11 +485,13 @@ export class ReportsService {
     return {
       range,
       invoiceCount: invoices.length,
+      creditNoteCount: creditNotes.length,
       subtotal: revenue,
       tax,
       revenue,
       paid: sumDecimals(invoices.map((invoice) => invoice.paidAmount)),
       invoices,
+      creditNotes,
     };
   }
 
@@ -500,13 +523,14 @@ export class ReportsService {
 
   /**
    * Output tax (2100) and input tax (1300) for the period from the ledger, with detail by rate.
-   * Each invoice or bill posted in the period counts at its tax rate; a cancellation in the period
-   * (a reversal journal) counts negatively. Tax posted by other journals (manual adjustments) is
-   * shown as its own line, so the detail always adds up to the ledger totals.
+   * Each invoice or bill posted in the period counts at its tax rate, and each credit note counts
+   * negatively at that of its invoice. A cancellation in the period (a reversal journal) counts the
+   * other way round. Tax posted by other journals (manual adjustments) is shown as its own line, so
+   * the detail always adds up to the ledger totals.
    */
   async taxSummary(orgId: string, range: DateRange) {
     const periodJournals: Prisma.FinJournalWhereInput = { orgId, status: { in: LEDGER_STATUSES }, ...dateFilter(range) };
-    const documentTypes = ['SALES_INVOICE', 'PURCHASE_BILL'];
+    const documentTypes = ['SALES_INVOICE', 'SALES_CREDIT_NOTE', 'PURCHASE_BILL'];
     const [ledger, journals] = await Promise.all([
       this.client.finJournalLine.groupBy({
         by: ['accountId'],
@@ -541,16 +565,19 @@ export class ReportsService {
 
     const postings = journals.map((journal) => {
       const source = journal.reversalOf ?? journal;
-      return {
-        type: source.referenceType as 'SALES_INVOICE' | 'PURCHASE_BILL',
-        documentId: source.referenceId!,
-        sign: journal.reversalOf ? -1 : 1,
-      };
+      const type = source.referenceType as 'SALES_INVOICE' | 'SALES_CREDIT_NOTE' | 'PURCHASE_BILL';
+      const sign = type === 'SALES_CREDIT_NOTE' ? -1 : 1;
+      return { type, documentId: source.referenceId!, sign: journal.reversalOf ? -sign : sign };
     });
     const idsOf = (type: string) => [...new Set(postings.filter((posting) => posting.type === type).map((posting) => posting.documentId))];
-    const [invoices, bills] = await Promise.all([
+    const [invoices, creditNotes, bills] = await Promise.all([
       this.client.salesInvoice.findMany({
         where: { orgId, id: { in: idsOf('SALES_INVOICE') } },
+        select: { id: true, taxRate: true, subtotal: true, taxAmount: true },
+      }),
+      // One that only takes free goods back has a journal, but no sales or tax.
+      this.client.salesCreditNote.findMany({
+        where: { orgId, id: { in: idsOf('SALES_CREDIT_NOTE') }, total: { gt: 0 } },
         select: { id: true, taxRate: true, subtotal: true, taxAmount: true },
       }),
       this.client.purBill.findMany({
@@ -558,7 +585,7 @@ export class ReportsService {
         select: { id: true, taxRate: true, subtotal: true, taxAmount: true },
       }),
     ]);
-    const documents = new Map([...invoices, ...bills].map((document) => [document.id, document]));
+    const documents = new Map([...invoices, ...creditNotes, ...bills].map((document) => [document.id, document]));
     const groups = new Map<string, {
       direction: 'OUTPUT' | 'INPUT';
       taxRate: Decimal | null;
@@ -569,7 +596,7 @@ export class ReportsService {
     for (const posting of postings) {
       const document = documents.get(posting.documentId);
       if (!document) continue;
-      const direction = posting.type === 'SALES_INVOICE' ? 'OUTPUT' : 'INPUT';
+      const direction = posting.type === 'PURCHASE_BILL' ? 'INPUT' : 'OUTPUT';
       const key = `${direction}:${document.taxRate.toString()}`;
       const group = groups.get(key) ?? {
         direction,

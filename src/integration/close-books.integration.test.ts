@@ -112,6 +112,11 @@ describe.skipIf(!databaseAvailable)('Closing the books on PostgreSQL', () => {
     const toIssue = await org.draftInvoice();
     const toCancel = await org.sentInvoice();
     const toPay = await org.sentInvoice();
+    const creditAll = (invoice: typeof toPay) => caller.sales.creditNotes.create({
+      invoiceId: invoice.id, reason: 'Broken', lines: [{ invoiceLineId: invoice.lines[0].id, quantity: 1 }],
+    });
+    const toCredit = await org.sentInvoice();
+    const creditNote = await creditAll(await org.sentInvoice());
     const toReceive = await org.approvedPurchase();
     const toBill = await org.approvedPurchase();
     await org.receive(toBill);
@@ -134,6 +139,8 @@ describe.skipIf(!databaseAvailable)('Closing the books on PostgreSQL', () => {
       'issue an invoice': () => caller.sales.invoices.updateStatus({ id: toIssue.id, status: 'SENT' }),
       'cancel an invoice': () => caller.sales.invoices.updateStatus({ id: toCancel.id, status: 'CANCELLED' }),
       'record a payment on an invoice': () => caller.sales.invoices.recordPayment({ id: toPay.id, amount: 1 }),
+      'credit an invoice': () => creditAll(toCredit),
+      'cancel a credit note': () => caller.sales.creditNotes.cancel({ id: creditNote.id, reason: 'Wrong invoice' }),
       'receive a customer payment': () => org.customerPayment(today),
       'pay a vendor': () => caller.finance.payments.createVendor({ vendorId: vendor.id, amount: 5, method: 'ACH', date: today }),
       'refund a payment': () => caller.finance.payments.refund({ id: onAccount.id, amount: 5, method: 'ACH' }),

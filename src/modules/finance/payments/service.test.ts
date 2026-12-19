@@ -453,7 +453,7 @@ describe('PaymentService', () => {
       reversedAt: null,
       applications: [{ invoiceId: 'invoice-1', billId: null, amount: 50 }],
     }));
-    tx.salesInvoice.findUniqueOrThrow.mockResolvedValue(prismaDecimals({ id: 'invoice-1', paidAmount: 50 }));
+    tx.salesInvoice.findUniqueOrThrow.mockResolvedValue(prismaDecimals({ id: 'invoice-1', total: 50, paidAmount: 50, creditedAmount: 0 }));
     tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1' });
     tx.finPayment.update.mockResolvedValue({ ...paymentRecord('payment-1', 50, [50]), reversedAt: new Date() });
 
@@ -484,6 +484,51 @@ describe('PaymentService', () => {
         data: { reversedAt: expect.any(Date), reversalReason: 'Chargeback' },
       })
     );
+  });
+
+  it('takes off a reversed payment only what a credit note has not released yet', async () => {
+    tx.finPayment.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'payment-1',
+      reversedAt: null,
+      applications: [
+        { invoiceId: 'invoice-1', billId: null, amount: 100 },
+        { invoiceId: 'invoice-2', billId: null, amount: 20 },
+        // Credit notes over 40 and 20 left less to pay on them.
+        { invoiceId: 'invoice-1', billId: null, amount: -40 },
+        { invoiceId: 'invoice-2', billId: null, amount: -20 },
+      ],
+    }));
+    tx.salesInvoice.findUniqueOrThrow.mockResolvedValue(prismaDecimals({ id: 'invoice-1', total: 100, paidAmount: 60, creditedAmount: 40 }));
+    tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1' });
+    tx.finPayment.update.mockResolvedValue({ ...paymentRecord('payment-1', 120), reversedAt: new Date() });
+
+    await service.reverse(orgId, 'payment-1', 'Bounced', actorId);
+
+    expect(tx.salesInvoice.update.mock.calls).toEqual([
+      [{ where: { id: 'invoice-1' }, data: { paidAmount: 0, status: 'SENT', paidAt: null } }],
+    ]);
+    expect(tx.finArEntry.update.mock.calls).toEqual([
+      [{ where: { invoiceId: 'invoice-1' }, data: { balance: { increment: 60 } } }],
+    ]);
+  });
+
+  it('counts what is credited when a payment is applied', async () => {
+    const credited = prismaDecimals({ id: 'invoice-1', invoiceNumber: 'INV-1', total: 100, paidAmount: 0, creditedAmount: 40, status: 'SENT', arEntries: [] });
+    tx.salesInvoice.findMany.mockResolvedValue([credited]);
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1', date });
+    tx.finPayment.findUniqueOrThrow.mockResolvedValue(paymentRecord('payment-1'));
+    tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
+    const pay = (amount: number) => service.createCustomer(orgId, {
+      customerId: 'customer-1', amount, method: 'ACH', date, applications: [{ invoiceId: 'invoice-1', amount }],
+    }, actorId);
+
+    await expect(pay(60.01)).rejects.toThrow('Application exceeds balance for INV-1');
+    await pay(60);
+
+    expect(tx.salesInvoice.update).toHaveBeenCalledWith({
+      where: { id: 'invoice-1' },
+      data: { paidAmount: 60, status: 'PAID', paidAt: expect.any(Date) },
+    });
   });
 
   it('uses tenant filters for payment listing and lookup', async () => {

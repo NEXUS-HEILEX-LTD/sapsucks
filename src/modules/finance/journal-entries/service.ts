@@ -53,8 +53,8 @@ const include = {
  * unapplied vendor payments. Only their business workflows may post to them.
  */
 export const CONTROL_ACCOUNTS: Record<string, string> = {
-  '1100': 'invoices and customer payments',
-  '1200': 'receipts, shipments and stock adjustments',
+  '1100': 'invoices, credit notes and customer payments',
+  '1200': 'receipts, shipments, returns and stock adjustments',
   '2000': 'vendor bills and vendor payments',
 };
 

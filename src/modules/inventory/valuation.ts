@@ -8,12 +8,13 @@ import { roundMoney, toDecimal, type Decimal } from '@/shared/money';
 
 /**
  * Journals whose inventory (1200) lines are the values posted for stock movements: receipts,
- * shipments, stock adjustments and counts, opening stock and valuation adjustments, plus the
- * reversals of any of these.
+ * shipments, returns (credit notes), stock adjustments and counts, opening stock and valuation
+ * adjustments, plus the reversals of any of these.
  */
 export const INVENTORY_POSTING_TYPES = [
   'PURCHASE_RECEIPT',
   'SALES_ORDER_SHIPMENT',
+  'SALES_CREDIT_NOTE',
   'INVENTORY_ADJUSTMENT',
   'STOCK_ADJUSTMENT',
   'OPENING_INVENTORY',

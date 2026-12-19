@@ -85,8 +85,9 @@ const LEDGERS = {
 /**
  * Open receivable or payable items as of a calendar day, computed in the database: documents
  * issued by that day and not cancelled by its end, less the payment applications made by that day
- * whose payment was not reversed by its end. Calendar dates (issue and payment dates)
- * compare with the day; instants (reversals, cancellations) with the end of the day in the
+ * whose payment was not reversed by its end, and less the credit notes in effect on that day.
+ * Calendar dates (those of invoices, payments and credit notes) compare with the day; instants
+ * (reversals of payments, cancellations of invoices and bills) with the end of the day in the
  * organization's time zone. Only items with a balance are returned, so settled history is never
  * loaded.
  */
@@ -109,9 +110,18 @@ export async function openItemsAsOf(
     WHERE application."applied_on" <= CAST(${dayParam} AS date)
       AND (payment."reversed_at" IS NULL OR payment."reversed_at" > ${endOfLocalDay})
   ), 0)`;
+  // A credit note counts from its date until the day it was cancelled, like its journals.
+  const credited = ledger === 'receivables'
+    ? Prisma.sql`COALESCE((
+        SELECT SUM(note."total") FROM "sales_credit_notes" AS note
+        WHERE note."invoice_id" = entry."invoice_id"
+          AND note."date" <= CAST(${dayParam} AS date)
+          AND (note."cancelled_on" IS NULL OR note."cancelled_on" > CAST(${dayParam} AS date))
+      ), 0)`
+    : Prisma.sql`0`;
   return db.$queryRaw<OpenItem[]>(Prisma.sql`
     SELECT entry.${tables.partnerKey} AS "partnerId", entry."due_date" AS "dueDate",
-      entry."amount" - ${applied} AS "balance"
+      entry."amount" - ${applied} - ${credited} AS "balance"
     FROM ${tables.entries} AS entry
     JOIN ${tables.documents} AS document ON document."id" = entry.${tables.documentKey}
     LEFT JOIN "fin_payment_applications" AS application ON application.${tables.documentKey} = entry.${tables.documentKey}
@@ -120,7 +130,7 @@ export async function openItemsAsOf(
       AND document."issue_date" < CAST(${nextDayParam} AS timestamp)
       AND NOT (document."status" = 'CANCELLED' AND document."updated_at" <= ${endOfLocalDay})
     GROUP BY entry."id", entry.${tables.partnerKey}, entry."due_date", entry."amount"
-    HAVING entry."amount" - ${applied} > 0
+    HAVING entry."amount" - ${applied} - ${credited} > 0
     ORDER BY entry."due_date"
   `);
 }

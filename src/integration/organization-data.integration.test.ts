@@ -54,6 +54,9 @@ async function busyOrganization(label: string) {
     customerId: customer.id, amount: 50, method: 'ACH', date, applications: [{ invoiceId: invoice.id, amount: 40.5 }],
   });
   await caller.finance.payments.refund({ id: payment.id, amount: 9.5, method: 'ACH' });
+  await caller.sales.creditNotes.create({
+    invoiceId: invoice.id, reason: 'Broken', lines: [{ invoiceLineId: invoice.lines[0].id, quantity: 1, warehouseId: warehouse.id }],
+  });
 
   // A journal and its reversal, which refers to it.
   const accounts = await db.finAccount.findMany({ where: { orgId, code: { in: ['1000', '3000'] } }, orderBy: { code: 'asc' } });
@@ -167,6 +170,9 @@ describe.skipIf(!databaseAvailable)('organization data on PostgreSQL', () => {
       customerDetails: expect.objectContaining({ name: 'Mine customer' }),
     })]);
     expect(tables.SalesInvoiceLine).toEqual([expect.objectContaining({ sku: 'Mine-WIDGET', name: 'Mine widget', unit: 'EA' })]);
+    expect(tables.SalesCreditNote).toEqual([expect.objectContaining({
+      creditNoteNumber: 'CN-000001', total: '20.25', customerDetails: expect.objectContaining({ name: 'Mine customer' }),
+    })]);
     expect(tables.Organization[0]).toMatchObject({ id: mine.orgId, settings: { defaultPriceListId: expect.any(String) } });
     expect(tables.FinPayment.map((row) => row.date)).toEqual([
       expect.stringMatching(/^\d{4}-\d\d-\d\dT00:00:00\.000Z$/),

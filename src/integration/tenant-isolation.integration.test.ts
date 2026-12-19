@@ -164,7 +164,7 @@ async function createTenant(label: string, { price, firstNumber }: { price: numb
   const { caller, customer, orgId, product, runId, vendor, warehouse } = business;
   const secondProduct = await caller.inventory.products.create({ sku: `${label}-GADGET`, name: `${label} gadget`, cost: 1 });
   await caller.inventory.stock.adjust({ warehouseId: warehouse.id, productId: secondProduct.id, quantity: 100, type: 'IN' });
-  for (const type of ['SALES_QUOTE', 'SALES_ORDER', 'SALES_INVOICE', 'PURCHASE_ORDER', 'FIN_JOURNAL']) {
+  for (const type of ['SALES_QUOTE', 'SALES_ORDER', 'SALES_INVOICE', 'SALES_CREDIT_NOTE', 'PURCHASE_ORDER', 'FIN_JOURNAL']) {
     await db.documentSequence.upsert({
       where: { orgId_type: { orgId, type } },
       create: { orgId, type, nextValue: firstNumber },
@@ -210,6 +210,12 @@ async function createTenant(label: string, { price, firstNumber }: { price: numb
     return order;
   };
   const newBill = async () => business.bill((await receivedOrder()).order);
+  const newCreditNote = async () => {
+    const { id, lines: [line] } = await business.issuedInvoice(terms);
+    return caller.sales.creditNotes.create({
+      invoiceId: id, reason: 'Returned', lines: [{ invoiceLineId: line.id, quantity: 1, warehouseId: warehouse.id }],
+    });
+  };
   const customerPayment = (applications: Array<{ invoiceId: string; amount: number }> = []) =>
     caller.finance.payments.createCustomer({ customerId: customer.id, amount: price, method: 'ACH', date, applications });
   const vendorPayment = (applications: Array<{ billId: string; amount: number }> = []) =>
@@ -236,6 +242,7 @@ async function createTenant(label: string, { price, firstNumber }: { price: numb
   const invoice = await business.issuedInvoice(terms);
   const payment = await customerPayment([{ invoiceId: invoice.id, amount: 1 }]);
   await caller.finance.payments.refund({ id: payment.id, amount: 1, method: 'ACH' });
+  const creditNote = await newCreditNote();
   const { order: purchaseOrder, receipt } = await receivedOrder();
   const bill = await business.bill(purchaseOrder);
   await vendorPayment([{ billId: bill.id, amount: 1 }]);
@@ -255,10 +262,10 @@ async function createTenant(label: string, { price, firstNumber }: { price: numb
 
   return {
     ...business,
-    account, adjustment, bill, colleague, date, expenses, invoice, journal, journalLines, lines, order, otherWarehouse,
+    account, adjustment, bill, colleague, creditNote, date, expenses, invoice, journal, journalLines, lines, order, otherWarehouse,
     payment, priceList, purchaseLines, purchaseOrder, quote, receipt, secondProduct, terms, unique,
-    acceptedQuote, customerPayment, draftJournal, draftQuote, newBill, newCustomer, newPriceList, newProduct, newUser,
-    newVendor, newWarehouse, postedJournal, receivedOrder, twoLinePurchaseOrder, vendorPayment,
+    acceptedQuote, customerPayment, draftJournal, draftQuote, newBill, newCreditNote, newCustomer, newPriceList, newProduct,
+    newUser, newVendor, newWarehouse, postedJournal, receivedOrder, twoLinePurchaseOrder, vendorPayment,
   };
 }
 
@@ -331,6 +338,21 @@ const cases: Record<string, BuildInput | BuildInput[]> = {
   'sales.invoices.updateStatus': async (t) => ({ id: (await t.draftInvoice(t.terms)).id, status: 'SENT' }),
   'sales.invoices.recordPayment': async (t) => ({ id: (await t.issuedInvoice(t.terms)).id, amount: 1 }),
   'sales.invoices.update': async (t) => ({ id: (await t.draftInvoice(t.terms)).id, taxRate: 5 }),
+
+  'sales.creditNotes.creditable': (t) => ({ invoiceId: t.invoice.id }),
+  'sales.creditNotes.preview': (t) => ({
+    invoiceId: t.invoice.id, lines: [{ invoiceLineId: t.invoice.lines[0].id, quantity: 1 }],
+  }),
+  'sales.creditNotes.create': async (t) => {
+    const { id, lines: [line] } = await t.issuedInvoice(t.terms);
+    return { invoiceId: id, reason: 'Returned', lines: [{ invoiceLineId: line.id, quantity: 1, warehouseId: t.otherWarehouse.id }] };
+  },
+  'sales.creditNotes.cancel': async (t) => ({ id: (await t.newCreditNote()).id, reason: 'Mistake' }),
+  'sales.creditNotes.getById': (t) => ({ id: t.creditNote.id }),
+  'sales.creditNotes.getByNumber': (t) => ({ creditNoteNumber: t.creditNote.creditNoteNumber }),
+  'sales.creditNotes.list': (t) => ({
+    customerId: t.customer.id, invoiceId: t.creditNote.invoiceId, ids: [t.creditNote.id], search: t.label,
+  }),
 
   'inventory.products.create': (t) => ({ sku: t.unique(), name: 'New product' }),
   'inventory.products.getById': (t) => ({ id: t.product.id }),

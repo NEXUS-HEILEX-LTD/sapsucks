@@ -202,8 +202,8 @@ describe('InvoiceService', () => {
   });
 
   it('uses tenant-scoped lookups for IDs and invoice numbers', async () => {
-    vi.mocked(db.salesInvoice.findFirst).mockResolvedValue(prismaDecimals({ id: 'invoice-1' } as never));
-    vi.mocked(db.salesInvoice.findUnique).mockResolvedValue(prismaDecimals({ id: 'invoice-1' } as never));
+    vi.mocked(db.salesInvoice.findFirst).mockResolvedValue(prismaDecimals({ id: 'invoice-1', total: 10, paidAmount: 0 } as never));
+    vi.mocked(db.salesInvoice.findUnique).mockResolvedValue(prismaDecimals({ id: 'invoice-1', total: 10, paidAmount: 0 } as never));
 
     await service.getById(orgId, 'invoice-1');
     await service.getByNumber(orgId, 'INV-000009');
@@ -347,6 +347,7 @@ describe('InvoiceService', () => {
       total: 0,
       paidAmount: 0,
       arEntries: [{ id: 'ar-1' }],
+      creditNotes: [],
     }));
     tx.finJournal.findFirst.mockResolvedValue(null);
     tx.salesInvoice.update.mockResolvedValue(prismaDecimals({ id: 'invoice-1', status: 'CANCELLED' }));
@@ -456,6 +457,7 @@ describe('InvoiceService', () => {
       status: 'SENT',
       paidAmount: 0,
       arEntries: [{ id: 'ar-1' }],
+      creditNotes: [],
     }));
     tx.finJournal.findFirst.mockResolvedValue({ id: 'journal-1' });
     tx.salesInvoice.update.mockResolvedValue(prismaDecimals({ id: 'invoice-1', status: 'CANCELLED' }));
@@ -497,10 +499,54 @@ describe('InvoiceService', () => {
     expect(posting.reverseJournal).not.toHaveBeenCalled();
   });
 
+  it('cancels an invoice only once its credit notes are cancelled', async () => {
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'invoice-1',
+      status: 'SENT',
+      paidAmount: 0,
+      arEntries: [{ id: 'ar-1' }],
+      creditNotes: [{ creditNoteNumber: 'CN-000001' }, { creditNoteNumber: 'CN-000004' }],
+    }));
+
+    await expect(service.updateStatus(orgId, 'invoice-1', 'CANCELLED', actorId)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'This invoice was credited. Cancel its credit notes first: CN-000001, CN-000004',
+    });
+    expect(posting.reverseJournal).not.toHaveBeenCalled();
+  });
+
+  it('takes a payment only up to what credit notes left to pay', async () => {
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'invoice-1', invoiceNumber: 'INV-000009', status: 'SENT', total: 100, paidAmount: 0, creditedAmount: 40,
+    }));
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1' });
+    tx.finArEntry.updateMany.mockResolvedValue({ count: 1 });
+    tx.salesInvoice.update.mockResolvedValue({});
+
+    await expect(service.recordPayment(orgId, 'invoice-1', 60.01, actorId)).rejects.toThrow('Payment exceeds the invoice balance');
+    await service.recordPayment(orgId, 'invoice-1', 60, actorId);
+
+    expect(tx.salesInvoice.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { paidAmount: 60, status: 'PAID', paidAt: expect.any(Date) } })
+    );
+  });
+
+  it('gives what is still to pay with each invoice', async () => {
+    const amounts = { total: 100, paidAmount: 30, creditedAmount: 25 };
+    vi.mocked(db.salesInvoice.findMany).mockResolvedValue(prismaDecimals([
+      { id: 'invoice-1', status: 'PARTIAL', ...amounts }, { id: 'invoice-2', status: 'CANCELLED', ...amounts, paidAmount: 0, creditedAmount: 0 },
+    ]) as never);
+    vi.mocked(db.salesInvoice.count).mockResolvedValue(2);
+
+    const { data } = await service.list(orgId, { page: 1, pageSize: 20 });
+
+    expect(data.map((invoice) => invoice.balance)).toEqual([45, 0]);
+  });
+
   it('applies automatic overdue statuses before listing or reading invoices', async () => {
     vi.mocked(db.salesInvoice.findMany).mockResolvedValue([]);
     vi.mocked(db.salesInvoice.count).mockResolvedValue(0);
-    vi.mocked(db.salesInvoice.findFirst).mockResolvedValue({ id: 'invoice-1' } as never);
+    vi.mocked(db.salesInvoice.findFirst).mockResolvedValue(prismaDecimals({ id: 'invoice-1', total: 10, paidAmount: 0 } as never));
 
     await service.list(orgId, { page: 1, pageSize: 20 });
     await service.getById(orgId, 'invoice-1');

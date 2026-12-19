@@ -19,6 +19,7 @@ const invoiceStatusSchema = z.enum([
   'PAID',
   'OVERDUE',
   'CANCELLED',
+  'CREDITED',
 ]);
 
 export const invoicesRouter = createTRPCRouter({
@@ -62,7 +63,7 @@ export const invoicesRouter = createTRPCRouter({
         page: z.number().min(1).default(1),
         pageSize: z.number().min(1).max(100).default(20),
         status: invoiceStatusSchema.optional(),
-        statuses: z.array(invoiceStatusSchema).max(6).optional(),
+        statuses: z.array(invoiceStatusSchema).max(invoiceStatusSchema.options.length).optional(),
         customerId: z.string().optional(),
         overdue: z.boolean().optional(),
         search: z.string().optional(),
@@ -88,7 +89,8 @@ export const invoicesRouter = createTRPCRouter({
     .input(
       z.object({
         id: z.string(),
-        status: invoiceStatusSchema,
+        // Only a credit note makes an invoice CREDITED.
+        status: invoiceStatusSchema.exclude(['CREDITED']),
       })
     )
     .mutation(async ({ ctx, input }) => {

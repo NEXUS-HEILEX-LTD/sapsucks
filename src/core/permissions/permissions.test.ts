@@ -149,6 +149,18 @@ describe('permissions', () => {
     });
   });
 
+  it.each([
+    ['OWNER', true],
+    ['ADMIN', true],
+    ['SALES_MANAGER', true],
+    ['ACCOUNTANT', true],
+    ['SALES_REP', false],
+    ['WAREHOUSE', false],
+    ['VIEWER', false],
+  ])('decides for %s whether issued invoices may be credited', (role, expected) => {
+    expect(hasPermission(getEffectivePermissions(role), 'sales.invoices.credit')).toBe(expected);
+  });
+
   describe('getEffectivePermissions', () => {
     it('merges role and explicit user permissions without duplicates', () => {
       expect(

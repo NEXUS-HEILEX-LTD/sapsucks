@@ -39,6 +39,7 @@ model Organization {
   quotes           SalesQuote[]
   orders           SalesOrder[]
   invoices         SalesInvoice[]
+  creditNotes      SalesCreditNote[]
   priceLists       SalesPriceList[]
   // Inventory
   products         InvProduct[]
@@ -104,6 +105,9 @@ model User {
   createdJournals    FinJournal[]       @relation("JournalCreatedBy")
   createdPayments    FinPayment[]       @relation("PaymentCreatedBy")
   createdRefunds     FinPaymentRefund[] @relation("PaymentRefundCreatedBy")
+
+  createdCreditNotes   SalesCreditNote[] @relation("CreditNoteCreatedBy")
+  cancelledCreditNotes SalesCreditNote[] @relation("CreditNoteCancelledBy")
 
   @@index([orgId, email])
   @@map("users")
@@ -197,6 +201,8 @@ model SalesCustomer {
   orders    SalesOrder[]
   invoices  SalesInvoice[]
   arEntries FinArEntry[]
+
+  creditNotes SalesCreditNote[]
 
   @@index([orgId, name])
   @@index([orgId, email])
@@ -348,12 +354,18 @@ model SalesInvoice {
   companyDetails  Json? @map("company_details")
   customerDetails Json? @map("customer_details")
 
+  /// What credit notes took off the invoice. The customer still owes the total less this and the
+  /// paid amount.
+  creditedAmount Decimal @default(0) @map("credited_amount") @db.Decimal(19, 4)
+
   org                 Organization            @relation(fields: [orgId], references: [id], onDelete: Cascade)
   customer            SalesCustomer           @relation(fields: [customerId], references: [id])
   order               SalesOrder              @relation(fields: [orderId], references: [id])
   lines               SalesInvoiceLine[]
   arEntries           FinArEntry[]
   paymentApplications FinPaymentApplication[]
+
+  creditNotes SalesCreditNote[]
 
   @@unique([orgId, invoiceNumber])
   @@index([orgId, status])
@@ -369,6 +381,8 @@ enum InvoiceStatus {
   PAID
   OVERDUE
   CANCELLED
+  /// Nothing is left to pay, and nothing was paid: credit notes took back all of it.
+  CREDITED
 }
 
 model SalesInvoiceLine {
@@ -387,12 +401,99 @@ model SalesInvoiceLine {
   name String?
   unit String?
 
+  /// How much of the line its credit notes have credited: never more than was invoiced.
+  creditedQuantity Decimal @default(0) @map("credited_quantity") @db.Decimal(19, 4)
+  creditedTotal    Decimal @default(0) @map("credited_total") @db.Decimal(19, 4)
+
   invoice SalesInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   product InvProduct   @relation(fields: [productId], references: [id])
+
+  creditNoteLines SalesCreditNoteLine[]
 
   @@index([invoiceId])
   @@index([productId])
   @@map("sales_invoice_lines")
+}
+
+/// Corrects an issued invoice: takes back some or all of it, and the goods if they come back. It is
+/// issued as soon as it is created.
+model SalesCreditNote {
+  id                 String           @id @default(cuid())
+  orgId              String           @map("org_id")
+  customerId         String           @map("customer_id")
+  invoiceId          String           @map("invoice_id")
+  creditNoteNumber   String           @map("credit_note_number")
+  status             CreditNoteStatus @default(ISSUED)
+  date               DateTime         @db.Date
+  subtotal           Decimal          @db.Decimal(19, 4)
+  taxAmount          Decimal          @map("tax_amount") @db.Decimal(19, 4)
+  taxRate            Decimal          @map("tax_rate") @db.Decimal(7, 4)
+  total              Decimal          @db.Decimal(19, 4)
+  currency           String
+  /// Why the invoice is corrected; printed on the credit note.
+  reason             String
+  /// The cost of the goods that came back, moved from cost of goods sold (5000) to inventory (1200).
+  returnedCost       Decimal          @default(0) @map("returned_cost") @db.Decimal(19, 4)
+  /// What the credit note prints about the company and the customer, whatever changes later.
+  companyDetails     Json             @map("company_details")
+  customerDetails    Json             @map("customer_details")
+  createdBy          String           @map("created_by")
+  createdAt          DateTime         @default(now()) @map("created_at")
+  /// The day a cancelled credit note stopped counting: that of the journal that reversed it.
+  cancelledOn        DateTime?        @map("cancelled_on") @db.Date
+  cancelledBy        String?          @map("cancelled_by")
+  cancellationReason String?          @map("cancellation_reason")
+
+  org                 Organization            @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  customer            SalesCustomer           @relation(fields: [customerId], references: [id])
+  invoice             SalesInvoice            @relation(fields: [invoiceId], references: [id])
+  creator             User                    @relation("CreditNoteCreatedBy", fields: [createdBy], references: [id])
+  canceller           User?                   @relation("CreditNoteCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
+  lines               SalesCreditNoteLine[]
+  paymentApplications FinPaymentApplication[]
+
+  @@unique([orgId, creditNoteNumber])
+  @@index([orgId, date])
+  @@index([customerId])
+  @@index([invoiceId])
+  @@map("sales_credit_notes")
+}
+
+enum CreditNoteStatus {
+  ISSUED
+  CANCELLED
+}
+
+model SalesCreditNoteLine {
+  id                String   @id @default(cuid())
+  creditNoteId      String   @map("credit_note_id")
+  invoiceLineId     String   @map("invoice_line_id")
+  productId         String   @map("product_id")
+  /// The line's place in the document, from 1.
+  lineNumber        Int      @map("line_number")
+  sku               String
+  name              String
+  unit              String
+  quantity          Decimal  @db.Decimal(19, 4)
+  /// The credited price: the invoiced one, or less for a price reduction.
+  unitPrice         Decimal  @map("unit_price") @db.Decimal(19, 4)
+  discount          Decimal  @default(0) @db.Decimal(5, 2)
+  total             Decimal  @db.Decimal(19, 4)
+  /// Where the goods came back to, at the cost they were shipped at. Null if they didn't come back.
+  warehouseId       String?  @map("warehouse_id")
+  unitCost          Decimal? @map("unit_cost") @db.Decimal(19, 4)
+  /// The product's average cost before the return, to restore it if the credit note is cancelled.
+  productCostBefore Decimal? @map("product_cost_before") @db.Decimal(19, 4)
+
+  creditNote  SalesCreditNote  @relation(fields: [creditNoteId], references: [id], onDelete: Cascade)
+  invoiceLine SalesInvoiceLine @relation(fields: [invoiceLineId], references: [id])
+  product     InvProduct       @relation(fields: [productId], references: [id])
+  warehouse   InvWarehouse?    @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+
+  @@index([creditNoteId])
+  @@index([invoiceLineId])
+  @@index([productId])
+  @@map("sales_credit_note_lines")
 }
 
 model SalesPriceList {
@@ -462,6 +563,8 @@ model InvProduct {
   receiptLines    PurReceiptLine[]
   billLines       PurBillLine[]
 
+  creditNoteLines SalesCreditNoteLine[]
+
   @@unique([orgId, sku])
   @@index([orgId, name])
   @@index([orgId, category])
@@ -487,6 +590,8 @@ model InvWarehouse {
   receipts       PurReceipt[]
   purchaseOrders PurOrder[]
   salesOrders    SalesOrder[]
+
+  creditNoteLines SalesCreditNoteLine[]
 
   @@unique([orgId, code])
   @@map("inv_warehouses")
@@ -979,11 +1084,16 @@ model FinPaymentApplication {
   paymentId String   @map("payment_id")
   invoiceId String?  @map("invoice_id")
   billId    String?  @map("bill_id")
+  /// Negative when a credit note left less to pay and released the amount, which then is on account
+  /// again. Applications are never changed, so their sum up to a day is what was applied on it.
   amount    Decimal  @db.Decimal(19, 4)
   /// The day the application takes effect: the payment date when it is made with the payment,
   /// the day it is made when an on-account payment is applied later.
   appliedOn DateTime @map("applied_on") @db.Date
   createdAt DateTime @default(now()) @map("created_at")
+
+  /// The credit note that released the amount, or applied it again by being cancelled.
+  creditNoteId String? @map("credit_note_id")
 
   payment FinPayment    @relation(fields: [paymentId], references: [id], onDelete: Cascade)
   // Restrict, not Prisma's optional-relation default SetNull: fin_payment_applications_valid
@@ -991,9 +1101,12 @@ model FinPaymentApplication {
   invoice SalesInvoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   bill    PurBill?      @relation(fields: [billId], references: [id], onDelete: Restrict)
 
+  creditNote SalesCreditNote? @relation(fields: [creditNoteId], references: [id], onDelete: Restrict)
+
   @@index([paymentId])
   @@index([invoiceId])
   @@index([billId])
+  @@index([creditNoteId])
   @@map("fin_payment_applications")
 }
 

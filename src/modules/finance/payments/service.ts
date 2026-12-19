@@ -4,6 +4,7 @@ import { DomainError } from '@/shared/domain';
 import { assertMoneyAmount, sumDecimals, toDecimal, type Decimal, type DecimalValue } from '@/shared/money';
 import { assertCustomer, assertVendor, businessDateFor, type TransactionClient, writeAudit } from '@/shared/db/erp';
 import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/finance/posting';
+import { openBalance, settlement } from '@/modules/sales/invoices/settlement';
 import { calendarDay } from '@/shared/business-date';
 
 interface BasePaymentInput {
@@ -95,6 +96,16 @@ function aggregate<K extends string>(
   const result = new Map<string, Decimal>();
   for (const item of items) result.set(item[key], sumDecimals([result.get(item[key]), item.amount]));
   return result;
+}
+
+/** What is still applied to each document, without what a credit note released (a negative application). */
+function netApplications(applications: Array<{ invoiceId: string | null; billId: string | null; amount: Decimal }>) {
+  const net = new Map<string, (typeof applications)[number]>();
+  for (const { invoiceId, billId, amount } of applications) {
+    const key = `${invoiceId ?? billId}`;
+    net.set(key, { invoiceId, billId, amount: amount.plus(net.get(key)?.amount ?? 0) });
+  }
+  return [...net.values()].filter(({ amount }) => !amount.isZero());
 }
 
 /** Adds the applied and the unapplied (on-account) amount of a payment to its record. */
@@ -445,14 +456,13 @@ export class PaymentService {
       if ((await tx.finPaymentRefund.count({ where: { paymentId: payment.id } })) > 0) {
         throw new DomainError('A payment with refunds cannot be reversed', 'CONFLICT');
       }
-      for (const application of payment.applications) {
+      for (const application of netApplications(payment.applications)) {
         const amount = application.amount;
         if (application.invoiceId) {
           const invoice = await tx.salesInvoice.findUniqueOrThrow({ where: { id: application.invoiceId } });
-          const paidAmount = invoice.paidAmount.minus(amount);
           await tx.salesInvoice.update({
             where: { id: invoice.id },
-            data: { paidAmount, paidAt: null, status: paidAmount.greaterThan(0) ? 'PARTIAL' : 'SENT' },
+            data: settlement(invoice, { paidAmount: invoice.paidAmount.minus(amount) }),
           });
           await tx.finArEntry.update({ where: { invoiceId: invoice.id }, data: { balance: { increment: amount } } });
         }
@@ -503,7 +513,7 @@ export class PaymentService {
     if (invoices.length !== applicationMap.size) throw new DomainError('One or more invoices were not found', 'NOT_FOUND');
     for (const invoice of invoices) {
       const applied = applicationMap.get(invoice.id)!;
-      const balance = invoice.total.minus(invoice.paidAmount);
+      const balance = openBalance(invoice);
       if (applied.greaterThan(balance)) throw new DomainError(`Application exceeds balance for ${invoice.invoiceNumber}`);
       if (!OPEN_INVOICE_STATUSES.includes(invoice.status)) {
         throw new DomainError(`Invoice ${invoice.invoiceNumber} is not open`, 'CONFLICT');
@@ -514,11 +524,9 @@ export class PaymentService {
     });
     for (const invoice of invoices) {
       const applied = applicationMap.get(invoice.id)!;
-      const paidAmount = invoice.paidAmount.plus(applied);
-      const paid = paidAmount.greaterThanOrEqualTo(invoice.total);
       await tx.salesInvoice.update({
         where: { id: invoice.id },
-        data: { paidAmount, status: paid ? 'PAID' : 'PARTIAL', paidAt: paid ? new Date() : null },
+        data: settlement(invoice, { paidAmount: invoice.paidAmount.plus(applied) }),
       });
       const updatedAr = await tx.finArEntry.updateMany({
         where: { orgId, invoiceId: invoice.id, balance: { gte: applied } },

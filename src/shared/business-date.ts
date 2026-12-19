@@ -65,6 +65,10 @@ export function isoDay(day: Date): string {
   return day.toISOString().slice(0, 10);
 }
 
+export function laterDay(a: Date, b: Date): Date {
+  return a > b ? a : b;
+}
+
 /** Offset of a time zone from UTC at an instant, in milliseconds (positive east of UTC). */
 function timeZoneOffsetMs(instant: Date, timeZone: string): number {
   const parts = new Intl.DateTimeFormat('en-US', {

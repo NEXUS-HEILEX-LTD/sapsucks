@@ -4,6 +4,7 @@ import { pricingRouter } from './pricing/router';
 import { quotesRouter } from './quotes/router';
 import { ordersRouter } from './orders/router';
 import { invoicesRouter } from './invoices/router';
+import { creditNotesRouter } from './credit-notes/router';
 
 export const salesRouter = createTRPCRouter({
   customers: customersRouter,
@@ -11,4 +12,5 @@ export const salesRouter = createTRPCRouter({
   quotes: quotesRouter,
   orders: ordersRouter,
   invoices: invoicesRouter,
+  creditNotes: creditNotesRouter,
 });

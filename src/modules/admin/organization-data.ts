@@ -41,6 +41,8 @@ export const ORGANIZATION_TABLES = {
   SalesOrderLine: { parent: 'order' },
   SalesInvoice: {},
   SalesInvoiceLine: { parent: 'invoice' },
+  SalesCreditNote: {},
+  SalesCreditNoteLine: { parent: 'creditNote' },
 
   PurVendor: {},
   PurOrder: {},

@@ -6,6 +6,7 @@ vi.mock('@/shared/db/client', () => ({
     finJournalLine: { findMany: vi.fn(), groupBy: vi.fn(), aggregate: vi.fn() },
     finJournal: { findMany: vi.fn() },
     salesInvoice: { findMany: vi.fn() },
+    salesCreditNote: { findMany: vi.fn(async () => []) },
     purBill: { findMany: vi.fn() },
     invStock: { findMany: vi.fn() },
     finArEntry: { aggregate: vi.fn() },
@@ -289,6 +290,22 @@ describe('ReportsService', () => {
     expect(result).toMatchObject({ invoiceCount: 0, subtotal: -100, revenue: -100, tax: -8 });
   });
 
+  it('lists the credit notes of the period by their own dates', async () => {
+    vi.mocked(db.salesInvoice.findMany).mockResolvedValue([]);
+    vi.mocked(db.salesCreditNote.findMany).mockResolvedValueOnce(prismaDecimals([
+      { id: 'note-1', creditNoteNumber: 'CN-000001', subtotal: 40, taxAmount: 4, total: 44 },
+    ]) as never);
+    vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([]);
+    const period = { fromDate: new Date('2026-12-01T00:00:00.000Z'), toDate: new Date('2026-12-31T23:59:59.999Z') };
+
+    const result = await new ReportsService(db).salesSummary('org-a', period);
+
+    expect(db.salesCreditNote.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { orgId: 'org-a', date: { gte: period.fromDate, lte: period.toDate } },
+    }));
+    expect(result).toMatchObject({ invoiceCount: 0, creditNoteCount: 1, creditNotes: [{ creditNoteNumber: 'CN-000001', total: 44 }] });
+  });
+
   it('values tenant inventory from on-hand quantity and product cost', async () => {
     vi.mocked(db.invStock.findMany).mockResolvedValue(prismaDecimals([
       { id: 'stock-1', quantity: 3, product: { cost: 19.995 }, warehouse: {} },
@@ -354,6 +371,40 @@ describe('ReportsService', () => {
       // 13.25 of input tax is in the ledger; 2.05 of it came from a manual adjustment.
       ['INPUT', null, 0, 2.05, 0],
     ]);
+  });
+
+  it('takes the tax of credit notes off at the rate of their invoice, and adds it back when they are cancelled', async () => {
+    vi.mocked(db.finJournalLine.groupBy).mockResolvedValue([{ accountId: 'output-tax', ...sums(7, 20) }] as never);
+    vi.mocked(db.finAccount.findMany).mockResolvedValue([{ id: 'output-tax', code: '2100' }] as never);
+    vi.mocked(db.finJournal.findMany).mockResolvedValue([
+      { referenceType: 'SALES_INVOICE', referenceId: 'invoice-1', reversalOf: null },
+      { referenceType: 'SALES_CREDIT_NOTE', referenceId: 'note-1', reversalOf: null },
+      { referenceType: 'SALES_CREDIT_NOTE', referenceId: 'note-2', reversalOf: null },
+      { referenceType: 'JOURNAL_REVERSAL', referenceId: 'journal-x', reversalOf: { referenceType: 'SALES_CREDIT_NOTE', referenceId: 'note-2' } },
+      // Took back free goods: there is a journal for their cost, but no sales to take off.
+      { referenceType: 'SALES_CREDIT_NOTE', referenceId: 'note-3', reversalOf: null },
+    ] as never);
+    vi.mocked(db.salesInvoice.findMany).mockResolvedValue(prismaDecimals([
+      { id: 'invoice-1', taxRate: 10, subtotal: 200, taxAmount: 20 },
+    ]) as never);
+    vi.mocked(db.salesCreditNote.findMany).mockResolvedValueOnce(prismaDecimals([
+      { id: 'note-1', taxRate: 10, subtotal: 50, taxAmount: 5 },
+      { id: 'note-2', taxRate: 5, subtotal: 40, taxAmount: 2 },
+    ]) as never);
+    vi.mocked(db.purBill.findMany).mockResolvedValue([]);
+
+    const result = await new ReportsService(db).taxSummary('org-a', {});
+
+    expect(result.rates.map((rate) => [rate.direction, rate.taxRate?.toNumber() ?? null,
+      rate.taxableAmount.toNumber(), rate.taxAmount.toNumber(), rate.postings])).toEqual([
+      ['OUTPUT', 5, 0, 0, 2],
+      ['OUTPUT', 10, 150, 15, 2],
+      // The ledger has 13.00 of output tax here, so the missing 2.00 would show up.
+      ['OUTPUT', null, 0, -2, 0],
+    ]);
+    expect(db.salesCreditNote.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { orgId: 'org-a', id: { in: ['note-1', 'note-2', 'note-3'] }, total: { gt: 0 } },
+    }));
   });
 
   it('groups cash movements by operating, investing and financing activity', async () => {

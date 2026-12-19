@@ -75,11 +75,12 @@ const settingsSchema = z.object({
       quote: documentPrefixSchema.optional(),
       order: documentPrefixSchema.optional(),
       invoice: documentPrefixSchema.optional(),
+      creditNote: documentPrefixSchema.optional(),
       purchaseOrder: documentPrefixSchema.optional(),
     })
     .strict()
     .optional(),
-  // Printed on quotes, invoices and purchase orders.
+  // Printed on quotes, invoices, credit notes and purchase orders.
   address: companyAddressSchema.nullable().optional(),
   taxId: companyText(100),
   email: companyText(254)

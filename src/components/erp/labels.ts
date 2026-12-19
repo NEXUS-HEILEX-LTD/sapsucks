@@ -11,6 +11,7 @@ const RECORDS: Record<string, string> = {
   PurOrder: 'Purchase order',
   PurReceipt: 'Goods receipt',
   PurVendor: 'Vendor',
+  SalesCreditNote: 'Credit note',
   SalesCustomer: 'Customer',
   SalesInvoice: 'Invoice',
   SalesOrder: 'Sales order',
@@ -19,6 +20,8 @@ const RECORDS: Record<string, string> = {
   SalesQuote: 'Quote',
   FIN_PAYMENT: 'Payment',
   FIN_PAYMENT_REFUND: 'Payment refund',
+  SALES_CREDIT_NOTE: 'Credit note',
+  SALES_CREDIT_NOTE_CANCELLATION: 'Credit note cancellation',
 };
 
 /** Audited actions whose code reads badly, or says less than it means, as plain words. */
@@ -46,6 +49,7 @@ const ACTIONS: Record<string, string> = {
   POST: 'Posted',
   RECORD_PAYMENT: 'Payment recorded',
   REFUND: 'Refunded',
+  RELEASE: 'Taken off a credited invoice',
   REOPEN: 'Reopened',
   REOPEN_BOOKS: 'Books reopened',
   RESTORE: 'Restored',

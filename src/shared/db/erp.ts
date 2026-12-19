@@ -8,6 +8,7 @@ const DOCUMENT_PREFIX_KEYS: Record<string, string> = {
   SALES_QUOTE: 'quote',
   SALES_ORDER: 'order',
   SALES_INVOICE: 'invoice',
+  SALES_CREDIT_NOTE: 'creditNote',
   PURCHASE_ORDER: 'purchaseOrder',
   FIN_JOURNAL: 'journal',
 };

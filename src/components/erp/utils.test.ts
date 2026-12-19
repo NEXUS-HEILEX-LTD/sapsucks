@@ -10,6 +10,7 @@ import {
   formatInstantDate,
   formatMoney,
   formatNumber,
+  formatPercent,
   formattingPreferences,
   todayIso,
 } from './utils';
@@ -23,6 +24,23 @@ describe('organization formatting', () => {
     expect(formatMoney('1234.5', 'EUR').replace(/\s/g, ' ')).toBe('1.234,50 €');
     expect(formatNumber('1234.5678', 2)).toBe('1.234,57');
     expect(formatNumber(null)).toBe('—');
+  });
+
+  it('shows the decimals of unit prices only when asked, and only as many as they have', () => {
+    configureFormatting({ locale: 'en-US' });
+
+    expect(formatMoney('10.3333', 'USD')).toBe('$10.33');
+    expect(formatMoney('10.3333', 'USD', 4)).toBe('$10.3333');
+    expect(formatMoney('10.5000', 'USD', 4)).toBe('$10.50');
+    expect(formatMoney('1000.0000', 'JPY', 4)).toBe('¥1,000');
+  });
+
+  it('formats percentages with their own decimals', () => {
+    configureFormatting({ locale: 'en-US' });
+    expect(['8.875', '7.2500', '0', '0.0001', '100'].map(formatPercent)).toEqual(['8.875%', '7.25%', '0%', '0.0001%', '100%']);
+
+    configureFormatting({ locale: 'de-DE' });
+    expect(formatPercent('7.5').replace(/\s/g, ' ')).toBe('7,5 %');
   });
 
   it('shows calendar dates as the chosen day in every time zone', () => {

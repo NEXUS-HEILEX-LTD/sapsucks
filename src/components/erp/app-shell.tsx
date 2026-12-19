@@ -6,6 +6,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
+import { useRequireSession } from '@/hooks/useRequireSession';
 import { hasPermission } from '@/core/permissions';
 import { configureFormatting, initials } from './utils';
 
@@ -96,7 +97,7 @@ function ShellSkeleton() {
  * Renders pages only once the organization's locale and time zone are known, so every number and
  * date is formatted with them; pages remount if the settings change.
  */
-function OrganizationFormatting({ children }: { children: React.ReactNode }) {
+export function OrganizationFormatting({ children }: { children: React.ReactNode }) {
   const { locale, timezone, isLoading } = useOrganizationPreferences();
   if (isLoading) {
     return <div className="h-8 w-48 animate-pulse rounded bg-slate-200" aria-label="Loading workspace settings" />;
@@ -108,7 +109,8 @@ function OrganizationFormatting({ children }: { children: React.ReactNode }) {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, isAuthenticated, isLoading, clearAuth } = useAuth();
+  const { user, clearAuth } = useAuth();
+  const hasSession = useRequireSession();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
 
@@ -125,12 +127,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setAccountOpen(false);
   }, [pathname]);
 
-  useEffect(() => {
-    if (isLoading) return;
-    if (!isAuthenticated) router.replace('/login');
-    else if (user?.mustChangePassword) router.replace('/change-password');
-  }, [isAuthenticated, isLoading, router, user?.mustChangePassword]);
-
   const visibleNavigation = useMemo(() => {
     const permissions = user?.permissions ?? [];
     return navigation
@@ -141,9 +137,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       .filter((group) => group.items.length > 0);
   }, [user?.permissions]);
 
-  if (isLoading || !isAuthenticated || user?.mustChangePassword) {
-    return <ShellSkeleton />;
-  }
+  if (!hasSession) return <ShellSkeleton />;
 
   const sidebar = (
     <>

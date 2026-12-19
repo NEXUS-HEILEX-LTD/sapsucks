@@ -1,0 +1,198 @@
+import type { inferRouterOutputs } from '@trpc/server';
+import type { AppRouter } from '@/server/trpc/root';
+import { centsToAmount, openBalanceCents } from './payment-allocation';
+import { formatDate, formatInstantDate, formatMoney, formatNumber, formatPercent, valueAt } from './utils';
+
+type Outputs = inferRouterOutputs<AppRouter>;
+export type CompanyDetails = Outputs['admin']['organization']['companyDetails'];
+type Quote = Outputs['sales']['quotes']['getByNumber'];
+type Invoice = Outputs['sales']['invoices']['getByNumber'];
+type PurchaseOrder = NonNullable<Outputs['purchasing']['purchaseOrders']['getByNumber']>;
+
+/** Tells readers why a document must not be taken for a valid one. */
+interface Mark {
+  label: string;
+  text: string;
+}
+
+interface Party {
+  label: string;
+  name: string;
+  address: string[];
+  taxId?: string | null;
+}
+
+interface Line {
+  sku: string;
+  name: string;
+  quantity: string;
+  unit: string;
+  unitPrice: string;
+  discount?: string;
+  total: string;
+}
+
+/**
+ * Everything a printed document shows, as text. The API records also hold ids, product costs and
+ * the internal notes about customers and vendors; only what is picked here can be printed.
+ */
+export interface PrintableDocument {
+  title: string;
+  number: string;
+  mark?: Mark;
+  facts: Array<{ label: string; value: string }>;
+  parties: Party[];
+  lines: Line[];
+  /** Purchase order lines have no discount. */
+  hasDiscounts: boolean;
+  totals: Array<{ label: string; value: string; strong?: boolean }>;
+  /** The reader still has something to pay, so the company's payment instructions are printed. */
+  payable: boolean;
+  notes: string | null;
+}
+
+const quoteMarks: Partial<Record<Quote['status'], Mark>> = {
+  DRAFT: { label: 'Draft', text: 'This quote has not been sent and may still change.' },
+  REJECTED: { label: 'Rejected', text: 'This quote was rejected and is no longer valid.' },
+  EXPIRED: { label: 'Expired', text: 'This quote is no longer valid.' },
+};
+const invoiceMarks: Partial<Record<Invoice['status'], Mark>> = {
+  DRAFT: { label: 'Draft', text: 'This invoice has not been issued. Do not pay it.' },
+  CANCELLED: { label: 'Cancelled', text: 'This invoice is not valid. Do not pay it.' },
+};
+const purchaseOrderMarks: Partial<Record<PurchaseOrder['status'], Mark>> = {
+  DRAFT: { label: 'Draft', text: 'This order has not been placed. Do not deliver it.' },
+  PENDING: { label: 'Not approved', text: 'This order is waiting for approval. Do not deliver it.' },
+  CANCELLED: { label: 'Cancelled', text: 'This order is not valid. Do not deliver it.' },
+};
+
+function statusFact(status: string, labels: Record<string, string> = {}) {
+  return { label: 'Status', value: labels[status] ?? status.charAt(0) + status.slice(1).toLowerCase() };
+}
+
+/** A stored address as printed lines: street; city, region and postal code; country. */
+export function addressLines(address: unknown): string[] {
+  const part = (name: string) => String(valueAt(address, name) ?? '').trim();
+  const regionAndCode = [part('state'), part('zip')].filter(Boolean).join(' ');
+  return [
+    part('street'),
+    [part('city'), regionAndCode].filter(Boolean).join(', '),
+    part('country'),
+  ].filter(Boolean);
+}
+
+/** The address forms preset the country, so a country alone means that no address was entered. */
+function partyAddress(address: unknown): string[] {
+  return ['street', 'city', 'state', 'zip'].some((name) => valueAt(address, name)) ? addressLines(address) : [];
+}
+
+function printableLine(
+  line: {
+    quantity: unknown;
+    total: unknown;
+    discount?: unknown;
+    product: { sku: string; name: string; unit: string };
+  },
+  unitPrice: unknown,
+  currency: string
+): Line {
+  return {
+    sku: line.product.sku,
+    name: line.product.name,
+    quantity: formatNumber(line.quantity, 4),
+    unit: line.product.unit,
+    unitPrice: formatMoney(unitPrice, currency, 4),
+    discount: Number(line.discount ?? 0) > 0 ? formatPercent(line.discount) : undefined,
+    total: formatMoney(line.total, currency),
+  };
+}
+
+function documentTotals(document: { subtotal: unknown; taxRate: unknown; taxAmount: unknown; total: unknown; currency: string }) {
+  const { currency } = document;
+  return [
+    { label: 'Subtotal', value: formatMoney(document.subtotal, currency) },
+    { label: `Tax (${formatPercent(document.taxRate)})`, value: formatMoney(document.taxAmount, currency) },
+    { label: `Total (${currency})`, value: formatMoney(document.total, currency), strong: true },
+  ];
+}
+
+export function printableQuote(quote: Quote): PrintableDocument {
+  return {
+    title: 'Quote',
+    number: quote.quoteNumber,
+    mark: quoteMarks[quote.status],
+    facts: [
+      { label: 'Quote date', value: formatInstantDate(quote.createdAt) },
+      ...(quote.validUntil ? [{ label: 'Valid until', value: formatDate(quote.validUntil) }] : []),
+      statusFact(quote.status, { CONVERTED: 'Ordered' }),
+    ],
+    parties: [{
+      label: 'Quote for',
+      name: quote.customer.name,
+      address: partyAddress(quote.customer.billingAddress),
+      taxId: quote.customer.taxId,
+    }],
+    lines: quote.lines.map((line) => printableLine(line, line.unitPrice, quote.currency)),
+    hasDiscounts: true,
+    totals: documentTotals(quote),
+    payable: false,
+    notes: quote.notes,
+  };
+}
+
+export function printableInvoice(invoice: Invoice): PrintableDocument {
+  const balanceCents = openBalanceCents(invoice);
+  // A cancelled invoice asks for no money, whatever its total was.
+  const cancelled = invoice.status === 'CANCELLED';
+  return {
+    title: 'Invoice',
+    number: invoice.invoiceNumber,
+    mark: invoiceMarks[invoice.status],
+    facts: [
+      { label: 'Invoice date', value: formatDate(invoice.issueDate) },
+      { label: 'Due date', value: formatDate(invoice.dueDate) },
+      statusFact(invoice.status, { PARTIAL: 'Partially paid' }),
+    ],
+    parties: [{
+      label: 'Bill to',
+      name: invoice.customer.name,
+      address: partyAddress(invoice.customer.billingAddress),
+      taxId: invoice.customer.taxId,
+    }],
+    lines: invoice.lines.map((line) => printableLine(line, line.unitPrice, invoice.currency)),
+    hasDiscounts: true,
+    totals: [
+      ...documentTotals(invoice),
+      ...(cancelled ? [] : [
+        { label: 'Paid', value: formatMoney(invoice.paidAmount, invoice.currency) },
+        { label: `Balance due (${invoice.currency})`, value: formatMoney(centsToAmount(balanceCents), invoice.currency), strong: true },
+      ]),
+    ],
+    payable: !cancelled && balanceCents > 0,
+    notes: invoice.notes,
+  };
+}
+
+export function printablePurchaseOrder(order: PurchaseOrder): PrintableDocument {
+  return {
+    title: 'Purchase order',
+    number: order.orderNumber,
+    mark: purchaseOrderMarks[order.status],
+    facts: [
+      { label: 'Order date', value: formatInstantDate(order.createdAt) },
+      ...(order.expectedDate ? [{ label: 'Expected date', value: formatDate(order.expectedDate) }] : []),
+      statusFact(order.status, { PENDING: 'Waiting for approval', PARTIAL: 'Partially received' }),
+    ],
+    parties: [
+      { label: 'Vendor', name: order.vendor.name, address: partyAddress(order.vendor.address), taxId: order.vendor.taxId },
+      { label: 'Deliver to', name: order.warehouse.name, address: partyAddress(order.warehouse.address) },
+    ],
+    lines: [...order.lines]
+      .sort((a, b) => a.lineNumber - b.lineNumber)
+      .map((line) => printableLine(line, line.unitCost, order.currency)),
+    hasDiscounts: false,
+    totals: documentTotals(order),
+    payable: false,
+    notes: order.notes,
+  };
+}

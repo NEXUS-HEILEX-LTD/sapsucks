@@ -16,5 +16,8 @@ export function useOrganizationPreferences() {
     defaultWarehouseId: query.data?.defaultWarehouseId ?? null,
     defaultPriceListId: query.data?.defaultPriceListId ?? null,
     isLoading: query.isLoading,
+    // With an error, the values above are only defaults.
+    error: query.error,
+    refetch: query.refetch,
   };
 }

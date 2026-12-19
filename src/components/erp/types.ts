@@ -117,6 +117,8 @@ export interface ResourceConfig {
   allowEdit?: boolean;
   /** Restricts editing to some records, for example drafts. */
   editable?: (row: Record<string, unknown>) => boolean;
+  /** The printable page of a record, offered in its row and its detail panel. */
+  printPath?: (row: Record<string, unknown>) => string;
   emptyTitle?: string;
   emptyDescription?: string;
   unavailableMessage?: string;

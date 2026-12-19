@@ -75,7 +75,9 @@ button:not(:disabled), [role="button"]:not([aria-disabled="true"]) { cursor: poi
 
 @media print {
   aside, header, button, .erp-page-header [class*="flex"] { display: none !important; }
-  body, main { background: white !important; }
+  html, body, main { background: white !important; }
+  /* A full-height body could spill onto an extra, empty page. */
+  body { min-height: 0; }
   main { padding: 0 !important; }
   .erp-card { box-shadow: none !important; }
 }

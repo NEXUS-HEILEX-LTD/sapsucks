@@ -3,6 +3,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- generic resource adapters bridge heterogeneous tRPC records */
 
 import { FormEvent, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
@@ -635,6 +636,11 @@ function EditorPanel({
   );
 }
 
+/** Opens a record's printable page in a new tab, so the list keeps its page and filters. */
+function PrintLink({ href, className }: { href: string; className: string }) {
+  return <Link href={href} target="_blank" prefetch={false} className={className}>Print</Link>;
+}
+
 /**
  * Calendar dates (shown in a 'date' column, or named like dueDate) are shown as their day; other
  * dates are instants, shown with their time in the organization's time zone.
@@ -690,7 +696,12 @@ function DetailPanel({
             </div>
             <button type="button" className="erp-icon-button" onClick={onClose}>Close</button>
           </div>
-          {canEditRow ? <PrimaryButton className="mt-4" onClick={() => onEdit?.(resolvedRow)}>Edit {config.noun}</PrimaryButton> : null}
+          {canEditRow || config.printPath ? (
+            <div className="mt-4 flex flex-wrap gap-2">
+              {canEditRow ? <PrimaryButton onClick={() => onEdit?.(resolvedRow)}>Edit {config.noun}</PrimaryButton> : null}
+              {config.printPath ? <PrintLink href={config.printPath(resolvedRow)} className="erp-button erp-button-secondary" /> : null}
+            </div>
+          ) : null}
         </div>
         <dl className="divide-y divide-slate-100 px-5 sm:px-7">
           {entries.map(([key, value]) => (
@@ -938,7 +949,9 @@ export function ResourcePage({ config }: { config: ResourceConfig }) {
                       (!action.hideForCurrentUser || row.id !== user?.id)
                     }
                   />
-                )) : undefined}
+                )).concat(config.printPath
+                  ? [<PrintLink key="print" href={config.printPath(row)} className="erp-table-action" />]
+                  : []) : undefined}
               />
             )}
 

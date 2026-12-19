@@ -92,6 +92,7 @@ export const resourceConfigs = {
     updateProcedure: 'sales.quotes.update',
     detailProcedure: 'sales.quotes.getById',
     editable: (row) => row.status === 'DRAFT',
+    printPath: (row) => `/sales/quotes/${row.quoteNumber}/print`,
     paginated: true,
     searchable: true,
     statusOptions: quoteStatuses,
@@ -99,7 +100,7 @@ export const resourceConfigs = {
       { name: 'customerId', label: 'Customer', kind: 'lookup', lookupPath: 'sales.customers.list', lookupLabel: 'name', required: true, fullWidth: true },
       { name: 'validUntil', label: 'Valid until', kind: 'date', nullable: true },
       { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.0001, defaultValue: 0, preferenceDefault: 'taxRate' },
-      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, nullable: true },
+      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, nullable: true, help: 'Printed on the quote. Converting it copies them to the order, and from there to the invoice.' },
     ],
     lineConfig: { label: 'Quote lines', fields: productLineFields(), priceDefaults: { customerField: 'customerId', priceField: 'unitPrice' } },
     columns: [
@@ -133,7 +134,7 @@ export const resourceConfigs = {
       { name: 'customerId', label: 'Customer', kind: 'lookup', lookupPath: 'sales.customers.list', lookupLabel: 'name', required: true, fullWidth: true },
       { name: 'warehouseId', label: 'Fulfillment warehouse', kind: 'lookup', lookupPath: 'inventory.warehouses.list', lookupLabel: 'name', lookupSecondary: 'code', required: true, preferenceDefault: 'defaultWarehouseId' },
       { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.0001, defaultValue: 0, preferenceDefault: 'taxRate' },
-      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, nullable: true },
+      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, nullable: true, help: 'Copied to the invoice and printed on it.' },
     ],
     lineConfig: { label: 'Order lines', fields: productLineFields(), priceDefaults: { customerField: 'customerId', priceField: 'unitPrice' } },
     columns: [
@@ -162,6 +163,7 @@ export const resourceConfigs = {
     updateProcedure: 'sales.invoices.update',
     detailProcedure: 'sales.invoices.getById',
     editable: (row) => row.status === 'DRAFT',
+    printPath: (row) => `/sales/invoices/${row.invoiceNumber}/print`,
     paginated: true,
     searchable: true,
     statusOptions: invoiceStatuses,
@@ -169,7 +171,7 @@ export const resourceConfigs = {
       { name: 'orderId', label: 'Shipped sales order', kind: 'lookup', lookupPath: 'sales.orders.list', lookupLabel: 'orderNumber', lookupSecondary: 'customer.name', lookupInput: { statuses: ['SHIPPED', 'DELIVERED'] }, required: true, fullWidth: true, createOnly: true },
       { name: 'dueDate', label: 'Due date', kind: 'date', required: true },
       { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.0001, updateOnly: true },
-      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, updateOnly: true, nullable: true },
+      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, updateOnly: true, nullable: true, help: 'Printed on the invoice.' },
     ],
     columns: [
       { key: 'invoiceNumber', label: 'Invoice' },
@@ -341,6 +343,7 @@ export const resourceConfigs = {
     updateProcedure: 'purchasing.purchaseOrders.update',
     detailProcedure: 'purchasing.purchaseOrders.getById',
     editable: (row) => row.status === 'DRAFT',
+    printPath: (row) => `/purchasing/purchase-orders/${row.orderNumber}/print`,
     paginated: true,
     statusOptions: poStatuses,
     fields: [
@@ -348,7 +351,7 @@ export const resourceConfigs = {
       { name: 'warehouseId', label: 'Deliver to', kind: 'lookup', lookupPath: 'inventory.warehouses.list', lookupLabel: 'name', lookupSecondary: 'code', required: true, preferenceDefault: 'defaultWarehouseId' },
       { name: 'expectedDate', label: 'Expected date', kind: 'date', nullable: true },
       { name: 'taxRate', label: 'Tax rate %', kind: 'number', min: 0, max: 100, step: 0.0001, defaultValue: 0 },
-      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, nullable: true },
+      { name: 'notes', label: 'Notes', kind: 'textarea', fullWidth: true, nullable: true, help: 'Printed on the purchase order.' },
     ],
     lineConfig: { label: 'Purchase lines', fields: productLineFields('Unit cost') },
     columns: [

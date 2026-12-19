@@ -802,6 +802,61 @@ describe('row actions the server allows', () => {
   });
 });
 
+describe('printable documents', () => {
+  beforeEach(() => {
+    trpcCalls.query.mockReset().mockImplementation(respond);
+    authState.user = { id: 'user-1', role: 'OWNER', permissions: ['*'] };
+  });
+
+  const invoice = { id: 'invoice-1', invoiceNumber: 'INV-000012', status: 'SENT', customer: { name: 'Northwind' }, total: '10', paidAmount: '0' };
+
+  it.each([
+    ['quotes', '/sales/quotes/QT-000002/print', 'QT-000002'],
+    ['invoices', '/sales/invoices/INV-000012/print', 'INV-000012'],
+    ['purchaseOrders', '/purchasing/purchase-orders/PO-000001/print', 'PO-000001'],
+  ] as const)('opens the print page of %s by number in a new tab, from the row and the details', (configKey, href, number) => {
+    serve({ 'sales.invoices.list': page([invoice]), 'sales.invoices.getById': invoice });
+    render(<ResourcePage config={resourceConfigs[configKey]} />);
+    const printLink = (container: HTMLElement) => {
+      const link = within(container).getByRole('link', { name: 'Print' });
+      return [link.getAttribute('href'), link.getAttribute('target')];
+    };
+
+    expect(printLink(rowWith(number))).toEqual([href, '_blank']);
+    fireEvent.click(within(rowWith(number)).getByRole('button', { name: 'View' }));
+    expect(printLink(screen.getByRole('dialog'))).toEqual([href, '_blank']);
+  });
+
+  it('offers no print page for records without one', () => {
+    serve({ 'sales.orders.list': page([{ id: 'order-1', orderNumber: 'SO-000001', status: 'DRAFT', customer: { name: 'Northwind' }, total: '10' }]) });
+    render(<ResourcePage config={resourceConfigs.orders} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+
+    expect(screen.queryAllByRole('link', { name: 'Print' })).toEqual([]);
+  });
+
+  it.each([
+    ['quotes', 'New quote', /Printed on the quote/],
+    ['orders', 'New sales order', /printed on it/],
+    ['purchaseOrders', 'New purchase order', /Printed on the purchase order/],
+  ] as const)('says in the form of %s that their notes are printed', (configKey, button, help) => {
+    const { container } = render(<ResourcePage config={resourceConfigs[configKey]} />);
+    fireEvent.click(screen.getAllByRole('button', { name: button })[0]);
+
+    expect(container.querySelector('#resource-notes')!.parentElement!.textContent).toMatch(help);
+  });
+
+  it('says in the form of a draft invoice that its notes are printed', () => {
+    const draft = { ...invoice, status: 'DRAFT', dueDate: new Date('2026-12-01T00:00:00.000Z'), taxRate: '0', notes: null };
+    serve({ 'sales.invoices.list': page([draft]), 'sales.invoices.getById': draft });
+    const { container } = render(<ResourcePage config={resourceConfigs.invoices} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit invoice' }));
+
+    expect(container.querySelector('#resource-notes')!.parentElement!.textContent).toContain('Printed on the invoice');
+  });
+});
+
 describe('detail panel', () => {
   beforeEach(() => {
     trpcCalls.query.mockReset().mockImplementation(respond);

@@ -74,14 +74,15 @@ export function formattingPreferences(): { locale?: string; timeZone?: string } 
   return formatPreferences;
 }
 
-export function formatMoney(value: unknown, currency = 'USD'): string {
+/** Amounts show cents; unit prices pass 4 decimals, so quantity x price visibly gives the total. */
+export function formatMoney(value: unknown, currency = 'USD', maximumFractionDigits = 2): string {
   const numeric = Number(value ?? 0);
   if (!Number.isFinite(numeric)) return '—';
   try {
     return new Intl.NumberFormat(formatPreferences.locale, {
       style: 'currency',
       currency,
-      maximumFractionDigits: 2,
+      maximumFractionDigits,
     }).format(numeric);
   } catch {
     return `${currency} ${numeric.toFixed(2)}`;
@@ -93,6 +94,13 @@ export function formatNumber(value: unknown, maximumFractionDigits = 2): string 
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return '—';
   return new Intl.NumberFormat(formatPreferences.locale, { maximumFractionDigits }).format(numeric);
+}
+
+/** A rate stored in percent (8.875 for 8.875%), with up to its 4 decimals. */
+export function formatPercent(value: unknown): string {
+  const numeric = Number(value ?? 0);
+  if (!Number.isFinite(numeric)) return '—';
+  return new Intl.NumberFormat(formatPreferences.locale, { style: 'percent', maximumFractionDigits: 4 }).format(numeric / 100);
 }
 
 function toDate(value: unknown): Date | null {

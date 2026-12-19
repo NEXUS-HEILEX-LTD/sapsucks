@@ -1,0 +1,5 @@
+import { PrintInvoicePage } from '@/components/erp/print-page';
+
+export default async function Page({ params }: { params: Promise<{ number: string }> }) {
+  return <PrintInvoicePage number={(await params).number} />;
+}

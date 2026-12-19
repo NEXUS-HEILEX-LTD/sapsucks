@@ -1,13 +1,31 @@
-# Adds what real use needs to docker-compose.yml: an HTTPS proxy with rate limits, and backups that can
-# go back to any moment. With COMPOSE_FILE=docker-compose.yml:docker-compose.production.yml in .env,
-# every docker compose command uses both files. docs/PRODUCTION.md explains the settings.
+# Adds what real use needs to docker-compose.yml: an HTTPS proxy with rate limits, backups that can go
+# back to any moment, and alerts. With COMPOSE_FILE=docker-compose.yml:docker-compose.production.yml in
+# .env, every docker compose command uses both files. docs/PRODUCTION.md explains the settings.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
 
 # For every container that reads or writes backups. .env.offsite adds storage away from this server.
 x-backup-settings: &backup-settings
   image: sapsucks-postgres
+  logging: *logging
   env_file:
     - path: .env.offsite
       required: false
+
+# For taking and checking backups.
+x-backup-environment: &backup-environment
+  PGHOST: db
+  PGUSER: sapsucks
+  PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+  PGDATABASE: sapsucks
+  PGBACKREST_REPO1_RETENTION_FULL: ${BACKUP_KEEP_DAYS:-14}
+  BACKUP_INTERVAL_HOURS: 24
+  BACKUP_MAX_AGE_HOURS: ${BACKUP_MAX_AGE_HOURS:-26}
+  WAL_MAX_AGE_MINUTES: ${WAL_MAX_AGE_MINUTES:-10}
 
 services:
   migrate:
@@ -26,6 +44,7 @@ services:
 
   proxy:
     image: traefik:v3.8.3
+    logging: *logging
     command:
       - --providers.file.directory=/etc/traefik/routes
       # HTTP only redirects to HTTPS (and answers Let's Encrypt).
@@ -97,15 +116,7 @@ services:
     command: ["backup"]
     user: postgres
     init: true
-    environment:
-      PGHOST: db
-      PGUSER: sapsucks
-      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
-      PGDATABASE: sapsucks
-      PGBACKREST_REPO1_RETENTION_FULL: ${BACKUP_KEEP_DAYS:-14}
-      BACKUP_INTERVAL_HOURS: 24
-      BACKUP_MAX_AGE_HOURS: 26
-      WAL_MAX_AGE_MINUTES: 15
+    environment: *backup-environment
     volumes:
       - postgres_data:/var/lib/postgresql/data:ro
       - backups:/var/lib/pgbackrest
@@ -120,6 +131,29 @@ services:
       # Time for the first backup, which "docker compose up --wait" waits for.
       start_period: 10m
       start_interval: 5s
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  # Sends alerts, see deploy/postgres/monitor.
+  monitor:
+    <<: *backup-settings
+    command: ["monitor"]
+    user: postgres
+    init: true
+    networks: [default, edge]
+    environment:
+      <<: *backup-environment
+      DOMAIN: ${DOMAIN:?DOMAIN is required}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      DISK_MAX_USED_PERCENT: ${DISK_MAX_USED_PERCENT:-85}
+      MONITOR_INTERVAL_SECONDS: ${MONITOR_INTERVAL_SECONDS:-60}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data:ro
+      - backups:/var/lib/pgbackrest:ro
+      - monitor_state:/var/lib/monitor
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -155,6 +189,7 @@ services:
   restored-app:
     profiles: [restore]
     image: sapsucks-app
+    logging: *logging
     init: true
     environment:
       DATABASE_URL: postgresql://sapsucks_app:${APP_DB_PASSWORD:?APP_DB_PASSWORD is required}@restored-db:5432/sapsucks
@@ -183,4 +218,5 @@ volumes:
   restored_data:
     name: ${COMPOSE_PROJECT_NAME}_restored_${RESTORE_ID:-data}
   backups:
+  monitor_state:
   certificates:

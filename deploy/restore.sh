@@ -91,7 +91,7 @@ make_live() {
   [ "$answer" = yes ] || fail 'Nothing changed.'
 
   # Two servers on the same files would destroy them, so remove every container that has them first.
-  compose rm --stop --force app backup db restored-app restored-db
+  compose rm --stop --force app backup monitor db restored-app restored-db
   touch .env
   sed -i '/^DB_VOLUME=/d' .env
   [ -z "$(tail -c 1 .env)" ] || echo >> .env

@@ -18,6 +18,20 @@ services:
   visitor-b: *visitor
   visitor-c: *visitor
 
+  # Receives the alerts and prints them.
+  webhook:
+    image: sapsucks-app
+    init: true
+    command:
+      - node
+      - -e
+      - |
+        require('http').createServer((request, response) => {
+          request.on('data', (body) => console.log(String(body))).on('end', () => response.end());
+        }).listen(8080)
+    healthcheck:
+      disable: true
+
   # The test server of Let's Encrypt, for certificate.sh. It looks for erp.example.com on this network.
   pebble:
     image: ghcr.io/letsencrypt/pebble:2.10.3

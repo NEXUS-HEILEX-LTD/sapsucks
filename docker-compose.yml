@@ -1,5 +1,12 @@
 x-postgres-image: &postgres-image postgres:16.16-alpine3.25
 
+# Docker keeps this much of each container's log on the server.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
 # For the app, and for the operator commands in the migrate service.
 x-settings: &settings
   REGISTRATION_MODE: ${REGISTRATION_MODE:-invite}
@@ -9,6 +16,7 @@ x-settings: &settings
 
 services:
   migrate:
+    logging: *logging
     build:
       context: .
       target: migration
@@ -24,6 +32,7 @@ services:
 
   # Creates the app's role, and gives it its rights again after every migration.
   app-role:
+    logging: *logging
     image: *postgres-image
     command: ["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-f", "/app-role.sql"]
     environment:
@@ -40,6 +49,7 @@ services:
     restart: "no"
 
   app:
+    logging: *logging
     build:
       context: .
       target: runner
@@ -67,6 +77,7 @@ services:
     stop_grace_period: 30s
 
   db:
+    logging: *logging
     image: *postgres-image
     volumes:
       - postgres_data:/var/lib/postgresql/data

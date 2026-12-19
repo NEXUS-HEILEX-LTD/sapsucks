@@ -1,3 +1,5 @@
+import type { ComponentType } from 'react';
+
 export type FieldKind =
   | 'text'
   | 'email'
@@ -98,6 +100,26 @@ export interface RowActionConfig {
   };
 }
 
+export interface RowDialogProps {
+  row: Record<string, unknown>;
+  onClose: () => void;
+  /** Closes the dialog and reloads the list. */
+  onSaved: () => Promise<void>;
+}
+
+/** A row action that opens a form of its own. */
+export interface RowDialogConfig {
+  label: string;
+  permission: string;
+  visible?: (row: Record<string, unknown>) => boolean;
+  dialog: ComponentType<RowDialogProps>;
+}
+
+export interface DetailSectionProps {
+  record: Record<string, unknown>;
+  currency: string;
+}
+
 export interface ResourceConfig {
   eyebrow: string;
   title: string;
@@ -121,6 +143,9 @@ export interface ResourceConfig {
   columns: ColumnConfig[];
   lineConfig?: LineConfig;
   rowActions?: RowActionConfig[];
+  rowDialogs?: RowDialogConfig[];
+  /** Shown below the lines in the detail panel. */
+  detailSection?: ComponentType<DetailSectionProps>;
   allowCreate?: boolean;
   allowEdit?: boolean;
   /** Restricts editing to some records, for example drafts. */

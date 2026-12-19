@@ -140,21 +140,33 @@ describe('ReportsPage tables and export', () => {
     expect(exportCsv()('Date')).toEqual(['Nov 10, 2026']);
   });
 
-  it('shows the issue date of each invoice in the sales summary', () => {
+  /** The value of a summary card, found by its label. */
+  const card = (label: string) => screen.queryByText(label)?.nextElementSibling?.textContent;
+
+  it('lists invoices and credit notes by date in the sales summary, credit notes taking off', () => {
+    const invoice = (number: string, date: string) => ({
+      invoiceNumber: number, customer: { name: 'Northwind' }, issueDate: new Date(`${date}T00:00:00.000Z`),
+      status: 'SENT', subtotal: '100', taxAmount: '8', total: '108', paidAmount: '20',
+    });
     show('salesSummary', {
-      invoiceCount: 1, revenue: '100', tax: '8', paid: '0',
-      invoices: [{
-        invoiceNumber: 'INV-000001', customer: { name: 'Northwind' }, issueDate: new Date('2026-11-10T00:00:00.000Z'),
-        status: 'SENT', subtotal: '100', taxAmount: '8', total: '108', paidAmount: '0',
+      invoiceCount: 2, creditNoteCount: 1, revenue: '160', tax: '12.8', paid: '40',
+      invoices: [invoice('INV-000001', '2026-11-10'), invoice('INV-000002', '2026-11-20')],
+      creditNotes: [{
+        creditNoteNumber: 'CN-000001', customer: { name: 'Northwind' }, date: new Date('2026-11-12T00:00:00.000Z'),
+        status: 'ISSUED', subtotal: '40', taxAmount: '0', total: '40',
       }],
     });
     fireEvent.click(screen.getByRole('button', { name: /Sales summary/ }));
 
-    expect(column('Issue Date')).toEqual(['Nov 10, 2026']);
+    expect(column('Document')).toEqual(['INV-000001', 'CN-000001', 'INV-000002']);
+    expect(column('Date')).toEqual(['Nov 10, 2026', 'Nov 12, 2026', 'Nov 20, 2026']);
+    expect(column('Total')).toEqual(['$108.00', '-$40.00', '$108.00']);
+    expect(column('Tax')).toEqual(['$8.00', '$0.00', '$8.00']);
+    expect(column('Paid')).toEqual(['$20.00', '$0.00', '$20.00']);
+    expect(column('Status')).toEqual(['Sent', 'Issued', 'Sent']);
+    expect([card('Invoice Count'), card('Credit Note Count')]).toEqual(['2', '1']);
+    expect(exportCsv()('Total')).toEqual(['108', '-40', '108']);
   });
-
-  /** The value of a summary card, found by its label. */
-  const card = (label: string) => screen.queryByText(label)?.nextElementSibling?.textContent;
 
   it('shows the dates of the balance sheet in its summary as calendar days', () => {
     show('balanceSheet', {

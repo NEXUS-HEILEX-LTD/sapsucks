@@ -48,7 +48,7 @@ export function CompanyDetailsSection({
     <section className="erp-card p-5 sm:p-6">
       <div className="border-b border-slate-100 pb-4">
         <h2 className="font-semibold text-slate-950">Company details</h2>
-        <p className="mt-1 text-sm text-slate-500">Printed with the organization name on quotes, invoices and purchase orders.</p>
+        <p className="mt-1 text-sm text-slate-500">Printed with the organization name on quotes, invoices, credit notes and purchase orders.</p>
       </div>
       <div className="mt-5 grid gap-5 sm:grid-cols-2">
         {details.map((detail) => {

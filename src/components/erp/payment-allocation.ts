@@ -12,8 +12,9 @@ export function centsToAmount(cents: number): string {
   return (cents / 100).toFixed(2);
 }
 
-export function openBalanceCents(document: { total?: unknown; paidAmount?: unknown }): number {
-  return Math.max(0, toCents(document.total) - toCents(document.paidAmount));
+/** What is still to pay. Only invoices can be credited. */
+export function openBalanceCents(document: { total?: unknown; paidAmount?: unknown; creditedAmount?: unknown }): number {
+  return Math.max(0, toCents(document.total) - toCents(document.paidAmount) - toCents(document.creditedAmount));
 }
 
 export interface OpenDocument {

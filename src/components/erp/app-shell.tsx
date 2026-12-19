@@ -35,6 +35,7 @@ const navigation: NavGroup[] = [
       { label: 'Quotes', href: '/sales/quotes', permission: 'sales.quotes.read' },
       { label: 'Orders', href: '/sales/orders', permission: 'sales.orders.read' },
       { label: 'Invoices', href: '/sales/invoices', permission: 'sales.invoices.read' },
+      { label: 'Credit notes', href: '/sales/credit-notes', permission: 'sales.invoices.read' },
       { label: 'Pricing', href: '/sales/pricing', permission: 'sales.pricing.read' },
     ],
   },

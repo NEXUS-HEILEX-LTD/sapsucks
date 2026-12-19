@@ -1,3 +1,5 @@
+import { CreditInvoiceDialog } from './credit-invoice-dialog';
+import { InvoiceCorrections } from './invoice-corrections';
 import type { FieldConfig, ResourceConfig, SelectOption } from './types';
 import { addDaysIso, calendarDate, todayIso } from './utils';
 
@@ -10,7 +12,7 @@ const quoteStatuses: SelectOption[] = ['DRAFT', 'SENT', 'ACCEPTED', 'REJECTED', 
   .map((value) => ({ label: value.replaceAll('_', ' '), value }));
 const orderStatuses: SelectOption[] = ['DRAFT', 'CONFIRMED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED']
   .map((value) => ({ label: value.replaceAll('_', ' '), value }));
-const invoiceStatuses: SelectOption[] = ['DRAFT', 'SENT', 'PARTIAL', 'PAID', 'OVERDUE', 'CANCELLED']
+const invoiceStatuses: SelectOption[] = ['DRAFT', 'SENT', 'PARTIAL', 'PAID', 'CREDITED', 'OVERDUE', 'CANCELLED']
   .map((value) => ({ label: value.replaceAll('_', ' '), value }));
 const poStatuses: SelectOption[] = ['DRAFT', 'PENDING', 'APPROVED', 'SENT', 'PARTIAL', 'RECEIVED', 'CANCELLED']
   .map((value) => ({ label: value.replaceAll('_', ' '), value }));
@@ -28,6 +30,8 @@ const addressFields = (prefix: string): FieldConfig[] => [
 
 /** A document with a payment applied cannot be cancelled until the payment is reversed. */
 const hasPayments = (row: Record<string, unknown>) => Number(row.paidAmount ?? 0) > 0;
+/** Nor can an invoice with credit notes, until they are cancelled. */
+const hasCredits = (row: Record<string, unknown>) => Number(row.creditedAmount ?? 0) > 0;
 // Orders list their active (not cancelled) invoices; the server refuses a second invoice and a
 // shipment reversal while one exists.
 const hasActiveInvoice = (row: Record<string, unknown>) =>
@@ -180,12 +184,46 @@ export const resourceConfigs = {
       { key: 'dueDate', label: 'Due', format: 'date' },
       { key: 'paidAmount', label: 'Paid', format: 'money', align: 'right' },
       { key: 'total', label: 'Total', format: 'money', align: 'right' },
+      { key: 'balance', label: 'To pay', format: 'money', align: 'right' },
     ],
+    rowDialogs: [
+      // An invoice with a zero total can have free goods that come back.
+      { label: 'Credit', permission: 'sales.invoices.credit', visible: (row) => !['DRAFT', 'CANCELLED'].includes(String(row.status)) && (Number(row.creditedAmount ?? 0) < Number(row.total) || Number(row.total) === 0), dialog: CreditInvoiceDialog },
+    ],
+    detailSection: InvoiceCorrections,
     rowActions: [
       { label: 'Send', procedure: 'sales.invoices.updateStatus', input: (row) => ({ id: row.id, status: 'SENT' }), visible: (row) => row.status === 'DRAFT', tone: 'positive' },
       // An invoice with a zero total is paid as soon as it is issued; with nothing paid, it can still be cancelled.
-      { label: 'Cancel', procedure: 'sales.invoices.updateStatus', input: (row) => ({ id: row.id, status: 'CANCELLED' }), visible: (row) => !hasPayments(row) && (['DRAFT', 'SENT', 'OVERDUE'].includes(String(row.status)) || (row.status === 'PAID' && Number(row.total) === 0)), tone: 'danger', confirm: 'Cancel this invoice?' },
+      { label: 'Cancel', procedure: 'sales.invoices.updateStatus', input: (row) => ({ id: row.id, status: 'CANCELLED' }), visible: (row) => !hasPayments(row) && !hasCredits(row) && (['DRAFT', 'SENT', 'OVERDUE'].includes(String(row.status)) || (row.status === 'PAID' && Number(row.total) === 0)), tone: 'danger', confirm: 'Cancel this invoice?' },
     ],
+  },
+  creditNotes: {
+    eyebrow: 'Sales',
+    title: 'Credit notes',
+    noun: 'credit note',
+    description: 'What was credited on issued invoices, with the goods that came back.',
+    listProcedure: 'sales.creditNotes.list',
+    detailProcedure: 'sales.creditNotes.getById',
+    printPath: (row) => `/sales/credit-notes/${row.creditNoteNumber}/print`,
+    paginated: true,
+    searchable: true,
+    searchPlaceholder: 'Search by number, invoice or customer…',
+    statusOptions: ['ISSUED', 'CANCELLED'].map((value) => ({ label: value, value })),
+    allowCreate: false,
+    allowEdit: false,
+    fields: [],
+    columns: [
+      { key: 'creditNoteNumber', label: 'Credit note' },
+      { key: 'customer.name', label: 'Customer' },
+      { key: 'invoice.invoiceNumber', label: 'Invoice' },
+      { key: 'status', label: 'Status', format: 'status' },
+      { key: 'date', label: 'Date', format: 'date' },
+      { key: 'total', label: 'Total', format: 'money', align: 'right' },
+    ],
+    rowActions: [
+      { label: 'Cancel', procedure: 'sales.creditNotes.cancel', permission: 'sales.invoices.credit', input: (row) => ({ id: row.id }), visible: (row) => row.status === 'ISSUED', tone: 'danger', confirm: 'Cancel this credit note? The customer owes the amount again, and goods that came back leave the stock again.', prompt: 'Reason for cancelling this credit note:' },
+    ],
+    emptyDescription: 'To credit an invoice, choose Credit next to it under Sales, Invoices.',
   },
   pricing: {
     eyebrow: 'Sales',

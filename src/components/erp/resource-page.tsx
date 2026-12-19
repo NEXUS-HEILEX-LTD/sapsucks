@@ -8,7 +8,7 @@ import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { hasPermission } from '@/core/permissions';
-import type { FieldConfig, LineConfig, ResourceConfig, RowActionConfig } from './types';
+import type { FieldConfig, LineConfig, ResourceConfig, RowActionConfig, RowDialogConfig } from './types';
 import {
   DataTable,
   EmptyState,
@@ -679,7 +679,7 @@ function DetailPanel({
             <div>
               <p className="erp-eyebrow">{config.noun} details</p>
               <h2 id="detail-title" className="mt-1 text-xl font-bold text-slate-950">
-                {String(resolvedRow.name ?? resolvedRow.orderNumber ?? resolvedRow.quoteNumber ?? resolvedRow.invoiceNumber ?? resolvedRow.billNumber ?? resolvedRow.journalNumber ?? resolvedRow.code ?? config.noun)}
+                {String(resolvedRow.name ?? resolvedRow.orderNumber ?? resolvedRow.quoteNumber ?? resolvedRow.invoiceNumber ?? resolvedRow.creditNoteNumber ?? resolvedRow.billNumber ?? resolvedRow.journalNumber ?? resolvedRow.code ?? config.noun)}
               </h2>
             </div>
             <button type="button" className="erp-icon-button" onClick={onClose}>Close</button>
@@ -715,6 +715,7 @@ function DetailPanel({
             </div>
           </div>
         ) : null}
+        {config.detailSection ? <config.detailSection record={resolvedRow} currency={currency} /> : null}
       </section>
     </div>
   );
@@ -826,6 +827,7 @@ export function ResourcePage({ config }: { config: ResourceConfig }) {
   const [editorOpen, setEditorOpen] = useState(createRequested);
   const [editing, setEditing] = useState<Record<string, any> | null>(null);
   const [selected, setSelected] = useState<Record<string, any> | null>(null);
+  const [opened, setOpened] = useState<{ Dialog: RowDialogConfig['dialog']; row: Record<string, any> } | null>(null);
   const utils = trpc.useUtils();
   const listProcedure = resolvePath(trpc, config.listProcedure) as any;
   const input = useMemo(() => ({
@@ -862,6 +864,28 @@ export function ResourcePage({ config }: { config: ResourceConfig }) {
     setEditing(row);
     setEditorOpen(true);
   };
+
+  const rowButtons = (row: Record<string, any>) => (
+    <>
+      {config.rowDialogs?.map(({ label, permission, visible, dialog }) => (can(permission) && (!visible || visible(row)) ? (
+        <button key={label} type="button" className="erp-table-action" onClick={() => setOpened({ Dialog: dialog, row })}>{label}</button>
+      ) : null))}
+      {config.rowActions?.map((action) => (
+        <RowAction
+          key={`${action.procedure}-${action.label}`}
+          action={action}
+          row={row}
+          onDone={refresh}
+          allowed={
+            can(action.permission ?? permissionForProcedure(action.procedure)) &&
+            (!action.ownerOnly || user?.role === 'OWNER') &&
+            (!action.hideForCurrentUser || row.id !== user?.id)
+          }
+        />
+      ))}
+      {config.printPath ? <PrintLink href={config.printPath(row)} className="erp-table-action" /> : null}
+    </>
+  );
 
   return (
     <>
@@ -918,21 +942,7 @@ export function ResourcePage({ config }: { config: ResourceConfig }) {
                 columns={config.columns}
                 rows={rows}
                 onSelect={setSelected}
-                rowActions={config.rowActions?.length ? (row) => config.rowActions!.map((action) => (
-                  <RowAction
-                    key={`${action.procedure}-${action.label}`}
-                    action={action}
-                    row={row}
-                    onDone={refresh}
-                    allowed={
-                      can(action.permission ?? permissionForProcedure(action.procedure)) &&
-                      (!action.ownerOnly || user?.role === 'OWNER') &&
-                      (!action.hideForCurrentUser || row.id !== user?.id)
-                    }
-                  />
-                )).concat(config.printPath
-                  ? [<PrintLink key="print" href={config.printPath(row)} className="erp-table-action" />]
-                  : []) : undefined}
+                rowActions={config.rowActions?.length ? rowButtons : undefined}
               />
             )}
 
@@ -963,6 +973,13 @@ export function ResourcePage({ config }: { config: ResourceConfig }) {
           detailProcedure={config.detailProcedure}
           onClose={() => setSelected(null)}
           onEdit={canEdit ? openEdit : undefined}
+        />
+      ) : null}
+      {opened ? (
+        <opened.Dialog
+          row={opened.row}
+          onClose={() => setOpened(null)}
+          onSaved={async () => { setOpened(null); await refresh(); }}
         />
       ) : null}
     </>

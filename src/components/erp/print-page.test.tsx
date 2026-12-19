@@ -20,7 +20,7 @@ vi.mock('@/lib/trpc/client', async () => ({
 vi.mock('@/hooks/useAuth', () => ({ useAuth: () => auth }));
 vi.mock('next/navigation', () => ({ useRouter: () => router, usePathname: () => '/' }));
 
-import { PrintInvoicePage, PrintPurchaseOrderPage, PrintQuotePage } from './print-page';
+import { PrintCreditNotePage, PrintInvoicePage, PrintPurchaseOrderPage, PrintQuotePage } from './print-page';
 import { PrintShell } from './print-shell';
 import { configureFormatting } from './utils';
 
@@ -66,6 +66,18 @@ const invoice = {
   arEntries: [{ id: 'secret-entry-id' }],
   paymentApplications: [{ id: 'secret-application-id', payment: { notes: 'secret payment notes' } }],
 };
+const creditNote = {
+  id: 'secret-note-id', orgId: 'secret-org-id', customerId: 'secret-customer-id', invoiceId: 'secret-invoice-id',
+  creditNoteNumber: 'CN-000004', status: 'ISSUED', date: new Date('2026-12-28T00:00:00.000Z'), reason: 'Damaged in transport',
+  currency: 'USD', subtotal: '9.0400', taxRate: '8.8750', taxAmount: '0.8000', total: '9.8400', returnedCost: '4.4300',
+  companyDetails: company, customerDetails: { name: 'Northwind', billingAddress: { street: '2 Harbor Road', city: 'Portland', state: 'OR', zip: '97201', country: 'US' }, taxId: 'NW-9' },
+  customer: { ...customer, name: 'secret new name' }, creator: { name: 'secret colleague' },
+  invoice: { id: 'secret-invoice-id', invoiceNumber: 'INV-000012', issueDate: new Date('2026-12-19T00:00:00.000Z') },
+  lines: [{
+    id: 'secret-line-1', sku: 'W-1', name: 'Widget', unit: 'EA', quantity: '1.0000', unitPrice: '10.3333', discount: '12.50', total: '9.0400',
+    unitCost: '4.4321', productCostBefore: '7.7777', warehouse: { name: 'secret warehouse' }, product: product('secret-sku', 'secret product'),
+  }],
+};
 const purchaseOrder = {
   id: 'secret-order-id', orgId: 'secret-org-id', vendorId: 'secret-vendor-id', warehouseId: 'secret-warehouse-id',
   orderNumber: 'PO-000007', status: 'SENT', createdAt: new Date('2026-12-19T05:00:00.000Z'), expectedDate: new Date('2026-12-31T00:00:00.000Z'),
@@ -85,10 +97,12 @@ const purchaseOrder = {
 const pages = {
   quote: { path: 'sales.quotes.getByNumber', page: () => <PrintQuotePage number="QT-000003" />, record: quote },
   invoice: { path: 'sales.invoices.getByNumber', page: () => <PrintInvoicePage number="INV-000012" />, record: invoice },
+  'credit note': { path: 'sales.creditNotes.getByNumber', page: () => <PrintCreditNotePage number="CN-000004" />, record: creditNote },
   'purchase order': { path: 'purchasing.purchaseOrders.getByNumber', page: () => <PrintPurchaseOrderPage number="PO-000007" />, record: purchaseOrder },
 };
 type Kind = keyof typeof pages;
 const kinds = Object.keys(pages) as Kind[];
+const NUMBERS: Record<Kind, string> = { quote: 'QT-000003', invoice: 'INV-000012', 'credit note': 'CN-000004', 'purchase order': 'PO-000007' };
 
 const failure = (code: string, message: string, refetch = vi.fn()) =>
   ({ data: undefined, error: { message, data: { code } }, isLoading: false, isFetching: false, refetch });
@@ -174,6 +188,44 @@ describe('printed documents', () => {
     expect(table()[1]).toEqual(['OLD-1', 'Old widget', '2.5', 'PCS', '$10.3333', '12.5%', '$22.60']);
     expect(party('Payment instructions')).toEqual(['Old Bank']);
     expect(sheet().textContent).not.toMatch(/Acme Industries|Harbor Road|NW-9|Example Bank/);
+  });
+
+  it('prints what was credited of an invoice and what is left to pay', () => {
+    show('invoice', { record: { creditedAmount: '13.2600' } });
+
+    expect(totals().slice(2)).toEqual([
+      ['Total (USD)', '$1,113.36'], ['Paid', '$100.10'], ['Credited', '$13.26'], ['Balance due (USD)', '$1,000.00'],
+    ]);
+    expect(party('Payment instructions')).toEqual(['Example Bank\nAccount 42']);
+  });
+
+  it('asks for nothing on an invoice that was credited in full', () => {
+    show('invoice', { record: { status: 'CREDITED', paidAmount: '0.0000', creditedAmount: '1113.3600' } });
+
+    expect(facts().at(-1)).toEqual(['Status', 'Credited']);
+    expect(totals().at(-1)).toEqual(['Balance due (USD)', '$0.00']);
+    expect(within(sheet()).queryByText('Payment instructions')).toBeNull();
+  });
+
+  it('prints a credit note that names the invoice it corrects', () => {
+    show('credit note');
+
+    expect(within(sheet()).getByRole('heading', { level: 1 }).textContent).toBe('Credit note CN-000004');
+    expect(party('Acme Industries')).toContain('Tax ID: US-123');
+    expect(party('Credit to')).toEqual(['Northwind', '2 Harbor Road', 'Portland, OR 97201', 'US', 'Tax ID: NW-9']);
+    expect(facts()).toEqual([
+      ['Credit note date', 'Dec 28, 2026'],
+      ['Corrects invoice', 'INV-000012'],
+      ['Invoice date', 'Dec 19, 2026'],
+      ['Status', 'Issued'],
+    ]);
+    expect(table()).toEqual([
+      ['SKU', 'Item', 'Quantity', 'Unit', 'Unit price', 'Discount', 'Total'],
+      ['W-1', 'Widget', '1', 'EA', '$10.3333', '12.5%', '$9.04'],
+    ]);
+    expect(totals()).toEqual([['Subtotal', '$9.04'], ['Tax (8.875%)', '$0.80'], ['Total credited (USD)', '$9.84']]);
+    expect(party('Reason')).toEqual(['Damaged in transport']);
+    expect(within(sheet()).queryByText('Payment instructions')).toBeNull();
   });
 
   it('prints a quote with its validity, and nothing about paying it', () => {
@@ -287,6 +339,7 @@ describe('marks on documents that are not valid', () => {
     ['quote', 'EXPIRED', 'Expired'],
     ['invoice', 'DRAFT', 'Draft'],
     ['invoice', 'CANCELLED', 'Cancelled'],
+    ['credit note', 'CANCELLED', 'Cancelled'],
     ['purchase order', 'DRAFT', 'Draft'],
     ['purchase order', 'PENDING', 'Not approved'],
     ['purchase order', 'CANCELLED', 'Cancelled'],
@@ -297,18 +350,19 @@ describe('marks on documents that are not valid', () => {
     expect(sheet().firstElementChild!.contains(banner)).toBe(true);
     expect(decodeURIComponent(sheet().style.backgroundImage)).toContain(`>${label.toUpperCase()}</text>`);
     expect(sheet().style.backgroundRepeat).toBe('repeat-y');
-    expect(document.title).toBe(`${{ quote: 'QT-000003', invoice: 'INV-000012', 'purchase order': 'PO-000007' }[kind]} ${label.toUpperCase()}`);
+    expect(document.title).toBe(`${NUMBERS[kind]} ${label.toUpperCase()}`);
   });
 
   it.each([
     ['quote', ['SENT', 'ACCEPTED', 'CONVERTED']],
-    ['invoice', ['SENT', 'PARTIAL', 'PAID', 'OVERDUE']],
+    ['invoice', ['SENT', 'PARTIAL', 'PAID', 'CREDITED', 'OVERDUE']],
+    ['credit note', ['ISSUED']],
     ['purchase order', ['APPROVED', 'SENT', 'PARTIAL', 'RECEIVED']],
   ] as const)('leaves a valid %s unmarked', (kind, statuses) => {
     for (const status of statuses) {
       const { unmount } = show(kind, { record: { status } });
       expect(sheet().style.backgroundImage).toBe('');
-      expect(document.title).toBe({ quote: 'QT-000003', invoice: 'INV-000012', 'purchase order': 'PO-000007' }[kind]);
+      expect(document.title).toBe(NUMBERS[kind]);
       unmount();
     }
   });
@@ -352,7 +406,10 @@ describe('the print page around the document', () => {
   it.each(kinds)('asks the API for the %s by its number, so its address holds no id', (kind) => {
     show(kind);
 
-    const input = { quote: { quoteNumber: 'QT-000003' }, invoice: { invoiceNumber: 'INV-000012' }, 'purchase order': { orderNumber: 'PO-000007' } }[kind];
+    const input = {
+      quote: { quoteNumber: 'QT-000003' }, invoice: { invoiceNumber: 'INV-000012' }, 'credit note': { creditNoteNumber: 'CN-000004' },
+      'purchase order': { orderNumber: 'PO-000007' },
+    }[kind];
     expect(trpcCalls.query).toHaveBeenCalledWith(pages[kind].path, input, expect.anything());
   });
 
@@ -367,6 +424,7 @@ describe('the print page around the document', () => {
   it.each([
     ['quote', failure('NOT_FOUND', 'Quote not found'), 'Quote QT-000003 was not found'],
     ['invoice', failure('NOT_FOUND', 'Invoice not found'), 'Invoice INV-000012 was not found'],
+    ['credit note', failure('NOT_FOUND', 'Credit note not found'), 'Credit note CN-000004 was not found'],
     // The purchase order API answers null instead of failing.
     ['purchase order', queryResult(null), 'Purchase order PO-000007 was not found'],
   ] as const)('says when the %s does not exist', (kind, result, title) => {

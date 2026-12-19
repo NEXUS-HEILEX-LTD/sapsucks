@@ -29,6 +29,7 @@ function settingsForm(data: unknown) {
     quotePrefix: String(settings.documentPrefixes?.quote ?? 'QT'),
     orderPrefix: String(settings.documentPrefixes?.order ?? 'SO'),
     invoicePrefix: String(settings.documentPrefixes?.invoice ?? 'INV'),
+    creditNotePrefix: String(settings.documentPrefixes?.creditNote ?? 'CN'),
     purchaseOrderPrefix: String(settings.documentPrefixes?.purchaseOrder ?? 'PO'),
     taxRate: String(settings.taxRate ?? 0),
     // The configured defaults, which settings own: saving resends them unchanged even while the
@@ -76,6 +77,7 @@ export function OrganizationPage() {
           quote: form.quotePrefix,
           order: form.orderPrefix,
           invoice: form.invoicePrefix,
+          creditNote: form.creditNotePrefix,
           purchaseOrder: form.purchaseOrderPrefix,
         },
         ...companyDetailsInput(form),
@@ -138,6 +140,7 @@ export function OrganizationPage() {
                 <label><span className="erp-label">Quote prefix</span><input className="erp-input uppercase" value={form.quotePrefix} onChange={(event) => setForm({ ...form, quotePrefix: event.target.value.toUpperCase() })} /></label>
                 <label><span className="erp-label">Sales order prefix</span><input className="erp-input uppercase" value={form.orderPrefix} onChange={(event) => setForm({ ...form, orderPrefix: event.target.value.toUpperCase() })} /></label>
                 <label><span className="erp-label">Invoice prefix</span><input className="erp-input uppercase" value={form.invoicePrefix} onChange={(event) => setForm({ ...form, invoicePrefix: event.target.value.toUpperCase() })} /></label>
+                <label><span className="erp-label">Credit note prefix</span><input className="erp-input uppercase" value={form.creditNotePrefix} onChange={(event) => setForm({ ...form, creditNotePrefix: event.target.value.toUpperCase() })} /></label>
                 <label><span className="erp-label">Purchase order prefix</span><input className="erp-input uppercase" value={form.purchaseOrderPrefix} onChange={(event) => setForm({ ...form, purchaseOrderPrefix: event.target.value.toUpperCase() })} /></label>
               </div>
             </section>
@@ -146,7 +149,7 @@ export function OrganizationPage() {
           <aside className="h-fit xl:sticky xl:top-24">
             <section className="erp-card p-5">
               <h2 className="font-semibold text-slate-950">Save settings</h2>
-              <p className="mt-2 text-sm leading-6 text-slate-500">Locale and time zone apply to how amounts and dates are shown and to which day counts as today. Company details appear on what you print from now on; an invoice that was already issued keeps the ones it was issued with. Defaults apply to new documents. Existing document numbers are not rewritten.</p>
+              <p className="mt-2 text-sm leading-6 text-slate-500">Locale and time zone apply to how amounts and dates are shown and to which day counts as today. Company details appear on what you print from now on; an invoice or credit note that was already issued keeps the ones it was issued with. Defaults apply to new documents. Existing document numbers are not rewritten.</p>
               {saved ? <p className="mt-4 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800" role="status">Settings saved successfully.</p> : null}
               {update.error ? <p className="mt-4 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-800" role="alert">{update.error.message}</p> : null}
               <div className="mt-5 flex gap-2">

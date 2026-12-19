@@ -78,6 +78,18 @@ describe('OrganizationPage', () => {
 
   const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement | HTMLSelectElement;
 
+  it('numbers credit notes CN unless another prefix is saved', async () => {
+    serveSettings({ documentPrefixes: { invoice: 'RE' } });
+    const { container } = render(<OrganizationPage />);
+    expect([field('Invoice prefix').value, field('Credit note prefix').value]).toEqual(['RE', 'CN']);
+
+    fireEvent.change(field('Credit note prefix'), { target: { value: 'gs' } });
+
+    expect((await savedSettings(container)).documentPrefixes).toEqual({
+      quote: 'QT', order: 'SO', invoice: 'RE', creditNote: 'GS', purchaseOrder: 'PO',
+    });
+  });
+
   it('shows the saved company details and saves changed and cleared ones', async () => {
     serveSettings({
       address: { street: '1 Main Street', city: 'Springfield', country: 'US' },

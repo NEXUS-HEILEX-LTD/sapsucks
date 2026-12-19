@@ -27,6 +27,30 @@ describe('recordDetails', () => {
     ]);
   });
 
+  it('shows a credit note with its invoice, and the day it was cancelled in every time zone', () => {
+    configureFormatting({ locale: 'en-US', timeZone: 'America/Los_Angeles' });
+    const details = recordDetails({
+      creditNoteNumber: 'CN-000001', status: 'CANCELLED', returnedCost: '8', cancelledOn: new Date('2026-12-19T00:00:00.000Z'),
+      invoice: { id: ID, invoiceNumber: 'INV-000001' }, canceller: { id: ID, name: 'Riley' },
+    }, 'USD', []);
+
+    expect(details.map(({ label, text }) => [label, text])).toEqual([
+      ['Invoice', 'INV-000001'],
+      ['Cancelled by', 'Riley'],
+      ['Credit Note Number', 'CN-000001'],
+      ['Status', 'CANCELLED'],
+      ['Returned Cost', '$8.00'],
+      ['Cancelled On', 'Dec 19, 2026'],
+    ]);
+  });
+
+  it('shows what was credited of an invoice only if something was', () => {
+    const credited = (amount: string) => recordDetails({ total: '10', creditedAmount: amount }, 'USD', []).map(({ label, text }) => [label, text]);
+
+    expect(credited('0')).toEqual([['Total', '$10.00']]);
+    expect(credited('4')).toEqual([['Total', '$10.00'], ['Credited Amount', '$4.00']]);
+  });
+
   it('shows addresses, accounts, codes and a missing tax number in plain words', () => {
     const details = recordDetails({
       taxId: null, method: 'BANK_TRANSFER', account: { code: '1000', name: 'Cash', type: 'ASSET' },
@@ -63,6 +87,9 @@ describe('lineFigures', () => {
     [{ quantity: '3', unitPrice: '25' }, '3 × $25.00'],
     [{ quantity: '2', unitCost: '0.125' }, '2 × $0.125'],
     [{ quantityReceived: '10', unitCost: '12.5' }, '10 × $12.50'],
+    [{ quantity: '3', unitPrice: '25', creditedQuantity: '0' }, '3 × $25.00'],
+    [{ quantity: '3', unitPrice: '25', creditedQuantity: '1' }, '3 × $25.00 · 1 credited'],
+    [{ quantity: '1', unitPrice: '25', warehouse: { name: 'Main' } }, '1 × $25.00 · back into Main'],
     [{ oldQty: '12', newQty: '10' }, '12 counted as 10'],
     [{ debit: '75', credit: '0' }, 'Debit $75.00'],
     [{ debit: '0', credit: '7.5' }, 'Credit $7.50'],

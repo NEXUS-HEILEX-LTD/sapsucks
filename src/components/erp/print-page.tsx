@@ -8,6 +8,7 @@ import { hasPermission } from '@/core/permissions';
 import { ErrorState, LoadingTable, PrimaryButton, TextLink } from './page-primitives';
 import {
   addressLines,
+  printableCreditNote,
   printableInvoice,
   printablePurchaseOrder,
   printableQuote,
@@ -74,7 +75,7 @@ const numeric = 'text-right whitespace-nowrap tabular-nums';
  * scrolls, because browsers do not continue a scrolling box on the next page.
  */
 function DocumentSheet({ printable, company }: { printable: PrintableDocument; company: CompanyDetails }) {
-  const { title, number, mark, facts, parties, lines, hasDiscounts, totals, payable, notes } = printable;
+  const { title, number, mark, facts, parties, lines, hasDiscounts, totals, payable, notes, notesLabel = 'Notes' } = printable;
   return (
     <article
       className="mx-auto max-w-[210mm] bg-white p-5 text-sm leading-5 text-slate-950 shadow-lg [print-color-adjust:exact] sm:p-[15mm] print:max-w-none print:p-0 print:shadow-none"
@@ -165,7 +166,7 @@ function DocumentSheet({ printable, company }: { printable: PrintableDocument; c
 
       {notes?.trim() ? (
         <section className="mt-6 break-inside-avoid wrap-anywhere">
-          <h2 className="font-bold">Notes</h2>
+          <h2 className="font-bold">{notesLabel}</h2>
           <p className="whitespace-pre-wrap">{notes}</p>
         </section>
       ) : null}
@@ -293,6 +294,11 @@ export function PrintQuotePage({ number }: { number: string }) {
 export function PrintInvoicePage({ number }: { number: string }) {
   const query = trpc.sales.invoices.getByNumber.useQuery({ invoiceNumber: number }, { retry: false });
   return <PrintPage noun="invoice" listPath="/sales/invoices" number={number} query={query} toPrintable={printableInvoice} />;
+}
+
+export function PrintCreditNotePage({ number }: { number: string }) {
+  const query = trpc.sales.creditNotes.getByNumber.useQuery({ creditNoteNumber: number }, { retry: false });
+  return <PrintPage noun="credit note" listPath="/sales/credit-notes" number={number} query={query} toPrintable={printableCreditNote} />;
 }
 
 export function PrintPurchaseOrderPage({ number }: { number: string }) {

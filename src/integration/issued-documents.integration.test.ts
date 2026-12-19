@@ -1,6 +1,6 @@
 import superjson from 'superjson';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { printableInvoice } from '@/components/erp/printable-document';
+import { printableCreditNote, printableInvoice } from '@/components/erp/printable-document';
 import { configureFormatting } from '@/components/erp/utils';
 import { createBusiness } from './business';
 import { withDatabaseBefore } from './migrations';
@@ -68,6 +68,37 @@ describe.skipIf(!databaseAvailable)('issued documents on PostgreSQL', () => {
     const { data: [listed] } = await caller.sales.invoices.list({});
     expect(listed).toMatchObject({ id: draft.id, customer: { name: 'Southwind' } });
     expect(listed).not.toHaveProperty('companyDetails');
+  });
+
+  it('include credit notes, which name the goods like their invoice', async () => {
+    configureFormatting({ locale: 'en-US', timeZone: 'UTC' });
+    const business = await createBusiness('Credited');
+    const { caller, customer, product } = business;
+    await caller.admin.organization.update({ name: 'Acme Industries', settings: { taxId: 'US-123' } });
+    const invoice = await business.issuedInvoice({ unitPrice: 20, taxRate: 10 });
+    // The customer moves and the product is renamed before the credit note.
+    await caller.sales.customers.update({ id: customer.id, billingAddress: { street: '2 Harbor Road' } });
+    await caller.inventory.products.update({ id: product.id, name: 'Gadget' });
+    const { creditNoteNumber } = await caller.sales.creditNotes.create({
+      invoiceId: invoice.id, reason: 'Broken', lines: [{ invoiceLineId: invoice.lines[0].id, quantity: 1 }],
+    });
+    const print = async () => printableCreditNote(received(await caller.sales.creditNotes.getByNumber({ creditNoteNumber })));
+    const sent = await print();
+    expect(sent).toMatchObject({
+      title: 'Credit note',
+      company: { name: 'Acme Industries', taxId: 'US-123' },
+      parties: [{ label: 'Credit to', name: 'Credited customer', address: ['2 Harbor Road'] }],
+      lines: [{ sku: 'Credited-WIDGET', name: 'Credited widget', quantity: '1', total: '$20.00' }],
+      notes: 'Broken',
+    });
+    expect(sent.facts).toContainEqual({ label: 'Corrects invoice', value: invoice.invoiceNumber });
+
+    await caller.admin.organization.update({ name: 'Acme Holdings', settings: { taxId: 'US-999' } });
+    await caller.inventory.products.update({ id: product.id, name: 'Gizmo', unit: 'BOX' });
+    // Credited in full, the invoice doesn't keep the customer from being deleted.
+    await caller.sales.customers.update({ id: customer.id, name: 'Southwind', billingAddress: null });
+    await caller.sales.customers.delete({ id: customer.id });
+    expect(await print()).toEqual(sent);
   });
 
   it('get the details as they are now if they were issued before the details were stored', async () => {

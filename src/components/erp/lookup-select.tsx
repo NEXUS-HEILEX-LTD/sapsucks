@@ -2,8 +2,9 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- procedures are resolved from configured tRPC paths */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { trpc } from '@/lib/trpc/client';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { normalizeRows, resolvePath, totalPages, totalRows, valueAt } from './utils';
 
 export const LOOKUP_PAGE_SIZE = 20;
@@ -36,15 +37,6 @@ export function lookupOptionLabel(row: LookupRow, labelKey = 'name', secondaryKe
   const primary = valueAt(row, labelKey) ?? row.id;
   const secondary = secondaryKey ? valueAt(row, secondaryKey) : undefined;
   return `${String(primary)}${secondary ? ` · ${String(secondary)}` : ''}`;
-}
-
-function useDebouncedValue<T>(value: T, delayMs = 250): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), delayMs);
-    return () => clearTimeout(timer);
-  }, [value, delayMs]);
-  return debounced;
 }
 
 /**

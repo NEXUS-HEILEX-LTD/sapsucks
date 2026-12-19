@@ -7,6 +7,7 @@ type Outputs = inferRouterOutputs<AppRouter>;
 export type CompanyDetails = Outputs['admin']['organization']['companyDetails'];
 type Quote = Outputs['sales']['quotes']['getByNumber'];
 type Invoice = Outputs['sales']['invoices']['getByNumber'];
+type CreditNote = Outputs['sales']['creditNotes']['getByNumber'];
 type PurchaseOrder = NonNullable<Outputs['purchasing']['purchaseOrders']['getByNumber']>;
 
 /** Tells readers why a document must not be taken for a valid one. */
@@ -51,6 +52,8 @@ export interface PrintableDocument {
   /** The reader still has something to pay, so the company's payment instructions are printed. */
   payable: boolean;
   notes: string | null;
+  /** The heading of the notes, if they are not just notes. */
+  notesLabel?: string;
 }
 
 const quoteMarks: Partial<Record<Quote['status'], Mark>> = {
@@ -61,6 +64,9 @@ const quoteMarks: Partial<Record<Quote['status'], Mark>> = {
 const invoiceMarks: Partial<Record<Invoice['status'], Mark>> = {
   DRAFT: { label: 'Draft', text: 'This invoice has not been issued. Do not pay it.' },
   CANCELLED: { label: 'Cancelled', text: 'This invoice is not valid. Do not pay it.' },
+};
+const creditNoteMarks: Partial<Record<CreditNote['status'], Mark>> = {
+  CANCELLED: { label: 'Cancelled', text: 'This credit note is not valid. It credits nothing.' },
 };
 const purchaseOrderMarks: Partial<Record<PurchaseOrder['status'], Mark>> = {
   DRAFT: { label: 'Draft', text: 'This order has not been placed. Do not deliver it.' },
@@ -122,12 +128,15 @@ function customerParty(label: string, document: Pick<Quote, 'customer'> & { cust
   return { label, name: customer.name, address: partyAddress(customer.billingAddress), taxId: customer.taxId };
 }
 
-function documentTotals(document: { subtotal: unknown; taxRate: unknown; taxAmount: unknown; total: unknown; currency: string }) {
+function documentTotals(
+  document: { subtotal: unknown; taxRate: unknown; taxAmount: unknown; total: unknown; currency: string },
+  totalLabel = 'Total'
+) {
   const { currency } = document;
   return [
     { label: 'Subtotal', value: formatMoney(document.subtotal, currency) },
     { label: `Tax (${formatPercent(document.taxRate)})`, value: formatMoney(document.taxAmount, currency) },
-    { label: `Total (${currency})`, value: formatMoney(document.total, currency), strong: true },
+    { label: `${totalLabel} (${currency})`, value: formatMoney(document.total, currency), strong: true },
   ];
 }
 
@@ -171,11 +180,34 @@ export function printableInvoice(invoice: Invoice): PrintableDocument {
       ...documentTotals(invoice),
       ...(cancelled ? [] : [
         { label: 'Paid', value: formatMoney(invoice.paidAmount, invoice.currency) },
+        ...(Number(invoice.creditedAmount) > 0 ? [{ label: 'Credited', value: formatMoney(invoice.creditedAmount, invoice.currency) }] : []),
         { label: `Balance due (${invoice.currency})`, value: formatMoney(centsToAmount(balanceCents), invoice.currency), strong: true },
       ]),
     ],
     payable: !cancelled && balanceCents > 0,
     notes: invoice.notes,
+  };
+}
+
+export function printableCreditNote(creditNote: CreditNote): PrintableDocument {
+  return {
+    title: 'Credit note',
+    number: creditNote.creditNoteNumber,
+    company: creditNote.companyDetails as unknown as CompanyDetails,
+    mark: creditNoteMarks[creditNote.status],
+    facts: [
+      { label: 'Credit note date', value: formatDate(creditNote.date) },
+      { label: 'Corrects invoice', value: creditNote.invoice.invoiceNumber },
+      { label: 'Invoice date', value: formatDate(creditNote.invoice.issueDate) },
+      statusFact(creditNote.status),
+    ],
+    parties: [customerParty('Credit to', creditNote)],
+    lines: creditNote.lines.map((line) => printableLine(line, line.unitPrice, creditNote.currency)),
+    hasDiscounts: true,
+    totals: documentTotals(creditNote, 'Total credited'),
+    payable: false,
+    notes: creditNote.reason,
+    notesLabel: 'Reason',
   };
 }
 

@@ -90,7 +90,7 @@ export function TextLink({ href, children }: { href: string; children: ReactNode
 export function StatusBadge({ value }: { value: unknown }) {
   const raw = String(value ?? 'UNKNOWN');
   const normalized = raw.toUpperCase();
-  const positive = ['ACTIVE', 'PAID', 'POSTED', 'RECEIVED', 'DELIVERED', 'APPROVED', 'ACCEPTED'];
+  const positive = ['ACTIVE', 'PAID', 'POSTED', 'RECEIVED', 'DELIVERED', 'APPROVED', 'ACCEPTED', 'ISSUED'];
   const warning = ['DRAFT', 'PENDING', 'PARTIAL', 'PROCESSING', 'SENT', 'OPEN'];
   const danger = ['INACTIVE', 'CANCELLED', 'VOIDED', 'REVERSED', 'OVERDUE', 'REJECTED'];
   const className = positive.includes(normalized)

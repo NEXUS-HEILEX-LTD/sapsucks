@@ -9,7 +9,7 @@ Open source ERP that doesn't suck (or cost a fortune).
 
 SAPSucks is a free, open-source ERP system for small and mid-market businesses. It includes:
 
-- **Sales** - Customers, quotes, orders, invoices
+- **Sales** - Customers, quotes, orders, invoices, credit notes
 - **Inventory** - Products, warehouses, stock tracking
 - **Purchasing** - Vendors, purchase orders, bills
 - **Finance** - Chart of accounts, journals, AR/AP, reports

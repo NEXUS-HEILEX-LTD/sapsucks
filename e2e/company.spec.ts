@@ -208,11 +208,49 @@ test('a company signs up, trades, reports and recovers its account', async ({ pa
     await shot(page, '07-invoice-details', false);
   });
 
+  await test.step('take one lamp back, credit it and refund the customer', async () => {
+    await page.goto('/sales/invoices');
+    await row(page, 'Harbor Hotel').getByRole('button', { name: 'Credit', exact: true }).click();
+    let form = page.getByRole('dialog');
+    await form.getByLabel('Quantity to credit').fill('1');
+    await form.getByLabel('Goods back in stock?').selectOption({ label: 'Yes, into Main warehouse' });
+    await form.getByLabel('Reason').fill('The switch is broken');
+    await expect(form.getByRole('region', { name: 'Credit note totals' })).toContainText('$27.50 of the credit was already paid');
+    await shot(page, '07-credit-form', false);
+    await save(form, 'Create credit note');
+    await expect(row(page, 'Harbor Hotel')).toContainText('$55.00');
+    await row(page, 'Harbor Hotel').getByRole('button', { name: 'View' }).click();
+    await expect(page.getByRole('dialog').getByRole('link', { name: 'CN-000001' })).toBeVisible();
+    await page.getByRole('dialog').getByRole('link', { name: 'CN-000001' }).scrollIntoViewIfNeeded();
+    await shot(page, '07-invoice-details-credited', false);
+
+    await page.goto('/sales/credit-notes');
+    await expect(row(page, 'CN-000001')).toContainText('$27.50');
+    await row(page, 'CN-000001').getByRole('button', { name: 'View' }).click();
+    await expect(page.getByRole('dialog')).toContainText('back into Main warehouse');
+    await shot(page, '07-credit-note-details', false);
+    await page.goto('/sales/credit-notes/CN-000001/print');
+    await expect(page.getByRole('article')).toContainText('Corrects invoiceINV-000001');
+    await shot(page, '07-credit-note-print');
+    await page.goto('/sales/invoices/INV-000001/print');
+    await expect(page.getByRole('region', { name: 'Totals' })).toContainText('Credited$27.50Balance due (USD)$0.00');
+    await shot(page, '07-invoice-print-credited');
+
+    // What was paid for the lamp is on the customer's account until it is refunded.
+    await page.goto('/finance/payments');
+    await row(page, 'Harbor Hotel').getByRole('button', { name: 'Refund', exact: true }).click();
+    form = page.getByRole('dialog');
+    await expect(form.getByRole('heading')).toHaveText('Refund $27.50 on account');
+    await save(form, 'Record refund');
+    await expect(row(page, 'Harbor Hotel').getByRole('button', { name: 'Refund', exact: true })).toBeHidden();
+  });
+
   await test.step('see the same numbers on the dashboard and in the reports', async () => {
     await page.goto('/dashboard');
     const metrics = page.getByRole('region', { name: 'Key business metrics' });
-    await expect(metrics).toContainText('$75.00');
-    await expect(metrics).toContainText('$87.50');
+    // Two lamps sold at 25.00, and eight in stock at 12.50.
+    await expect(metrics).toContainText('$50.00');
+    await expect(metrics).toContainText('$100.00');
     await shot(page, '08-dashboard');
 
     await page.goto('/finance/reports');
@@ -253,6 +291,11 @@ test('a company signs up, trades, reports and recovers its account', async ({ pa
       await shot(page, `11-phone${path.replaceAll('/', '-')}`);
       expect.soft(overflow, `${path} scrolls sideways on a phone`).toBeLessThanOrEqual(0);
     }
+    await page.goto('/sales/invoices');
+    await row(page, 'Harbor Hotel').getByRole('button', { name: 'Credit', exact: true }).click();
+    await page.getByRole('button', { name: 'Credit all that is left' }).click();
+    await expect(page.getByRole('region', { name: 'Credit note totals' })).toContainText('$55.00');
+    await shot(page, '11-phone-credit-form', false);
     await page.setViewportSize({ width: 1440, height: 900 });
   });
 

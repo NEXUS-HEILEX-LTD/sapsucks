@@ -777,6 +777,50 @@ describe('row actions the server allows', () => {
       .toEqual(['INV-DRAFT', 'INV-SENT', 'INV-OVERDUE', 'INV-PAID-ZERO']);
   });
 
+  it('offers Credit on issued invoices with something left to credit, and Cancel only before', () => {
+    const invoices = [
+      ['INV-DRAFT', 'DRAFT', '0', '100'],
+      ['INV-SENT', 'SENT', '0', '100'],
+      ['INV-PART-CREDITED', 'SENT', '40', '100'],
+      ['INV-PAID', 'PAID', '0', '100'],
+      ['INV-CREDITED', 'CREDITED', '100', '100'],
+      ['INV-FREE', 'PAID', '0', '0'],
+      ['INV-CANCELLED', 'CANCELLED', '0', '100'],
+    ];
+    serve({
+      'sales.invoices.list': page(invoices.map(([invoiceNumber, status, creditedAmount, total]) => ({
+        id: invoiceNumber, invoiceNumber, status, creditedAmount, total, paidAmount: invoiceNumber === 'INV-PAID' ? '100' : '0', customer: { name: 'Northwind' },
+      }))),
+    });
+    const { unmount } = render(<ResourcePage config={resourceConfigs.invoices} />);
+    const offering = (action: string) => invoices.map(([number]) => number).filter((number) => offers(`${number}Northwind`, action));
+
+    expect(offering('Credit')).toEqual(['INV-SENT', 'INV-PART-CREDITED', 'INV-PAID', 'INV-FREE']);
+    expect(offering('Cancel')).toEqual(['INV-DRAFT', 'INV-SENT', 'INV-FREE']);
+
+    unmount();
+    authState.user = { id: 'user-1', role: 'VIEWER', permissions: ['*.read'] };
+    render(<ResourcePage config={resourceConfigs.invoices} />);
+    expect(offering('Credit')).toEqual([]);
+    authState.user = { id: 'user-1', role: 'OWNER', permissions: ['*'] };
+  });
+
+  it('cancels a credit note once, with the reason', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValue('Wrong customer');
+    const note = (creditNoteNumber: string, status: string) =>
+      ({ id: `id-${creditNoteNumber}`, creditNoteNumber, status, customer: { name: 'Northwind' }, invoice: { invoiceNumber: 'INV-000001' }, total: '44' });
+    serve({ 'sales.creditNotes.list': page([note('CN-000001', 'CANCELLED'), note('CN-000002', 'ISSUED')]) });
+    render(<ResourcePage config={resourceConfigs.creditNotes} />);
+
+    expect(offers('CN-000001', 'Cancel')).toBe(false);
+    fireEvent.click(within(rowWith('CN-000002')).getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalledWith('sales.creditNotes.cancel', { id: 'id-CN-000002', reason: 'Wrong customer' }));
+    confirm.mockRestore();
+    prompt.mockRestore();
+  });
+
   it('offers Cancel only on bills without payments: open ones, or ones paid at a zero total', () => {
     const bills = [
       ['BILL-RECEIVED', 'RECEIVED', '0', '100'],
@@ -824,9 +868,14 @@ describe('printable documents', () => {
   it.each([
     ['quotes', '/sales/quotes/QT-000002/print', 'QT-000002'],
     ['invoices', '/sales/invoices/INV-000012/print', 'INV-000012'],
+    ['creditNotes', '/sales/credit-notes/CN-000004/print', 'CN-000004'],
     ['purchaseOrders', '/purchasing/purchase-orders/PO-000001/print', 'PO-000001'],
   ] as const)('opens the print page of %s by number in a new tab, from the row and the details', (configKey, href, number) => {
-    serve({ 'sales.invoices.list': page([invoice]), 'sales.invoices.getById': invoice });
+    const creditNote = { id: 'note-1', creditNoteNumber: 'CN-000004', status: 'ISSUED', customer: { name: 'Northwind' }, total: '10' };
+    serve({
+      'sales.invoices.list': page([invoice]), 'sales.invoices.getById': invoice,
+      'sales.creditNotes.list': page([creditNote]), 'sales.creditNotes.getById': creditNote,
+    });
     render(<ResourcePage config={resourceConfigs[configKey]} />);
     const printLink = (container: HTMLElement) => {
       const link = within(container).getByRole('link', { name: 'Print' });
@@ -904,6 +953,27 @@ describe('detail panel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'View' }));
 
     expect(detail('Received At')).toBe('Nov 10, 2026');
+  });
+
+  it('lists the credit notes of an invoice with a link to each', () => {
+    configureFormatting({ locale: 'en-US', timeZone: 'UTC' });
+    const note = (creditNoteNumber: string, status: string, reason: string) =>
+      ({ id: creditNoteNumber, creditNoteNumber, status, reason, date: new Date('2026-12-19T00:00:00.000Z'), total: '22' });
+    const invoice = {
+      id: 'invoice-1', invoiceNumber: 'INV-000001', status: 'PARTIAL', customer: { name: 'Northwind' }, total: '66', paidAmount: '20',
+      creditedAmount: '22', balance: '24', creditNotes: [note('CN-000001', 'CANCELLED', 'Wrong price'), note('CN-000002', 'ISSUED', 'Broken')],
+    };
+    serve({ 'sales.invoices.list': page([invoice]), 'sales.invoices.getById': invoice });
+    render(<ResourcePage config={resourceConfigs.invoices} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+
+    expect([detail('Credited Amount'), detail('Balance')]).toEqual(['$22.00', '$24.00']);
+    const list = within(within(screen.getByRole('dialog')).getByRole('list'));
+    expect(list.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'CN-000001CANCELLEDDec 19, 2026 · Wrong price',
+      'CN-000002$22.00Dec 19, 2026 · Broken',
+    ]);
+    expect(list.getByRole('link', { name: 'CN-000002' }).getAttribute('href')).toBe('/sales/credit-notes/CN-000002/print');
   });
 
   it('shows the validity dates of a quote', () => {

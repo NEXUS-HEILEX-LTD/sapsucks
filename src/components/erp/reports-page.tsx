@@ -6,6 +6,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { hasPermission } from '@/core/permissions';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { DataTable, EmptyState, ErrorState, LoadingTable, PageHeader, PrimaryButton, SecondaryButton } from './page-primitives';
+import { describeCode } from './labels';
 import { LookupSelect } from './lookup-select';
 import type { ColumnConfig } from './types';
 import { calendarDate, endOfCalendarDate, fiscalYearStartIso, formatDate, formatMoney, humanize, normalizeRows, resolvePath, todayIso } from './utils';
@@ -108,17 +109,32 @@ export function reportRows(key: ReportDefinition['key'], data: unknown): ReportR
         difference: row.difference,
         result: row.status === 'BALANCED' ? 'Balanced' : 'Out of balance',
       }));
-    case 'salesSummary':
-      return normalizeRows(value.invoices).map((row) => ({
-        invoice: row.invoiceNumber,
-        customer: row.customer?.name,
-        issueDate: row.issueDate,
-        status: row.status,
-        subtotal: row.subtotal,
-        tax: row.taxAmount,
-        total: row.total,
-        paid: row.paidAmount,
-      }));
+    case 'salesSummary': {
+      // Credit notes take off what they credit, on their own date.
+      const credited = (amount: unknown) => (Number(amount) === 0 ? amount : `-${String(amount)}`);
+      return [
+        ...normalizeRows(value.invoices).map((row) => ({
+          document: row.invoiceNumber,
+          customer: row.customer?.name,
+          date: row.issueDate,
+          status: describeCode(row.status),
+          subtotal: row.subtotal,
+          tax: row.taxAmount,
+          total: row.total,
+          paid: row.paidAmount,
+        })),
+        ...normalizeRows(value.creditNotes ?? []).map((row) => ({
+          document: row.creditNoteNumber,
+          customer: row.customer?.name,
+          date: row.date,
+          status: describeCode(row.status),
+          subtotal: credited(row.subtotal),
+          tax: credited(row.taxAmount),
+          total: credited(row.total),
+          paid: 0,
+        })),
+      ].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    }
     case 'inventoryValuation':
       return normalizeRows(value.rows).map((row) => ({
         sku: row.product?.sku,
@@ -173,7 +189,7 @@ function reportSummary(data: unknown): Array<[string, unknown]> {
 function summaryText(report: ReportDefinition['key'], key: string, value: unknown, currency: string): string {
   // The reconciliation is as of the moment it ran; the dates of other reports are calendar days.
   if (value instanceof Date) return formatDate(value, report === 'reconciliation');
-  return MONEY_KEY.test(key) ? formatMoney(value, currency) : String(value);
+  return MONEY_KEY.test(key) && !key.endsWith('Count') ? formatMoney(value, currency) : String(value);
 }
 
 export function ReportsPage() {

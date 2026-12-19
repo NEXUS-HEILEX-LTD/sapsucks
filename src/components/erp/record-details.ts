@@ -16,6 +16,7 @@ export interface Detail {
 /** Related records whose field name is not what people would call them. */
 const RELATION_LABELS: Record<string, string> = {
   creator: 'Created by',
+  canceller: 'Cancelled by',
   receiver: 'Received by',
   reversalOf: 'Reverses',
   invoice: 'Invoice',
@@ -23,7 +24,9 @@ const RELATION_LABELS: Record<string, string> = {
 // What an issued document prints about the company and the customer is for its print page.
 const HIDDEN = ['id', 'orgId', 'passwordHash', 'lines', 'companyDetails', 'customerDetails'];
 const CODES = ['type', 'method', 'reason', 'referenceType', 'entityType'];
-const AMOUNTS = ['total', 'subtotal', 'cost', 'balance', 'totalDebits', 'totalCredits'];
+const AMOUNTS = ['total', 'subtotal', 'cost', 'returnedCost', 'balance', 'totalDebits', 'totalCredits'];
+// Most invoices are never credited.
+const HIDDEN_IF_ZERO = ['creditedAmount'];
 
 /** Database ids mean nothing to people. What they point to is shown by its name or number instead. */
 const isInternalId = (value: unknown) => typeof value === 'string' && /^c[a-z0-9]{24}$/.test(value);
@@ -38,12 +41,12 @@ function relatedName(value: AnyRecord): string | null {
 }
 
 /**
- * Calendar dates (shown in a 'date' column, or named like dueDate) are shown as their day; other
- * dates are instants, shown with their time in the organization's time zone.
+ * Calendar dates (shown in a 'date' column, or named like dueDate or cancelledOn) are shown as their
+ * day; other dates are instants, shown with their time in the organization's time zone.
  */
 function dateText(key: string, value: unknown, columns: ColumnConfig[]): string {
   const calendar = columns.some((column) => column.key === key && column.format === 'date') ||
-    (key.toLowerCase().includes('date') && !key.endsWith('At'));
+    (key.toLowerCase().includes('date') && !key.endsWith('At')) || key.endsWith('On');
   return formatDate(value, !calendar);
 }
 
@@ -90,6 +93,7 @@ export function recordDetails(record: AnyRecord, currency: string, columns: Colu
     }
     // A link to a record that isn't there, such as the quote of an order entered directly.
     if (!value && key.endsWith('Id') && key !== 'taxId') continue;
+    if (HIDDEN_IF_ZERO.includes(key) && Number(value) === 0) continue;
     own.push({ label, text: fieldText(key, value, currency, columns), status: key === 'status' });
   }
   return [...related, ...own];
@@ -103,7 +107,9 @@ export function lineFigures(line: AnyRecord, currency: string): string {
   if (line.newQty !== undefined) return `${formatNumber(line.oldQty, 4)} counted as ${formatNumber(line.newQty, 4)}`;
   const quantity = line.quantity ?? line.quantityReceived;
   if (quantity === undefined) return '';
-  return price === undefined
-    ? formatNumber(quantity, 4)
-    : `${formatNumber(quantity, 4)} × ${formatMoney(price, currency, 4)}`;
+  return [
+    price === undefined ? formatNumber(quantity, 4) : `${formatNumber(quantity, 4)} × ${formatMoney(price, currency, 4)}`,
+    Number(line.creditedQuantity) > 0 && `${formatNumber(line.creditedQuantity, 4)} credited`,
+    line.warehouse?.name && `back into ${line.warehouse.name}`,
+  ].filter(Boolean).join(' · ');
 }

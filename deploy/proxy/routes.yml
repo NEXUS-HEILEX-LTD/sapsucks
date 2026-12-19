@@ -7,6 +7,7 @@
 # decodes the path first, so auth%2Elogin is the same as auth.login.
 {{ $host := env "DOMAIN" }}
 {{ $signIn := `(auth\.(login|register|recoverOwner|changePassword|rotateOwnerRecoveryCode)|admin\.organization\.close)` }}
+{{ $limited := printf `(%s|auth\.refresh)` $signIn }}
 
 http:
   routers:
@@ -29,9 +30,9 @@ http:
       middlewares: [sign-in]
       service: app
 
-    # Several of these in one request would count as a single attempt. The app never sends that.
-    sign-in-batch:
-      rule: Host(`{{ $host }}`) && PathRegexp(`{{ $signIn }}.*{{ $signIn }}`)
+    # Several of these in one request, refreshes included, would count as one. The app never sends that.
+    several-at-once:
+      rule: Host(`{{ $host }}`) && PathRegexp(`{{ $limited }}.*{{ $limited }}`)
       priority: 4
       middlewares: [refuse]
       service: app

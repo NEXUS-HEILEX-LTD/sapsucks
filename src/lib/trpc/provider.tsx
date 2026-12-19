@@ -5,6 +5,7 @@ import { httpBatchLink } from '@trpc/client';
 import superjson from 'superjson';
 import { useEffect, useRef, useState } from 'react';
 import { trpc } from './client';
+import { MAX_BATCH_SIZE } from './batch-size';
 import { fetchFromApi } from './fetch';
 import { getClientAccessToken } from '@/core/auth/client-session';
 import { useAuth } from '@/hooks/useAuth';
@@ -43,6 +44,7 @@ export function TRPCProvider({ children }: { children: React.ReactNode }) {
         httpBatchLink({
           url: `${getBaseUrl()}/api/trpc`,
           transformer: superjson,
+          maxItems: MAX_BATCH_SIZE,
           fetch: fetchFromApi,
           headers() {
             const token = getClientAccessToken();

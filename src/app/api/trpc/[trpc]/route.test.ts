@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@/shared/db/client', () => ({ db: { user: { findUnique: vi.fn() } } }));
 
 import { resetRateLimitsForTests } from '@/core/security/rate-limit';
+import { MAX_BATCH_SIZE } from '@/lib/trpc/batch-size';
 import { db } from '@/shared/db/client';
 import { POST } from './route';
 
@@ -45,5 +46,12 @@ describe('POST /api/trpc', () => {
     expect(response.status).toBe(400);
     expect(JSON.stringify(await response.json())).toContain('each need their own request');
     expect(db.user.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('accepts only as many calls in one request as the browser sends', async () => {
+    const statusOf = async (calls: number) => (await POST(batch(...Array(calls).fill('auth.logout')))).status;
+
+    expect(await statusOf(MAX_BATCH_SIZE)).toBe(200);
+    expect(await statusOf(MAX_BATCH_SIZE + 1)).toBe(400);
   });
 });

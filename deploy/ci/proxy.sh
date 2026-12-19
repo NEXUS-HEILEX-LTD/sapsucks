@@ -87,9 +87,12 @@ expect 'sign-in by another visitor' 0 "$(refused visitor-b 1 'auth.login?batch=1
 [ "$(refused visitor-b 3 'auth.login?batch=1' 6)" -ge 1 ] || fail 'a new IPv6 address gets around the limit'
 
 echo "== One request cannot carry several sign-ins"
-for call in 'auth.login,auth.login?batch=1' 'auth.login,auth.me,auth.recoverOwner?batch=1' 'auth.login%2Cauth.login?batch=1'; do
+for call in 'auth.login,auth.login?batch=1' 'auth.login,auth.me,auth.recoverOwner?batch=1' 'auth.login%2Cauth.login?batch=1' \
+  'auth.refresh,auth.refresh?batch=1'; do
   expect "$call" 403 "$(status visitor-b --json '{}' "https://localhost/api/trpc/$call")"
 done
+expect 'more than 20 calls of any kind' 400 "$(status visitor-b \
+  "https://localhost/api/trpc/$(printf 'auth.me,%.0s' $(seq 20))auth.me?batch=1&input=%7B%7D")"
 expect 'a doubly encoded name' 400 "$(status visitor-b --json '{}' 'https://localhost/api/trpc/auth%252Elogin')"
 
 echo "== Large requests are refused"

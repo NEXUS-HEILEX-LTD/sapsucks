@@ -3,6 +3,7 @@ import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { type NextRequest, NextResponse } from 'next/server';
 import { log } from '@/core/logging/logger';
 import { REQUEST_ID_HEADER, requestIdFor } from '@/core/logging/request-id';
+import { MAX_BATCH_SIZE } from '@/lib/trpc/batch-size';
 import { appRouter } from '@/server/trpc/root';
 import { createContext } from '@/server/trpc/context';
 
@@ -24,6 +25,7 @@ async function handler(req: NextRequest): Promise<Response> {
       endpoint: '/api/trpc',
       req,
       router: appRouter,
+      maxBatchSize: MAX_BATCH_SIZE,
       createContext: ({ info }) => {
         if (info.calls.length > 1 && info.calls.some(({ path }) => UNBATCHED_CALLS.has(path))) {
           throw new TRPCError({

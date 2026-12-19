@@ -163,11 +163,17 @@ function reportSummary(data: unknown): Array<[string, unknown]> {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return [];
   const value = data as Record<string, unknown>;
   const primitives = Object.entries(value)
-    .filter(([, item]) => ['string', 'number', 'bigint'].includes(typeof item));
+    .filter(([, item]) => ['string', 'number', 'bigint'].includes(typeof item) || item instanceof Date);
   const buckets = value.buckets && typeof value.buckets === 'object' && !Array.isArray(value.buckets)
     ? Object.entries(value.buckets as Record<string, unknown>)
     : [];
   return [...primitives, ...buckets].slice(0, 10);
+}
+
+function summaryText(report: ReportDefinition['key'], key: string, value: unknown, currency: string): string {
+  // The reconciliation is as of the moment it ran; the dates of other reports are calendar days.
+  if (value instanceof Date) return formatDate(value, report === 'reconciliation');
+  return MONEY_KEY.test(key) ? formatMoney(value, currency) : String(value);
 }
 
 export function ReportsPage() {
@@ -311,7 +317,7 @@ export function ReportsPage() {
                     {summaryEntries.map(([key, value]) => (
                       <article key={key} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
                         <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{humanize(key)}</p>
-                        <p className="mt-2 text-xl font-bold text-slate-950">{MONEY_KEY.test(key) ? formatMoney(value, currency) : String(value)}</p>
+                        <p className="mt-2 text-xl font-bold text-slate-950">{summaryText(selected, key, value, currency)}</p>
                       </article>
                     ))}
                   </div> : null}

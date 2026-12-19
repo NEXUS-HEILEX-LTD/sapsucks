@@ -18,7 +18,7 @@ import { ReportsPage } from './reports-page';
 import { configureFormatting } from './utils';
 
 const reconciliation = (difference: string) => ({
-  asOf: '2026-11-17T12:00:00.000Z',
+  asOf: new Date('2026-11-18T03:30:00.000Z'),
   rows: [{ code: '1200', name: 'Inventory', subledger: 'Posted values', ledgerBalance: '3.34', subledgerBalance: '3.34', difference: '0', status: 'BALANCED' }],
   mismatches: 0,
   stockValue: '3.33',
@@ -153,6 +153,40 @@ describe('ReportsPage tables and export', () => {
     expect(column('Issue Date')).toEqual(['Nov 10, 2026']);
   });
 
+  /** The value of a summary card, found by its label. */
+  const card = (label: string) => screen.queryByText(label)?.nextElementSibling?.textContent;
+
+  it('shows the dates of the balance sheet in its summary as calendar days', () => {
+    show('balanceSheet', {
+      // The cut-off is the end of the chosen day, whatever the time zone of the organization.
+      asOf: new Date('2026-11-30T23:59:59.999Z'),
+      fiscalYearStart: new Date('2026-04-01T00:00:00.000Z'),
+      assets: [], liabilities: [], equity: [],
+      retainedEarnings: '10', currentYearEarnings: '5', totalAssets: '15', totalLiabilities: '0', totalEquity: '15',
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Balance sheet/ }));
+
+    expect(card('As Of')).toBe('Nov 30, 2026');
+    expect(card('Fiscal Year Start')).toBe('Apr 1, 2026');
+    expect(card('Total Assets')).toBe('$15.00');
+  });
+
+  it.each([['arAging', /AR aging/, 'customers'], ['apAging', /AP aging/, 'vendors']] as const)('shows the day of %s in its summary', (report, button, partners) => {
+    show(report, { asOf: new Date('2026-11-30T23:59:59.999Z'), buckets: { current: '0', total: '0' }, [partners]: [] });
+    fireEvent.click(screen.getByRole('button', { name: button }));
+
+    expect(card('As Of')).toBe('Nov 30, 2026');
+  });
+
+  it('shows the moment of the reconciliation in the time zone of the organization', () => {
+    show('reconciliation', reconciliation('0'));
+    fireEvent.click(screen.getByRole('button', { name: /Ledger reconciliation/ }));
+
+    // Already the next day in UTC.
+    expect(card('As Of')).toBe('Nov 17, 2026, 7:30 PM');
+    expect(card('Mismatches')).toBe('0');
+  });
+
   it('shows every decimal of inventory values, so that the rows add up to the total', () => {
     const stock = (sku: string, quantity: string, cost: string, value: string) =>
       ({ id: `stock-${sku}`, quantity, value, product: { id: sku, sku, name: sku, cost }, warehouse: { name: 'Main' } });
@@ -166,7 +200,7 @@ describe('ReportsPage tables and export', () => {
     expect(column('Unit Cost')).toEqual(['$1.1111', '$10.0003', '$1.25']);
     expect(column('Value')).toEqual(['$3.3333', '$3.33309999', '$1,250.00']);
     const sum = column('Value').reduce((total, value) => total + Number(value!.replace(/[$,]/g, '')), 0);
-    expect(screen.getByText('Total Value').nextElementSibling!.textContent).toBe(`$${sum.toLocaleString('en-US', { maximumFractionDigits: 2 })}`);
+    expect(card('Total Value')).toBe(`$${sum.toLocaleString('en-US', { maximumFractionDigits: 2 })}`);
   });
 
   it('exports text that a spreadsheet would run as a formula as plain text, and numbers as numbers', () => {

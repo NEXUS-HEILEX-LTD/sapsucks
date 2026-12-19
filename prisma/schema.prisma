@@ -745,8 +745,8 @@ model PurBill {
   apEntries           FinApEntry[]
   paymentApplications FinPaymentApplication[]
 
-  // The bill number is the vendor's own invoice number, so two vendors may use the same one.
-  @@unique([orgId, vendorId, billNumber])
+  // The bill number is the vendor's own invoice number: unique among a vendor's bills that are not
+  // cancelled. The migrations create that index, because Prisma can't describe it.
   @@index([orgId, status])
   @@index([vendorId])
   @@index([orderId])

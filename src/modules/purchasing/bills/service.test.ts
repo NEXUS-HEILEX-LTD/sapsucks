@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => {
     purOrderLine: { update: vi.fn(), updateMany: vi.fn() },
     purBill: {
       create: vi.fn(),
+      findFirst: vi.fn(),
       findUnique: vi.fn(),
       findUniqueOrThrow: vi.fn(),
       update: vi.fn(),
@@ -96,6 +97,7 @@ describe('BillService', () => {
     mocks.tx.purOrder.findUnique.mockResolvedValue(receivedOrder());
     mocks.tx.purOrderLine.update.mockResolvedValue({});
     mocks.tx.purOrderLine.updateMany.mockResolvedValue({ count: 1 });
+    mocks.tx.purBill.findFirst.mockResolvedValue(null);
     mocks.tx.purBill.findUnique.mockResolvedValue(null);
     mocks.tx.purBill.create.mockResolvedValue({
       id: 'bill-1',
@@ -410,7 +412,7 @@ describe('BillService', () => {
   });
 
   it('refuses a bill number the vendor has already used', async () => {
-    mocks.tx.purBill.findUnique.mockResolvedValue({ id: 'bill-0' });
+    mocks.tx.purBill.findFirst.mockResolvedValue({ id: 'bill-0' });
 
     await expect(
       service.create(
@@ -430,26 +432,27 @@ describe('BillService', () => {
     });
 
     // Bill numbers are the vendor's own invoice numbers: unique per vendor, not per organization.
-    expect(mocks.tx.purBill.findUnique).toHaveBeenCalledWith({
-      where: {
-        orgId_vendorId_billNumber: { orgId: 'org-1', vendorId: 'vendor-1', billNumber: 'INV-1001' },
-      },
+    expect(mocks.tx.purBill.findFirst).toHaveBeenCalledWith({
+      where: { orgId: 'org-1', vendorId: 'vendor-1', billNumber: 'INV-1001', status: { not: 'CANCELLED' } },
       select: { id: true },
     });
     expect(mocks.tx.purBill.create).not.toHaveBeenCalled();
   });
 
-  it('looks a bill up by its vendor and number', async () => {
-    mocks.tx.purBill.findUnique.mockResolvedValue({ id: 'bill-1' });
+  it('looks a bill up by its vendor and number, before cancelled ones that had the number', async () => {
+    const cancelled = [{ id: 'bill-3', status: 'CANCELLED' }, { id: 'bill-1', status: 'CANCELLED' }];
+    mocks.findMany.mockResolvedValueOnce([cancelled[0], { id: 'bill-2', status: 'PAID' }, cancelled[1]]);
 
-    await service.getByNumber('org-1', 'vendor-1', 'INV-1001');
+    await expect(service.getByNumber('org-1', 'vendor-1', 'INV-1001')).resolves.toMatchObject({ id: 'bill-2' });
+    expect(mocks.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { orgId: 'org-1', vendorId: 'vendor-1', billNumber: 'INV-1001' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }));
 
-    expect(mocks.tx.purBill.findUnique).toHaveBeenCalledWith({
-      where: {
-        orgId_vendorId_billNumber: { orgId: 'org-1', vendorId: 'vendor-1', billNumber: 'INV-1001' },
-      },
-      include: expect.any(Object),
-    });
+    mocks.findMany.mockResolvedValueOnce(cancelled);
+    await expect(service.getByNumber('org-1', 'vendor-1', 'INV-1001')).resolves.toMatchObject({ id: 'bill-3' });
+    mocks.findMany.mockResolvedValueOnce([]);
+    await expect(service.getByNumber('org-1', 'vendor-1', 'INV-1001')).rejects.toThrow('Bill not found');
   });
 
   it('breaks due-date ties by id, since vendors can share bill numbers', async () => {

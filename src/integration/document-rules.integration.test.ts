@@ -332,4 +332,25 @@ describe.skipIf(!databaseAvailable)('Document rules on PostgreSQL', () => {
     expect(await db.salesQuote.count({ where: { orgId } })).toBe(0);
     await expect(createQuote()).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Customer not found' });
   });
+
+  it('lets a vendor bill be entered again with its number once the wrong one is cancelled', async () => {
+    const business = await createBusiness('Rebill');
+    const { caller, vendor } = business;
+    const order = await business.approvedPurchaseOrder({ quantity: 2 });
+    await business.receive(order, 2);
+    const enter = (quantity: number) => caller.purchasing.bills.create({
+      vendorId: vendor.id, orderId: order.id, billNumber: 'V-77', dueDate: DUE_DATE,
+      lines: [{ orderLineId: order.lines[0].id, quantity, unitCost: 4 }],
+    });
+
+    const wrong = await enter(1);
+    await expect(enter(1)).rejects.toMatchObject({ code: 'CONFLICT', message: 'This vendor already has a bill numbered V-77' });
+    await caller.purchasing.bills.updateStatus({ id: wrong.id, status: 'CANCELLED' });
+    const right = await enter(2);
+
+    const found = await caller.purchasing.bills.getByNumber({ vendorId: vendor.id, billNumber: 'V-77' });
+    expect(found.id).toBe(right.id);
+    // The database holds the rule as well, for two people entering the same bill at once.
+    await expect(db.purBill.update({ where: { id: wrong.id }, data: { status: 'RECEIVED' } })).rejects.toMatchObject({ code: 'P2002' });
+  });
 });

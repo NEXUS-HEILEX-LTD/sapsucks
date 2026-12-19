@@ -128,11 +128,10 @@ export class BillService {
             },
           },
         }),
-        // The bill number is the vendor's own invoice number, unique per vendor.
-        tx.purBill.findUnique({
-          where: {
-            orgId_vendorId_billNumber: { orgId, vendorId: input.vendorId, billNumber },
-          },
+        // The bill number is the vendor's own invoice number, unique per vendor. A cancelled bill
+        // gives its number back: entering the bill again is how a mistake is corrected.
+        tx.purBill.findFirst({
+          where: { orgId, vendorId: input.vendorId, billNumber, status: { not: 'CANCELLED' } },
           select: { id: true },
         }),
       ]);
@@ -323,10 +322,13 @@ export class BillService {
   /** Bill numbers are the vendors' own, so they identify a bill only together with its vendor. */
   async getByNumber(orgId: string, vendorId: string, billNumber: string) {
     await refreshAutomaticStatuses(orgId);
-    const bill = await db.purBill.findUnique({
-      where: { orgId_vendorId_billNumber: { orgId, vendorId, billNumber } },
+    const bills = await db.purBill.findMany({
+      where: { orgId, vendorId, billNumber },
       include: billInclude,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
+    // Cancelled bills may have had the same number before.
+    const bill = bills.find((candidate) => candidate.status !== 'CANCELLED') ?? bills[0];
     if (!bill) throw new DomainError('Bill not found', 'NOT_FOUND');
     return bill;
   }

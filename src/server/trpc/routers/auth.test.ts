@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { mockRegister, mockRecoverOwner, mockRotateOwnerRecoveryCode, mockLogin, mockRefreshTokens, mockChangePassword, mockLogout, mockLogoutAll } =
   vi.hoisted(() => ({
@@ -73,6 +73,7 @@ describe('auth router', () => {
     vi.clearAllMocks();
     resetRateLimitsForTests();
   });
+  afterEach(() => vi.unstubAllEnvs());
 
   it('returns only the public login result and writes the refresh token to an HttpOnly cookie', async () => {
     mockLogin.mockResolvedValue(session);
@@ -127,6 +128,41 @@ describe('auth router', () => {
     expect(ctx.responseHeaders?.get('set-cookie')).toContain(
       'sapsucks-refresh=opaque-refresh-token'
     );
+  });
+
+  it('limits wrong invite codes per client, which never hold up a valid one', async () => {
+    vi.stubEnv('REGISTRATION_MODE', 'invite');
+    const attempt = (email: string, inviteCode = 'guess') => createCaller(context()).auth.register({
+      email,
+      password: 'StrongPassword123!',
+      name: 'Test User',
+      orgName: 'Test Org',
+      inviteCode,
+    });
+    mockRegister.mockRejectedValue(new AuthError('This invite code cannot be used.', 'INVALID_INVITE'));
+    for (let failure = 0; failure < 10; failure += 1) {
+      await expect(attempt(`guess-${failure}@example.com`)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'This invite code cannot be used.',
+      });
+    }
+    // A new address for every guess does not help.
+    await expect(attempt('another@example.com')).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+
+    mockRegister.mockResolvedValue({ ...session, recoveryCode: 'recovery-code' });
+    await expect(attempt('test@example.com', ' valid-code ')).resolves.toMatchObject({ recoveryCode: 'recovery-code' });
+    expect(mockRegister).toHaveBeenLastCalledWith(expect.objectContaining({ inviteCode: 'valid-code' }));
+  });
+
+  it('limits sign-ups per address while anyone can sign up', async () => {
+    mockRegister.mockRejectedValue(new AuthError('Email already registered', 'EMAIL_EXISTS'));
+    const attempt = () => createCaller(context()).auth.register({
+      email: 'test@example.com', password: 'StrongPassword123!', name: 'Test User', orgName: 'Test Org',
+    });
+    for (let failure = 0; failure < 5; failure += 1) {
+      await expect(attempt()).rejects.toMatchObject({ code: 'CONFLICT' });
+    }
+    await expect(attempt()).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
   });
 
   it('rejects a long password that lacks the required character classes', async () => {

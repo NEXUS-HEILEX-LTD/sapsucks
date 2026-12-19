@@ -17,7 +17,7 @@ function request(path: string, headers: Record<string, string> = {}): NextReques
   return new NextRequest(`http://localhost:8877${path}`, { headers });
 }
 
-describe('X-Request-Id on API responses', () => {
+describe('API routes', () => {
   let logged: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
@@ -26,7 +26,10 @@ describe('X-Request-Id on API responses', () => {
     logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.spyOn(console, 'info').mockImplementation(() => undefined);
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
 
   it.each([
     ['/api/health', health],
@@ -50,6 +53,15 @@ describe('X-Request-Id on API responses', () => {
     const requestId = response.headers.get('x-request-id');
     expect(requestId).toMatch(UUID);
     expect(JSON.parse(String(logged.mock.calls[0][0]))).toMatchObject({ event: 'readiness.failed', requestId });
+  });
+
+  it('is not ready while a setting is invalid', async () => {
+    vi.stubEnv('REGISTRATION_MODE', 'sometimes');
+
+    const response = await ready(request('/api/ready'));
+
+    expect(response.status).toBe(503);
+    expect(String(logged.mock.calls[0][0])).toContain('REGISTRATION_MODE must be open, invite or closed');
   });
 
   it('names a request that crashed in the header, the body and the log', async () => {

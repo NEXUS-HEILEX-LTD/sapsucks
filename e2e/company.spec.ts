@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { signUpPath } from './invite';
 
 /**
  * One company's first day, through the real UI: sign up, buy stock, sell some of it, get paid, read
@@ -72,7 +73,7 @@ test('a company signs up, trades, reports and recovers its account', async ({ pa
   await test.step('sign up and save the recovery code', async () => {
     await page.goto('/');
     await shot(page, '01-landing');
-    await page.goto('/register');
+    await page.goto(signUpPath(0));
     await page.locator('input[autocomplete="name"]').fill(owner.name);
     await page.locator('input[autocomplete="email"]').fill(owner.email);
     await page.locator('input[autocomplete="organization"]').fill('Brightline Supply');

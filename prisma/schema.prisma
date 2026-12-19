@@ -31,6 +31,7 @@ model Organization {
   // Relations
   users            User[]
   auditLogs        AuditLog[]
+  invite           RegistrationInvite?
   // Sales
   customers        SalesCustomer[]
   quotes           SalesQuote[]
@@ -58,6 +59,22 @@ model Organization {
   sequences        DocumentSequence[]
 
   @@map("organizations")
+}
+
+/// A single-use code that lets someone create an organization while sign-up is by invitation. Only
+/// its digest is stored, and the organization created with it marks it as used.
+model RegistrationInvite {
+  id        String   @id @default(cuid())
+  codeHash  String   @unique @map("code_hash")
+  /// When set, only someone registering with this address can use the code.
+  email     String?
+  expiresAt DateTime @map("expires_at")
+  orgId     String?  @unique @map("org_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  org Organization? @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@map("registration_invites")
 }
 
 model User {

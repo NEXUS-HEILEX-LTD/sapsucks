@@ -2,7 +2,8 @@ import { defineConfig, devices } from '@playwright/test';
 
 /**
  * Browser tests drive a running production build: start the stack first (see docs/PRODUCTION.md),
- * then run `pnpm test:browser`. E2E_BASE_URL points them at another address.
+ * then run `pnpm test:browser`. E2E_BASE_URL points them at another address. While sign-up is by
+ * invitation, the tests need invite codes (see e2e/invite.ts).
  */
 export default defineConfig({
   testDir: './e2e',

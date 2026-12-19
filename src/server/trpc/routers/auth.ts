@@ -7,6 +7,7 @@ import {
 } from '@/core/auth/cookies';
 import { normalizeEmail } from '@/core/auth/email';
 import { isKnownDevice, rememberDevice } from '@/core/auth/known-device';
+import { registrationMode } from '@/core/auth/registration-mode';
 import {
   AuthService,
   AuthError,
@@ -41,6 +42,7 @@ const authService = new AuthService();
 
 const LOGIN_POLICY: RateLimitPolicy = { limit: 10, windowMs: 15 * 60_000 };
 const REGISTER_POLICY: RateLimitPolicy = { limit: 5, windowMs: 60 * 60_000 };
+const INVITE_POLICY: RateLimitPolicy = { limit: 10, windowMs: 15 * 60_000 };
 const REFRESH_POLICY: RateLimitPolicy = { limit: 30, windowMs: 5 * 60_000 };
 const OWNER_RECOVERY_POLICY: RateLimitPolicy = {
   limit: 5,
@@ -92,6 +94,10 @@ function authError(error: AuthError, registration = false): TRPCError {
     return new TRPCError({ code: 'CONFLICT', message: error.message });
   }
 
+  if (error.code === 'INVALID_INVITE' || error.code === 'REGISTRATION_CLOSED') {
+    return new TRPCError({ code: 'FORBIDDEN', message: error.message });
+  }
+
   if (
     error.code === 'INVALID_CURRENT_PASSWORD' ||
     error.code === 'PASSWORD_REUSE' ||
@@ -127,15 +133,18 @@ export const authRouter = createTRPCRouter({
           .trim()
           .min(1, 'Organization name is required')
           .max(120),
+        inviteCode: z.string().trim().max(128).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
-      enforceRateLimit(
-        ctx,
-        'register',
-        REGISTER_POLICY,
-        normalizeEmail(input.email)
-      );
+      if (registrationMode() === 'open') {
+        enforceRateLimit(
+          ctx,
+          'register',
+          REGISTER_POLICY,
+          normalizeEmail(input.email)
+        );
+      }
       try {
         const registration = await authService.register(input);
         setSessionCookie(ctx, registration);
@@ -144,8 +153,13 @@ export const authRouter = createTRPCRouter({
           recoveryCode: registration.recoveryCode,
         };
       } catch (error) {
-        if (error instanceof AuthError) throw authError(error, true);
-        throw error;
+        if (!(error instanceof AuthError)) throw error;
+        // Wrong codes are counted per client, because whoever tries codes can make up an address
+        // for each. Like wrong recovery codes, they never hold up a valid one.
+        if (error.code === 'INVALID_INVITE') {
+          enforceRateLimit(ctx, 'register-invite', INVITE_POLICY);
+        }
+        throw authError(error, true);
       }
     }),
 

@@ -20,15 +20,19 @@ import {
   hashOwnerRecoveryCode,
   verifyOwnerRecoveryCode,
 } from './recovery-code';
+import { usableInvite } from './registration-invite';
+import { registrationMode } from './registration-mode';
 
 export type AuthErrorCode =
   | 'EMAIL_EXISTS'
   | 'INVALID_CREDENTIALS'
+  | 'INVALID_INVITE'
   | 'INVALID_REFRESH_TOKEN'
   | 'INVALID_RECOVERY_CODE'
   | 'INVALID_CURRENT_PASSWORD'
   | 'OWNER_RECOVERY_UNAVAILABLE'
   | 'PASSWORD_REUSE'
+  | 'REGISTRATION_CLOSED'
   | 'WEAK_PASSWORD';
 
 export class AuthError extends Error {
@@ -46,6 +50,8 @@ interface RegisterInput {
   password: string;
   name: string;
   orgName: string;
+  /** Required while sign-up is by invitation, ignored while it is open. */
+  inviteCode?: string;
 }
 
 interface LoginInput {
@@ -173,6 +179,14 @@ function toAuthUser(user: {
   };
 }
 
+/** One answer for a wrong, used or expired code and for one meant for another address. */
+function invalidInvite(): AuthError {
+  return new AuthError(
+    'This invite code cannot be used. It may be mistyped, already used, expired, or meant for another email address. Ask the person who gave it to you for a new one.',
+    'INVALID_INVITE'
+  );
+}
+
 function isUniqueConstraintError(error: unknown): boolean {
   return (
     typeof error === 'object' &&
@@ -185,8 +199,23 @@ function isUniqueConstraintError(error: unknown): boolean {
 export class AuthService {
   async register(input: RegisterInput): Promise<AuthRegistrationResult> {
     validateAuthConfiguration();
+    const mode = registrationMode();
+    if (mode === 'closed') {
+      throw new AuthError(
+        'New organizations cannot be created here. If yours already uses this site, ask its administrator to add you as a user.',
+        'REGISTRATION_CLOSED'
+      );
+    }
     assertStrongPassword(input.password);
     const email = normalizeEmail(input.email);
+
+    // Checked before the address, so that only someone with a valid code can learn whether it is
+    // registered.
+    const invite = mode === 'invite' ? usableInvite(input.inviteCode ?? '', email) : null;
+    if (invite && !(await db.registrationInvite.findFirst({ where: invite, select: { id: true } }))) {
+      throw invalidInvite();
+    }
+
     const existingUser = await db.user.findUnique({ where: { email } });
 
     if (existingUser) {
@@ -209,6 +238,16 @@ export class AuthService {
             ownerRecoveryCodeRotatedAt: recoveryCodeCreatedAt,
           },
         });
+
+        // Two people may have passed the check above with the same code. The second one waits here
+        // for the first, then finds the code used, and nothing of theirs is saved.
+        if (invite) {
+          const used = await tx.registrationInvite.updateMany({
+            where: invite,
+            data: { orgId: org.id },
+          });
+          if (used.count !== 1) throw invalidInvite();
+        }
 
         await tx.finAccount.createMany({
           data: SYSTEM_ACCOUNTS.map((account) => ({

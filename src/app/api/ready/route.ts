@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { validateAuthConfiguration } from '@/core/auth/jwt';
+import { registrationMode } from '@/core/auth/registration-mode';
 import { log } from '@/core/logging/logger';
 import { REQUEST_ID_HEADER, requestIdFor } from '@/core/logging/request-id';
 import { db } from '@/shared/db/client';
@@ -12,6 +13,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
   try {
     validateAuthConfiguration();
+    registrationMode(); // Throws when REGISTRATION_MODE has an invalid value.
     await db.user.findFirst({ select: { id: true } });
 
     return NextResponse.json({ status: 'ready' }, { headers });

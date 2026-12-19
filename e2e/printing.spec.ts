@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
+import { signUpPath } from './invite';
 
 /**
  * Only a browser decides where the pages of a printed document break. This prints a long quote of a
@@ -16,7 +17,7 @@ test('a company enters its details and prints a long quote', async ({ page, cont
   const problems: string[] = [];
   context.on('weberror', (error) => problems.push(error.error().message));
 
-  await page.goto('/register');
+  await page.goto(signUpPath(1));
   await page.locator('input[autocomplete="name"]').fill('Robin Owner');
   await page.locator('input[autocomplete="email"]').fill(`robin-${run}@example.com`);
   await page.locator('input[autocomplete="organization"]').fill('Brightline Printing');

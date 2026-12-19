@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '@/shared/db/client';
 import { hashRefreshToken, verifyAccessToken } from './jwt';
 import { AuthService } from './service';
@@ -11,6 +11,7 @@ import {
   passwordStrengthError,
   verifyPassword,
 } from './password';
+import { hashInviteCode } from './registration-invite';
 
 vi.mock('@/shared/db/client', () => ({
   db: {
@@ -34,6 +35,7 @@ vi.mock('@/shared/db/client', () => ({
       updateMany: vi.fn(),
     },
     auditLog: { create: vi.fn() },
+    registrationInvite: { findFirst: vi.fn(), updateMany: vi.fn() },
   },
 }));
 
@@ -137,6 +139,91 @@ describe('AuthService', () => {
         orgName: 'Example Org',
       })
     ).rejects.toMatchObject({ code: 'EMAIL_EXISTS' });
+  });
+
+  describe('registration by invitation', () => {
+    const registration = {
+      email: ' Owner@example.com',
+      password: strongPassword,
+      name: user.name,
+      orgName: 'Example Org',
+      inviteCode: 'invite-code',
+    };
+
+    beforeEach(() => {
+      vi.stubEnv('REGISTRATION_MODE', 'invite');
+      vi.mocked(db.user.findUnique).mockResolvedValue(null);
+      vi.mocked(db.organization.create).mockResolvedValue({ id: 'org-1' } as any);
+      vi.mocked(db.user.create).mockResolvedValue(user as any);
+      vi.mocked(db.registrationInvite.findFirst).mockResolvedValue({ id: 'invite-1' } as any);
+      vi.mocked(db.registrationInvite.updateMany).mockResolvedValue({ count: 1 });
+    });
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('uses up the code for the new organization', async () => {
+      await service.register(registration);
+
+      expect(db.registrationInvite.updateMany).toHaveBeenCalledWith({
+        where: {
+          codeHash: hashInviteCode('invite-code'),
+          orgId: null,
+          expiresAt: { gt: expect.any(Date) },
+          OR: [{ email: null }, { email: 'owner@example.com' }],
+        },
+        data: { orgId: 'org-1' },
+      });
+    });
+
+    it('answers the same without a valid code whether or not the address is registered', async () => {
+      vi.mocked(db.registrationInvite.findFirst).mockResolvedValue(null);
+      const refusals: unknown[] = [];
+      for (const existing of [null, user]) {
+        vi.mocked(db.user.findUnique).mockResolvedValue(existing as any);
+        refusals.push(await service.register(registration).catch((error) => [error.code, error.message]));
+      }
+      refusals.push(await service.register({ ...registration, inviteCode: undefined }).catch((error) => [error.code, error.message]));
+
+      expect(refusals[0]).toEqual(['INVALID_INVITE', expect.stringContaining('This invite code cannot be used')]);
+      expect(refusals[1]).toEqual(refusals[0]);
+      expect(refusals[2]).toEqual(refusals[0]);
+      // The address was not even looked up, so the time taken is the same too.
+      expect(db.user.findUnique).not.toHaveBeenCalled();
+      expect(hashPassword).not.toHaveBeenCalled();
+    });
+
+    it('creates nothing when someone else used the code first', async () => {
+      vi.mocked(db.registrationInvite.updateMany).mockResolvedValue({ count: 0 });
+
+      await expect(service.register(registration)).rejects.toMatchObject({ code: 'INVALID_INVITE' });
+      expect(db.user.create).not.toHaveBeenCalled();
+    });
+
+    it('ignores codes while sign-up is open', async () => {
+      vi.stubEnv('REGISTRATION_MODE', 'open');
+
+      await service.register(registration);
+
+      expect(db.registrationInvite.findFirst).not.toHaveBeenCalled();
+      expect(db.registrationInvite.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('refuses everyone, even with a code, while sign-up is closed', async () => {
+      vi.stubEnv('REGISTRATION_MODE', 'closed');
+
+      await expect(service.register(registration)).rejects.toMatchObject({
+        code: 'REGISTRATION_CLOSED',
+        message: expect.stringContaining('ask its administrator to add you'),
+      });
+      expect(db.registrationInvite.findFirst).not.toHaveBeenCalled();
+      expect(db.user.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('fails when the setting is invalid', async () => {
+      vi.stubEnv('REGISTRATION_MODE', 'anyone');
+
+      await expect(service.register(registration)).rejects.toThrow('REGISTRATION_MODE must be');
+      expect(db.$transaction).not.toHaveBeenCalled();
+    });
   });
 
   it('creates only a refresh-token hash and ties the access token to its family', async () => {

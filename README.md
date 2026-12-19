@@ -44,14 +44,15 @@ pnpm db:seed
 pnpm dev
 ```
 
-Create production organizations through `/register`. The initial owner receives
-a 256-bit recovery code exactly once after registration. Save it in a password
-manager or secure offline location before continuing; SAPSucks stores only its
-cryptographic digest and cannot retrieve it. The `/recover-account` flow can
-reset a sole active owner's password without an email provider, revokes every
-existing session, and replaces the consumed code. A signed-in owner can also
-establish or replace the code from the Change password / Account security page
-after confirming the current password.
+Create production organizations through `/register`, with an invite code from
+`pnpm invite:create` ([docs/PRODUCTION.md](docs/PRODUCTION.md) explains who can
+sign up). The initial owner receives a 256-bit recovery code exactly once after
+registration. Save it in a password manager or secure offline location before
+continuing; SAPSucks stores only its cryptographic digest and cannot retrieve
+it. The `/recover-account` flow can reset a sole active owner's password without
+an email provider, revokes every existing session, and replaces the consumed
+code. A signed-in owner can also establish or replace the code from the Change
+password / Account security page after confirming the current password.
 
 ### Docker
 
@@ -63,6 +64,9 @@ echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env
 echo "JWT_SECRET=$(openssl rand -base64 48)" >> .env
 
 docker compose up -d --build
+
+# Prints an invite code for creating the first organization at /register
+docker compose run --rm migrate pnpm invite:create
 ```
 
 The app listens on port 8877. Production sign-in only works over HTTPS, so put an

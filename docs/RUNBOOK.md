@@ -30,6 +30,17 @@ no user (`EXPIRE` or `MARK_OVERDUE`, with the old status). A tenant that nobody
 opens keeps its old statuses until the next read; AR/AP aging uses due dates and
 is not affected.
 
+## Operator commands
+
+Run these from the migration image, for example
+`docker compose run --rm migrate pnpm invite:create`, or from a checkout with the
+same environment.
+
+- `pnpm invite:create [--email address] [--days 14]` creates a single-use code
+  for a new organization while `REGISTRATION_MODE` is `invite`. A wrong, used or
+  expired code and one meant for another address all get the same answer. When
+  someone reports that their code does not work, create a new one.
+
 ## Triage
 
 1. Record the deployment version, first failure time, request IDs, affected

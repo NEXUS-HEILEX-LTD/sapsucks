@@ -1,4 +1,8 @@
 import Link from 'next/link';
+import { registrationMode, type RegistrationMode } from '@/core/auth/registration-mode';
+
+// REGISTRATION_MODE is read for every request; the build does not know it.
+export const dynamic = 'force-dynamic';
 
 const capabilities = [
   ['Sales', 'Move from customer and quote to order, invoice, and payment without losing context.'],
@@ -7,7 +11,33 @@ const capabilities = [
   ['Finance', 'Run the ledger, receivables, payables, cash activity, and financial reporting together.'],
 ];
 
+/** The closing section only asks visitors to do what the site lets them do. */
+const closing: Record<RegistrationMode, { title: string; text: string; href: string; action: string }> = {
+  open: {
+    title: 'Ready for a calmer way to run operations?',
+    text: 'Create an organization, invite the team, and bring every core workflow into one accountable workspace.',
+    href: '/register',
+    action: 'Start your workspace',
+  },
+  invite: {
+    title: 'Have an invite code?',
+    text: 'Create your organization with it, add the team, and bring every core workflow into one accountable workspace.',
+    href: '/register',
+    action: 'Use your invite code',
+  },
+  closed: {
+    title: 'Already part of the team?',
+    text: 'New organizations cannot be created here right now. If yours uses this site, ask its administrator to add you.',
+    href: '/login',
+    action: 'Sign in',
+  },
+};
+
+const heroPrimary = 'rounded-xl bg-indigo-500 px-6 py-3.5 text-sm font-bold text-white shadow-xl shadow-indigo-950/40 transition hover:bg-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300';
+const heroSecondary = 'rounded-xl border border-white/15 bg-white/5 px-6 py-3.5 text-sm font-bold text-white transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300';
+
 export default function HomePage() {
+  const mode = registrationMode();
   return (
     <div className="min-h-screen overflow-hidden bg-slate-950 text-white">
       <a href="#main" className="sr-only z-50 rounded bg-white px-4 py-2 text-slate-950 focus:not-sr-only focus:fixed focus:left-4 focus:top-4">Skip to content</a>
@@ -19,7 +49,9 @@ export default function HomePage() {
           </Link>
           <div className="flex items-center gap-2">
             <Link href="/login" className="rounded-xl px-4 py-2 text-sm font-semibold text-slate-300 transition hover:bg-white/5 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300">Sign in</Link>
-            <Link href="/register" className="rounded-xl bg-white px-4 py-2 text-sm font-bold text-slate-950 shadow-sm transition hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300">Start free</Link>
+            {mode === 'closed' ? null : (
+              <Link href="/register" className="rounded-xl bg-white px-4 py-2 text-sm font-bold text-slate-950 shadow-sm transition hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300">{mode === 'invite' ? 'Use an invite' : 'Start free'}</Link>
+            )}
           </div>
         </nav>
       </header>
@@ -35,8 +67,9 @@ export default function HomePage() {
               </h1>
               <p className="mt-7 max-w-2xl text-lg leading-8 text-slate-300 sm:text-xl">Sales, inventory, purchasing, and finance share one reliable source of truth—without an enterprise price tag or a year-long rollout.</p>
               <div className="mt-9 flex flex-wrap gap-3">
-                <Link href="/register" className="rounded-xl bg-indigo-500 px-6 py-3.5 text-sm font-bold text-white shadow-xl shadow-indigo-950/40 transition hover:bg-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300">Create your workspace</Link>
-                <Link href="/login" className="rounded-xl border border-white/15 bg-white/5 px-6 py-3.5 text-sm font-bold text-white transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300">Open dashboard</Link>
+                {mode === 'open' ? <Link href="/register" className={heroPrimary}>Create your workspace</Link> : null}
+                <Link href="/login" className={mode === 'open' ? heroSecondary : heroPrimary}>Open dashboard</Link>
+                {mode === 'invite' ? <Link href="/register" className={heroSecondary}>Use an invite code</Link> : null}
               </div>
               <p className="mt-5 text-xs font-medium text-slate-500">AGPL licensed · PostgreSQL backed · Built for growing teams</p>
             </div>
@@ -80,9 +113,9 @@ export default function HomePage() {
         </section>
 
         <section className="mx-auto max-w-7xl px-4 py-20 text-center sm:px-6 lg:px-8">
-          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">Ready for a calmer way to run operations?</h2>
-          <p className="mx-auto mt-4 max-w-xl leading-7 text-slate-400">Create an organization, invite the team, and bring every core workflow into one accountable workspace.</p>
-          <Link href="/register" className="mt-8 inline-flex rounded-xl bg-white px-6 py-3.5 text-sm font-bold text-slate-950 transition hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300">Start your workspace</Link>
+          <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">{closing[mode].title}</h2>
+          <p className="mx-auto mt-4 max-w-xl leading-7 text-slate-400">{closing[mode].text}</p>
+          <Link href={closing[mode].href} className="mt-8 inline-flex rounded-xl bg-white px-6 py-3.5 text-sm font-bold text-slate-950 transition hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300">{closing[mode].action}</Link>
         </section>
       </main>
 

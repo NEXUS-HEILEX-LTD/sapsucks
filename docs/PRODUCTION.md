@@ -40,6 +40,30 @@ code always works, so this only holds up people on a new device. Limit requests
 at the proxy as well: each sign-in attempt takes its own request and keeps the
 server busy for about a quarter of a second, whether or not the account exists.
 
+## Who can create an organization
+
+`REGISTRATION_MODE` decides who can use `/register`:
+
+- `invite`, the default in production: people who have an invite code;
+- `open`, the default everywhere else: anyone who can reach the site;
+- `closed`: nobody.
+
+With any other value the readiness check fails and nobody can sign up.
+
+Create a code for every new organization, including the first one. The migration
+image contains the command, because the application image has no package manager:
+
+```sh
+pnpm invite:create --email owner@example.com --days 14
+docker compose run --rm migrate pnpm invite:create --email owner@example.com
+```
+
+Each code creates one organization and expires, after 14 days unless `--days`
+says otherwise. With `--email`, only someone who registers with that address can
+use it. The code is printed once and only its digest is stored, so send it to
+the new owner through a private channel. If `APP_URL` holds the address of the
+site, the command also prints a link that fills in the code.
+
 ## Owner credential recovery
 
 - Onboard production organizations through `/register`. The newly registered

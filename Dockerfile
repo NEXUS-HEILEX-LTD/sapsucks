@@ -25,10 +25,14 @@ RUN mkdir -p public
 RUN DATABASE_URL=postgresql://build:build@localhost:5432/build pnpm db:generate
 RUN pnpm build
 
-# Run this target once as a deployment job before starting the application.
+# Run this target once as a deployment job before starting the application. It also runs the
+# operator commands, such as "pnpm invite:create": the application image has no package manager.
 FROM dependencies AS migration
 ENV NODE_ENV=production
 COPY prisma ./prisma
+RUN DATABASE_URL=postgresql://build:build@localhost:5432/build pnpm db:generate
+COPY tsconfig.json ./
+COPY src ./src
 CMD ["pnpm", "db:migrate:deploy"]
 
 FROM ${NODE_IMAGE} AS runner

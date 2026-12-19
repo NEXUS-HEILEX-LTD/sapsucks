@@ -22,6 +22,7 @@
     "db:migrate:deploy": "prisma migrate deploy",
     "db:studio": "prisma studio",
     "db:seed": "tsx prisma/seed.ts",
+    "invite:create": "tsx src/cli/main.ts invite:create",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:run": "vitest run",

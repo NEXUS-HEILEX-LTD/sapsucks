@@ -572,7 +572,7 @@ export const resourceConfigs = {
     columns: [
       { key: 'date', label: 'Date', format: 'date' },
       { key: 'type', label: 'Type', format: 'status' },
-      { key: 'method', label: 'Method' },
+      { key: 'method', label: 'Method', format: 'code' },
       { key: 'reference', label: 'Reference' },
       { key: 'amount', label: 'Amount', format: 'money', align: 'right' },
     ],
@@ -639,6 +639,7 @@ export const resourceConfigs = {
     eyebrow: 'Administration',
     title: 'Audit log',
     noun: 'audit event',
+    plural: 'audit events',
     description: 'Review who changed business records and when each change occurred.',
     listProcedure: 'admin.audit.list',
     paginated: true,
@@ -648,8 +649,8 @@ export const resourceConfigs = {
     columns: [
       { key: 'timestamp', label: 'Time', format: 'datetime' },
       { key: 'user.name', label: 'Actor', secondaryKey: 'user.email' },
-      { key: 'action', label: 'Action', format: 'status' },
-      { key: 'entityType', label: 'Record type' },
+      { key: 'action', label: 'Action', format: 'action' },
+      { key: 'entityType', label: 'Record type', format: 'code' },
       { key: 'entityId', label: 'Record ID' },
     ],
     emptyDescription: 'Changes to protected business records will appear here.',

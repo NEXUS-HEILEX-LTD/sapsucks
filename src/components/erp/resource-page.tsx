@@ -8,7 +8,7 @@ import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { hasPermission } from '@/core/permissions';
-import type { ColumnConfig, FieldConfig, LineConfig, ResourceConfig, RowActionConfig } from './types';
+import type { FieldConfig, LineConfig, ResourceConfig, RowActionConfig } from './types';
 import {
   DataTable,
   EmptyState,
@@ -20,6 +20,7 @@ import {
   StatusBadge,
 } from './page-primitives';
 import { LookupSelect, type LookupRow } from './lookup-select';
+import { lineFigures, recordDetails } from './record-details';
 import {
   lineValuesFor,
   openLineValues,
@@ -27,7 +28,7 @@ import {
   purchaseOrderLineLabel,
   sortedOrderLines,
 } from './purchase-order-lines';
-import { calendarDate, formatDate, formatMoney, humanize, normalizeRows, resolvePath, totalPages, totalRows, valueAt } from './utils';
+import { calendarDate, formatMoney, normalizeRows, resolvePath, totalPages, totalRows, valueAt } from './utils';
 
 type FieldValue = string | number | boolean;
 type FormValues = Record<string, FieldValue>;
@@ -643,16 +644,6 @@ function PrintLink({ href, className }: { href: string; className: string }) {
   return <Link href={href} target="_blank" prefetch={false} className={className}>Print</Link>;
 }
 
-/**
- * Calendar dates (shown in a 'date' column, or named like dueDate) are shown as their day; other
- * dates are instants, shown with their time in the organization's time zone.
- */
-function detailDate(key: string, value: unknown, columns: ColumnConfig[]): string {
-  const calendar = columns.some((column) => column.key === key && column.format === 'date') ||
-    (key.toLowerCase().includes('date') && !key.endsWith('At'));
-  return formatDate(value, !calendar);
-}
-
 function DetailPanel({
   config,
   row,
@@ -679,11 +670,6 @@ function DetailPanel({
   const canEditRow = Boolean(onEdit) &&
     (!detailProcedure || Boolean(details.data)) &&
     (!config.editable || config.editable(resolvedRow));
-  // Dates arrive as Date objects; other objects (related records) are not listed.
-  const entries = Object.entries(resolvedRow).filter(([key, value]) =>
-    !['id', 'orgId', 'passwordHash', 'lines'].includes(key) && (typeof value !== 'object' || value instanceof Date),
-  );
-
   return (
     <div className="fixed inset-0 z-[60] flex justify-end" role="dialog" aria-modal="true" aria-labelledby="detail-title">
       <button type="button" className="absolute inset-0 bg-slate-950/45 backdrop-blur-sm" onClick={onClose} aria-label="Close details" />
@@ -706,16 +692,10 @@ function DetailPanel({
           ) : null}
         </div>
         <dl className="divide-y divide-slate-100 px-5 sm:px-7">
-          {entries.map(([key, value]) => (
-            <div key={key} className="grid grid-cols-[9rem_1fr] gap-4 py-4">
-              <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">{humanize(key)}</dt>
-              <dd className="break-words text-sm text-slate-900">
-                {key.toLowerCase().includes('status') ? <StatusBadge value={value} />
-                  : value instanceof Date || key.toLowerCase().includes('date') || key.endsWith('At') ? detailDate(key, value, config.columns)
-                    : key.toLowerCase().includes('amount') || ['total', 'subtotal', 'cost', 'balance', 'paidAmount'].includes(key) ? formatMoney(value, currency)
-                      : typeof value === 'boolean' ? (value ? 'Yes' : 'No')
-                        : String(value ?? '—')}
-              </dd>
+          {recordDetails(resolvedRow, currency, config.columns).map(({ label, text, status }) => (
+            <div key={label} className="grid grid-cols-[9rem_1fr] gap-4 py-4">
+              <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</dt>
+              <dd className="whitespace-pre-line break-words text-sm text-slate-900">{status ? <StatusBadge value={text} /> : text}</dd>
             </div>
           ))}
         </dl>
@@ -728,9 +708,8 @@ function DetailPanel({
               {resolvedRow.lines.map((line: Record<string, any>, index: number) => (
                 <div key={String(line.id ?? index)} className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
                   <span className="font-semibold text-slate-950">{String(line.product?.name ?? line.account?.name ?? `Line ${index + 1}`)}</span>
-                  <span className="ml-2">{String(line.quantity ?? '')}</span>
                   {line.total !== undefined ? <span className="float-right font-semibold">{formatMoney(line.total, currency)}</span> : null}
-                  {line.id ? <span className="mt-1 block font-mono text-[10px] text-slate-500">Line ID: {String(line.id)}</span> : null}
+                  <span className="mt-0.5 block">{lineFigures(line, currency)}</span>
                 </div>
               ))}
             </div>
@@ -919,7 +898,7 @@ export function ResourcePage({ config }: { config: ResourceConfig }) {
             ) : null}
           </div>
           <div className="flex items-center justify-between gap-3 text-sm text-slate-500">
-            <span>{query.isLoading ? 'Loading…' : `${total.toLocaleString()} ${total === 1 ? config.noun : config.title.toLowerCase()}`}</span>
+            <span>{query.isLoading ? 'Loading…' : `${total.toLocaleString()} ${total === 1 ? config.noun : config.plural ?? config.title.toLowerCase()}`}</span>
             <button type="button" className="font-semibold text-indigo-700 hover:underline" onClick={() => refresh()} disabled={query.isFetching}>
               {query.isFetching ? 'Refreshing…' : 'Refresh'}
             </button>

@@ -6,6 +6,7 @@ import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { hasPermission } from '@/core/permissions';
+import { describeAction, describeCode } from './labels';
 import { ErrorState, MetricCard, PageHeader, StatusBadge } from './page-primitives';
 import { addDaysIso, calendarDate, endOfCalendarDate, formatDate, formatMoney, formatNumber, normalizeRows, resolvePath, todayIso, valueAt } from './utils';
 
@@ -181,8 +182,8 @@ export function DashboardPage() {
             {activities.map((item, index) => (
               <li key={String(item.id ?? index)} className="flex items-start justify-between gap-4 px-5 py-4">
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-slate-900">{String(item.description ?? item.action ?? 'Record updated')}</p>
-                  <p className="mt-1 truncate text-xs text-slate-500">{String(item.user?.name ?? item.actorName ?? 'System')} · {String(item.entityType ?? item.module ?? 'Workspace')}</p>
+                  <p className="truncate text-sm font-semibold text-slate-900">{describeAction(item.action)}</p>
+                  <p className="mt-1 truncate text-xs text-slate-500">{String(item.user?.name ?? 'System')} · {describeCode(item.entityType)}</p>
                 </div>
                 <time className="shrink-0 text-xs text-slate-500">{formatDate(item.timestamp ?? item.createdAt, true)}</time>
               </li>

@@ -144,7 +144,7 @@ export function StockPage() {
                 { key: 'product.name', label: 'Product' },
                 { key: 'type', label: 'Type', format: 'status' },
                 { key: 'quantity', label: 'Quantity', format: 'quantity', align: 'right' },
-                { key: 'referenceType', label: 'Reference' },
+                { key: 'referenceType', label: 'Reference', format: 'code' },
               ]} rows={movementRows} />}
       </section>
 

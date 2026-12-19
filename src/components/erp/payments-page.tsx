@@ -380,7 +380,7 @@ export function PaymentsPage() {
                 { key: 'date', label: 'Date', format: 'date' },
                 { key: 'type', label: 'Type', format: 'status' },
                 { key: 'partnerName', label: 'Customer / vendor', secondaryKey: 'reference' },
-                { key: 'method', label: 'Method' },
+                { key: 'method', label: 'Method', format: 'code' },
                 { key: 'amount', label: 'Amount', format: 'money', align: 'right' },
                 { key: 'unappliedAmount', label: 'On account', format: 'money', align: 'right' },
                 { key: 'reversedAt', label: 'Reversed', format: 'instantDate' },

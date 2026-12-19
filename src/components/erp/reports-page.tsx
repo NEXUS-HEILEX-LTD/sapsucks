@@ -53,9 +53,9 @@ type ReportRow = Record<string, unknown>;
 export function reportRows(key: ReportDefinition['key'], data: unknown): ReportRow[] {
   if (!data || typeof data !== 'object') return [];
   const value = data as Record<string, any>;
-  const accountRows = (section: string, rows: unknown): ReportRow[] =>
+  const accountRows = (section: string | null, rows: unknown): ReportRow[] =>
     normalizeRows(rows).map((row) => ({
-      section,
+      ...(section ? { section } : {}),
       code: row.code,
       account: row.name,
       type: row.type,
@@ -66,7 +66,7 @@ export function reportRows(key: ReportDefinition['key'], data: unknown): ReportR
 
   switch (key) {
     case 'trialBalance':
-      return accountRows('Trial balance', value.rows);
+      return accountRows(null, value.rows);
     case 'generalLedger':
       return normalizeRows(value.rows).map((row) => ({
         date: row.journal?.date,

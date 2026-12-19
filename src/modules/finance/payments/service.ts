@@ -113,7 +113,12 @@ export function withAllocation<T extends {
 }
 
 /** Customer or vendor names for a page of payments (payments reference them by entityId). */
-async function partnerNames(orgId: string, payments: Array<{ type: PaymentType; entityId: string }>) {
+/** Names a journal after the customer or vendor, and the reference people know the payment by. */
+function paymentDescription(what: string, partner: string | undefined, reference?: string | null) {
+  return [what, partner, reference && `(${reference})`].filter(Boolean).join(' ');
+}
+
+async function partnerNames(client: TransactionClient, orgId: string, payments: Array<{ type: PaymentType; entityId: string }>) {
   const ids = (type: PaymentType) => [
     ...new Set(payments.filter((payment) => payment.type === type).map((payment) => payment.entityId)),
   ];
@@ -121,10 +126,10 @@ async function partnerNames(orgId: string, payments: Array<{ type: PaymentType; 
   const vendorIds = ids('VENDOR_PAYMENT');
   const [customers, vendors] = await Promise.all([
     customerIds.length
-      ? db.salesCustomer.findMany({ where: { orgId, id: { in: customerIds } }, select: { id: true, name: true } })
+      ? client.salesCustomer.findMany({ where: { orgId, id: { in: customerIds } }, select: { id: true, name: true } })
       : Promise.resolve([]),
     vendorIds.length
-      ? db.purVendor.findMany({ where: { orgId, id: { in: vendorIds } }, select: { id: true, name: true } })
+      ? client.purVendor.findMany({ where: { orgId, id: { in: vendorIds } }, select: { id: true, name: true } })
       : Promise.resolve([]),
   ]);
   return new Map([...customers, ...vendors].map((partner) => [partner.id, partner.name]));
@@ -150,7 +155,7 @@ export class PaymentService {
       }),
       db.finPayment.count({ where }),
     ]);
-    const names = await partnerNames(orgId, data);
+    const names = await partnerNames(db, orgId, data);
     return {
       data: data.map((payment) => ({
         ...withAllocation(payment),
@@ -166,7 +171,7 @@ export class PaymentService {
   async getById(orgId: string, id: string) {
     const payment = await db.finPayment.findFirst({ where: { id, orgId }, include: paymentInclude });
     if (!payment) throw new DomainError('Payment not found', 'NOT_FOUND');
-    const names = await partnerNames(orgId, [payment]);
+    const names = await partnerNames(db, orgId, [payment]);
     return { ...withAllocation(payment), partnerName: names.get(payment.entityId) ?? null };
   }
 
@@ -175,7 +180,7 @@ export class PaymentService {
     const applications = input.applications ?? [];
     const applied = validateApplications(amount, applications);
     return db.$transaction(async (tx) => {
-      await assertCustomer(tx, orgId, input.customerId);
+      const customer = await assertCustomer(tx, orgId, input.customerId);
       const accountId = await this.resolveCashAccount(tx, orgId, input.accountId);
       const payment = await tx.finPayment.create({
         data: {
@@ -199,7 +204,7 @@ export class PaymentService {
         orgId,
         createdBy: actorId,
         date: input.date,
-        description: `Customer payment ${input.reference ?? payment.id}`,
+        description: paymentDescription('Payment from', customer.name, input.reference),
         referenceType: 'FIN_PAYMENT',
         referenceId: payment.id,
         lines: [
@@ -229,7 +234,7 @@ export class PaymentService {
     const applications = input.applications ?? [];
     const applied = validateApplications(amount, applications);
     return db.$transaction(async (tx) => {
-      await assertVendor(tx, orgId, input.vendorId);
+      const vendor = await assertVendor(tx, orgId, input.vendorId);
       const accountId = await this.resolveCashAccount(tx, orgId, input.accountId);
       const payment = await tx.finPayment.create({
         data: {
@@ -253,7 +258,7 @@ export class PaymentService {
         orgId,
         createdBy: actorId,
         date: input.date,
-        description: `Vendor payment ${input.reference ?? payment.id}`,
+        description: paymentDescription('Payment to', vendor.name, input.reference),
         referenceType: 'FIN_PAYMENT',
         referenceId: payment.id,
         lines: [
@@ -394,11 +399,12 @@ export class PaymentService {
       const customer = payment.type === 'CUSTOMER_PAYMENT';
       const controlCode = customer ? '1100' : '2000';
       const controlAccountId = (await getAccountsByCode(tx, orgId, [controlCode])).get(controlCode)!.id;
+      const partner = (await partnerNames(tx, orgId, [payment])).get(payment.entityId);
       await postJournal(tx, {
         orgId,
         createdBy: actorId,
         date,
-        description: `Refund of ${customer ? 'customer' : 'vendor'} payment ${payment.reference ?? payment.id}`,
+        description: paymentDescription(customer ? 'Refund to' : 'Refund from', partner, input.reference ?? payment.reference),
         referenceType: 'FIN_PAYMENT_REFUND',
         referenceId: refund.id,
         lines: customer

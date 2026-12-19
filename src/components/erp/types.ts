@@ -61,9 +61,10 @@ export interface ColumnConfig {
   label: string;
   /**
    * 'date' is a calendar date; 'instantDate' is the day of a timestamp in the organization's zone.
-   * 'exactMoney' shows every decimal of amounts that are not rounded to cents.
+   * 'exactMoney' shows every decimal of amounts that are not rounded to cents. 'code' and 'action'
+   * put codes such as BANK_TRANSFER into words.
    */
-  format?: 'text' | 'money' | 'exactMoney' | 'date' | 'instantDate' | 'datetime' | 'status' | 'boolean' | 'quantity' | 'list';
+  format?: 'text' | 'code' | 'action' | 'money' | 'exactMoney' | 'date' | 'instantDate' | 'datetime' | 'status' | 'boolean' | 'quantity' | 'list';
   secondaryKey?: string;
   align?: 'left' | 'right';
 }
@@ -102,6 +103,8 @@ export interface ResourceConfig {
   title: string;
   description: string;
   noun: string;
+  /** The noun for several records, when it isn't the title. */
+  plural?: string;
   listProcedure: string;
   createProcedure?: string;
   updateProcedure?: string;

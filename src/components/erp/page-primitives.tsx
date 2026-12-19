@@ -3,6 +3,7 @@
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { formatDate, formatInstantDate, formatMoney, formatNumber, humanize, valueAt } from './utils';
+import { describeAction, describeCode } from './labels';
 import type { ColumnConfig } from './types';
 
 export function PageHeader({
@@ -118,6 +119,12 @@ function CellValue({ row, column }: { row: Record<string, any>; column: ColumnCo
       break;
     case 'quantity':
       display = formatNumber(value, 4);
+      break;
+    case 'code':
+      display = value ? describeCode(value) : '—';
+      break;
+    case 'action':
+      display = value ? describeAction(value) : '—';
       break;
     case 'date':
       display = formatDate(value);

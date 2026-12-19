@@ -169,7 +169,7 @@ export class AdjustmentService {
         actorId: userId,
         referenceId: adjustment.id,
         referenceType: 'INVENTORY_ADJUSTMENT',
-        description: `Inventory adjustment ${input.reason}`,
+        description: `Stock adjustment (${input.reason.toLowerCase().replaceAll('_', ' ')})`,
         values: valuedDeltas,
       });
       await writeAudit(tx, {

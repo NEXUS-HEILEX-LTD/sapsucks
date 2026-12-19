@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const erp = vi.hoisted(() => ({
   businessDateFor: vi.fn(async () => new Date('2026-11-17T00:00:00.000Z')),
   assertAccounts: vi.fn(),
-  assertCustomer: vi.fn(),
-  assertVendor: vi.fn(),
+  assertCustomer: vi.fn(async () => ({ name: 'Harbor Hotel' })),
+  assertVendor: vi.fn(async () => ({ name: 'Lumen Works' })),
   writeAudit: vi.fn(),
 }));
 const posting = vi.hoisted(() => ({
@@ -23,6 +23,8 @@ const { tx } = vi.hoisted(() => ({
     finApEntry: { update: vi.fn(), updateMany: vi.fn() },
     finJournal: { findFirst: vi.fn() },
     finAccount: { findFirst: vi.fn() },
+    salesCustomer: { findMany: vi.fn(async () => [{ id: 'partner-1', name: 'Harbor Hotel' }]) },
+    purVendor: { findMany: vi.fn(async () => [{ id: 'partner-1', name: 'Lumen Works' }]) },
   },
 }));
 
@@ -80,6 +82,20 @@ describe('PaymentService', () => {
       )
     ).rejects.toThrow('Payment amount cannot have more than 2 decimal places');
     expect(erp.assertCustomer).not.toHaveBeenCalled();
+  });
+
+  it('names the customer or vendor in the journal, not the payment id', async () => {
+    tx.finPayment.create.mockResolvedValue({ id: 'payment-1', date });
+    tx.finPayment.findUniqueOrThrow.mockResolvedValue(paymentRecord('payment-1'));
+    const payment = { amount: 5, method: 'ACH', date };
+
+    await service.createCustomer(orgId, { ...payment, customerId: 'customer-1' }, actorId);
+    await service.createVendor(orgId, { ...payment, vendorId: 'vendor-1', reference: 'CHK-7' }, actorId);
+
+    expect(posting.postJournal.mock.calls.map(([, journal]) => journal.description)).toEqual([
+      'Payment from Harbor Hotel',
+      'Payment to Lumen Works (CHK-7)',
+    ]);
   });
 
   it('matches applications to the payment amount exactly, without float drift', async () => {
@@ -529,6 +545,7 @@ describe('PaymentService', () => {
         data: expect.objectContaining({ orgId, paymentId: 'payment-1', amount: 20, method: 'Check', createdBy: actorId }),
       });
       expect(posting.postJournal).toHaveBeenCalledWith(tx, expect.objectContaining({
+        description: 'Refund to Harbor Hotel (BANK-9)',
         referenceType: 'FIN_PAYMENT_REFUND',
         referenceId: 'refund-1',
         lines: [
@@ -546,6 +563,7 @@ describe('PaymentService', () => {
       await service.refund(orgId, 'payment-1', { amount: 5, method: 'ACH' }, actorId);
 
       expect(posting.postJournal).toHaveBeenCalledWith(tx, expect.objectContaining({
+        description: 'Refund from Lumen Works (BANK-9)',
         lines: [
           { accountId: 'cash', debit: 5, description: 'Prepayment returned' },
           { accountId: 'ap', credit: 5, description: 'Vendor prepayment refunded' },

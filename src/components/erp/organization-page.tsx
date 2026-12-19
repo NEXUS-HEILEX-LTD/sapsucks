@@ -1,25 +1,14 @@
 'use client';
 
-import { FormEvent, useState } from 'react';
+import { FormEvent, useMemo, useState } from 'react';
 import { trpc } from '@/lib/trpc/client';
 import { useAuth } from '@/hooks/useAuth';
 import { hasPermission } from '@/core/permissions';
+import { CompanyDetailsSection, companyDetailsForm, companyDetailsInput } from './company-details';
 import { LookupSelect } from './lookup-select';
 import { ErrorState, PageHeader, PrimaryButton, SecondaryButton } from './page-primitives';
+import { localeOptions, timeZoneOptions } from './regional-options';
 import { resolvePath } from './utils';
-
-const timezones = [
-  'America/Los_Angeles',
-  'America/Denver',
-  'America/Chicago',
-  'America/New_York',
-  'Europe/London',
-  'Europe/Paris',
-  'Asia/Singapore',
-  'Asia/Tokyo',
-  'Australia/Sydney',
-  'UTC',
-];
 
 function settingsForm(data: unknown) {
   const value = (data ?? {}) as Record<string, any>;
@@ -40,6 +29,7 @@ function settingsForm(data: unknown) {
     // record is inactive, so other settings can be saved without clearing them.
     defaultWarehouseId: String(settings.defaultWarehouseId ?? ''),
     defaultPriceListId: String(settings.defaultPriceListId ?? ''),
+    ...companyDetailsForm(settings),
   };
 }
 
@@ -56,7 +46,10 @@ export function OrganizationPage() {
   const canUpdate = hasPermission(user?.permissions ?? [], 'settings.update');
   // Unsaved edits; without any, the form shows the saved settings.
   const [edits, setForm] = useState<SettingsForm | null>(null);
-  const form = edits ?? settingsForm(organization.data);
+  const current = settingsForm(organization.data);
+  const form = edits ?? current;
+  const timeZones = useMemo(() => timeZoneOptions(current.timezone, form.timezone), [current.timezone, form.timezone]);
+  const locales = useMemo(() => localeOptions(current.locale, form.locale), [current.locale, form.locale]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -79,6 +72,7 @@ export function OrganizationPage() {
           invoice: form.invoicePrefix,
           purchaseOrder: form.purchaseOrderPrefix,
         },
+        ...companyDetailsInput(form),
       },
     });
     setSaved(true);
@@ -98,7 +92,8 @@ export function OrganizationPage() {
 
       {organization.error ? <div className="erp-card"><ErrorState message={organization.error.message} onRetry={() => organization.refetch()} /></div> : (
         <form onSubmit={submit} className="grid gap-5 xl:grid-cols-[1fr_22rem]">
-          <fieldset disabled={!canUpdate} className="space-y-5">
+          {/* Typing before the settings have loaded would save the other fields' placeholders. */}
+          <fieldset disabled={!canUpdate || !organization.data} className="space-y-5">
             <section className="erp-card p-5 sm:p-6">
               <div className="border-b border-slate-100 pb-4">
                 <h2 className="font-semibold text-slate-950">Company profile</h2>
@@ -108,11 +103,13 @@ export function OrganizationPage() {
                 <label className="sm:col-span-2"><span className="erp-label">Organization name *</span><input className="erp-input" required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
                 <label><span className="erp-label">Workspace slug</span><input className="erp-input" value={form.slug} onChange={(event) => setForm({ ...form, slug: event.target.value })} /></label>
                 <label><span className="erp-label">Base currency *</span><input className="erp-input uppercase" maxLength={3} required value={form.currency} onChange={(event) => setForm({ ...form, currency: event.target.value.toUpperCase() })} /></label>
-                <label><span className="erp-label">Locale *</span><select className="erp-input" value={form.locale} onChange={(event) => setForm({ ...form, locale: event.target.value })}><option value="en-US">English (United States)</option><option value="en-GB">English (United Kingdom)</option><option value="de-DE">German</option><option value="fr-FR">French</option><option value="ja-JP">Japanese</option></select></label>
-                <label><span className="erp-label">Time zone *</span><select className="erp-input" value={form.timezone} onChange={(event) => setForm({ ...form, timezone: event.target.value })}>{timezones.map((timezone) => <option key={timezone} value={timezone}>{timezone.replaceAll('_', ' ')}</option>)}</select></label>
+                <label><span className="erp-label">Locale *</span><select className="erp-input" value={form.locale} onChange={(event) => setForm({ ...form, locale: event.target.value })}>{locales.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+                <label><span className="erp-label">Time zone *</span><select className="erp-input" value={form.timezone} onChange={(event) => setForm({ ...form, timezone: event.target.value })}>{timeZones.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
                 <label><span className="erp-label">Fiscal year starts</span><select className="erp-input" value={form.fiscalYearStart} onChange={(event) => setForm({ ...form, fiscalYearStart: event.target.value })}>{Array.from({ length: 12 }).map((_, index) => <option key={index + 1} value={String(index + 1)}>{new Intl.DateTimeFormat(undefined, { month: 'long' }).format(new Date(2024, index, 1))}</option>)}</select></label>
               </div>
             </section>
+
+            <CompanyDetailsSection form={form} onChange={(changes) => setForm({ ...form, ...changes })} />
 
             <section className="erp-card p-5 sm:p-6">
               <div className="border-b border-slate-100 pb-4">
@@ -143,7 +140,7 @@ export function OrganizationPage() {
           <aside className="h-fit xl:sticky xl:top-24">
             <section className="erp-card p-5">
               <h2 className="font-semibold text-slate-950">Save settings</h2>
-              <p className="mt-2 text-sm leading-6 text-slate-500">Locale and time zone apply to how amounts and dates are shown and to which day counts as today. Defaults apply to new documents. Existing document numbers are not rewritten.</p>
+              <p className="mt-2 text-sm leading-6 text-slate-500">Locale and time zone apply to how amounts and dates are shown and to which day counts as today. Company details appear on every document you print, including earlier ones. Defaults apply to new documents. Existing document numbers are not rewritten.</p>
               {saved ? <p className="mt-4 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800" role="status">Settings saved successfully.</p> : null}
               {update.error ? <p className="mt-4 rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-800" role="alert">{update.error.message}</p> : null}
               <div className="mt-5 flex gap-2">

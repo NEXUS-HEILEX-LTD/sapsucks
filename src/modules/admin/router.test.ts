@@ -114,6 +114,13 @@ describe('admin organization settings', () => {
     { settings: { unsupportedSetting: true } },
     { settings: { timezone: 'Mars/Olympus_Mons' } },
     { settings: { locale: 'not a locale' } },
+    { settings: { email: 'not an email' } },
+    { settings: { taxId: 'T'.repeat(101) } },
+    { settings: { phone: '5'.repeat(51) } },
+    { settings: { paymentInstructions: 'P'.repeat(2_001) } },
+    { settings: { address: { street: 'S'.repeat(201) } } },
+    { settings: { address: { planet: 'Mars' } } },
+    { settings: { address: '1 Main Street' } },
   ])('rejects invalid or unknown settings input %#', async (input) => {
     await expect(
       createCaller(ownerContext()).organization.update(input as never)
@@ -342,6 +349,77 @@ describe('admin organization settings', () => {
     });
   });
 
+  it('stores trimmed company details, keeping line breaks and leaving out empty parts', async () => {
+    await createCaller(ownerContext()).organization.update({
+      settings: {
+        address: { street: ' 1 Main Street ', city: 'Springfield', state: '', zip: '  ', country: 'US' },
+        taxId: ' US-123 ',
+        email: ' Billing@example.com ',
+        phone: '',
+        paymentInstructions: ' Example Bank\nAccount 42\n',
+      },
+    });
+
+    expect(db.organization.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        settings: {
+          ...currentOrganization.settings,
+          address: { street: '1 Main Street', city: 'Springfield', country: 'US' },
+          taxId: 'US-123',
+          email: 'Billing@example.com',
+          phone: null,
+          paymentInstructions: 'Example Bank\nAccount 42',
+        },
+      }),
+    }));
+  });
+
+  it.each(['', '  ', null])('clears company details sent as %j', async (empty) => {
+    await createCaller(ownerContext()).organization.update({
+      settings: { address: null, taxId: empty, email: empty, phone: empty, paymentInstructions: empty },
+    });
+
+    expect(db.organization.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        settings: {
+          ...currentOrganization.settings,
+          address: null, taxId: null, email: null, phone: null, paymentInstructions: null,
+        },
+      }),
+    }));
+  });
+
+  it('audits changed company details, and an address only when a part of it changed', async () => {
+    const settings = {
+      ...currentOrganization.settings,
+      // PostgreSQL returns stored object keys shortest first, not in the order they were sent.
+      address: { zip: '62701', city: 'Springfield', street: '1 Main Street' },
+      taxId: 'US-123',
+      paymentInstructions: 'Account 42',
+    };
+    const address = { street: '1 Main Street', city: 'Springfield', zip: '62701' };
+    const audited = async (changes: Record<string, unknown>) => {
+      vi.mocked(db.organization.findUniqueOrThrow).mockResolvedValueOnce({ ...currentOrganization, settings } as any);
+      await createCaller(ownerContext()).organization.update({ settings: changes });
+      const { oldValues, newValues } = vi.mocked(db.auditLog.create).mock.lastCall![0].data;
+      return { oldValues, newValues };
+    };
+
+    expect(await audited({ address, taxId: 'US-123', paymentInstructions: 'Account 43' })).toEqual({
+      oldValues: { paymentInstructions: 'Account 42' },
+      newValues: { paymentInstructions: 'Account 43' },
+    });
+    expect(await audited({ address: { ...address, zip: '62702' }, taxId: null })).toEqual({
+      oldValues: { address: settings.address, taxId: 'US-123' },
+      newValues: { address: { ...address, zip: '62702' }, taxId: null },
+    });
+    // An address without any part left is cleared.
+    expect(await audited({ address: { street: ' ', city: '' } })).toEqual({
+      oldValues: { address: settings.address },
+      newValues: { address: null },
+    });
+  });
+
   it('audits a cleared default as a change to null', async () => {
     vi.mocked(db.organization.findUniqueOrThrow).mockResolvedValueOnce({
       name: 'Org', slug: 'org', settings: { defaultWarehouseId: 'warehouse-1' },
@@ -449,6 +527,65 @@ describe('admin organization recovery-field confidentiality', () => {
     );
     const update = vi.mocked(db.organization.update).mock.calls[0][0] as any;
     expect(recoveryKeys(update.select)).toEqual([]);
+  });
+});
+
+describe('company details for printed documents', () => {
+  const createCaller = createCallerFactory(adminRouter);
+
+  function roleContext(role: string, permissions: string[] = []): Context {
+    return {
+      user: { id: 'user-1', email: 'user@example.com', name: 'User', orgId, role, permissions, mustChangePassword: false },
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(db.organization.findUniqueOrThrow).mockResolvedValue({
+      ...currentOrganization,
+      ownerRecoveryCodeHash: 'recovery-digest-that-must-not-leak',
+      settings: {
+        ...currentOrganization.settings,
+        address: { city: 'Springfield', street: '1 Main Street' },
+        taxId: 'US-123',
+        phone: null,
+        paymentInstructions: 'Example Bank\nAccount 42',
+      },
+    } as any);
+  });
+
+  // Each of these roles can read quotes, invoices or purchase orders; only some can read settings.
+  it.each(['OWNER', 'ADMIN', 'SALES_MANAGER', 'SALES_REP', 'WAREHOUSE', 'ACCOUNTANT', 'VIEWER'])(
+    'gives a %s the printed details of their own organization, and no other setting',
+    async (role) => {
+      await expect(createCaller(roleContext(role)).organization.companyDetails()).resolves.toEqual({
+        name: currentOrganization.name,
+        address: { city: 'Springfield', street: '1 Main Street' },
+        taxId: 'US-123',
+        email: null,
+        phone: null,
+        paymentInstructions: 'Example Bank\nAccount 42',
+      });
+      expect(db.organization.findUniqueOrThrow).toHaveBeenCalledWith({
+        where: { id: orgId },
+        select: { name: true, settings: true },
+      });
+    }
+  );
+
+  it('refuses people who can open none of the printed documents', async () => {
+    await expect(
+      createCaller(roleContext('CUSTOM', ['inventory.read', 'sales.customers.read'])).organization.companyDetails()
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(db.organization.findUniqueOrThrow).not.toHaveBeenCalled();
+  });
+
+  it('returns only the name of an organization that has not entered any details', async () => {
+    vi.mocked(db.organization.findUniqueOrThrow).mockResolvedValue({ name: 'New Organization', settings: {} } as any);
+
+    await expect(createCaller(roleContext('OWNER')).organization.companyDetails()).resolves.toEqual({
+      name: 'New Organization', address: null, taxId: null, email: null, phone: null, paymentInstructions: null,
+    });
   });
 });
 

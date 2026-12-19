@@ -1,6 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
-import { createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
+import { anyPermissionProcedure, createTRPCRouter, permissionProcedure } from '@/server/trpc/trpc';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
 import { writeAudit } from '@/shared/db/erp';
@@ -34,6 +35,23 @@ const strongPasswordSchema = z.string().superRefine((password, ctx) => {
   const message = passwordStrengthError(password);
   if (message) ctx.addIssue({ code: 'custom', message });
 });
+// Company details are optional. Empty ones are stored as null.
+const companyText = (maxLength: number) =>
+  z.string().trim().max(maxLength).transform((value) => value || null).nullable().optional();
+const companyAddressSchema = z
+  .object({
+    street: z.string().trim().max(200),
+    city: z.string().trim().max(100),
+    state: z.string().trim().max(100),
+    zip: z.string().trim().max(30),
+    country: z.string().trim().max(100),
+  })
+  .partial()
+  .strict()
+  .transform((address) => {
+    const filled = Object.entries(address).filter(([, part]) => part);
+    return filled.length > 0 ? Object.fromEntries(filled) : null;
+  });
 const settingsSchema = z.object({
   currency: z
     .string()
@@ -56,6 +74,13 @@ const settingsSchema = z.object({
     })
     .strict()
     .optional(),
+  // Printed on quotes, invoices and purchase orders.
+  address: companyAddressSchema.nullable().optional(),
+  taxId: companyText(100),
+  email: companyText(254)
+    .refine((email) => !email || z.email().safeParse(email).success, 'Enter a valid company email address'),
+  phone: companyText(50),
+  paymentInstructions: companyText(2_000),
 }).strict();
 const slugSchema = z
   .string()
@@ -102,6 +127,28 @@ function settingsRecord(settings: Prisma.JsonValue): Record<string, unknown> {
     : {};
 }
 
+/** The optional details settingsSchema accepts about the company. */
+interface CompanyDetails {
+  address: { street?: string; city?: string; state?: string; zip?: string; country?: string } | null;
+  taxId: string | null;
+  email: string | null;
+  phone: string | null;
+  paymentInstructions: string | null;
+}
+
+/** What printed documents show about the organization. */
+function companyDetailsView(organization: { name: string; settings: Prisma.JsonValue }): CompanyDetails & { name: string } {
+  const settings = settingsRecord(organization.settings) as Partial<CompanyDetails>;
+  return {
+    name: organization.name,
+    address: settings.address ?? null,
+    taxId: settings.taxId ?? null,
+    email: settings.email ?? null,
+    phone: settings.phone ?? null,
+    paymentInstructions: settings.paymentInstructions ?? null,
+  };
+}
+
 function isUniqueConstraintError(error: unknown): boolean {
   return (
     typeof error === 'object' &&
@@ -116,6 +163,18 @@ const organizationRouter = createTRPCRouter({
     await db.organization.findUniqueOrThrow({
       where: { id: ctx.user.orgId },
       select: organizationSettingsSelect,
+    })
+  )),
+  // Everyone who can open a printable document needs these, and most roles cannot read settings.
+  companyDetails: anyPermissionProcedure([
+    'settings.read',
+    'sales.quotes.read',
+    'sales.invoices.read',
+    'purchasing.purchase-orders.read',
+  ]).query(async ({ ctx }) => companyDetailsView(
+    await db.organization.findUniqueOrThrow({
+      where: { id: ctx.user.orgId },
+      select: { name: true, settings: true },
     })
   )),
   update: permissionProcedure('settings.update')
@@ -260,8 +319,10 @@ const organizationRouter = createTRPCRouter({
             slug: input.slug ?? existing.slug,
             ...(nextSettings ?? currentSettings),
           };
+          // PostgreSQL returns the keys of stored objects (the address) in its own order, so objects
+          // are compared by content.
           const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])]
-            .filter((key) => JSON.stringify(before[key] ?? null) !== JSON.stringify(after[key] ?? null));
+            .filter((key) => !isDeepStrictEqual(before[key] ?? null, after[key] ?? null));
           const values = (source: Record<string, unknown>) =>
             Object.fromEntries(changed.map((key) => [key, source[key] ?? null])) as Prisma.InputJsonObject;
           await writeAudit(tx, {

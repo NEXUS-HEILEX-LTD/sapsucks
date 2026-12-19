@@ -54,6 +54,90 @@ describe('OrganizationPage', () => {
     }));
   });
 
+  function serveSettings(settings: Record<string, unknown> | undefined) {
+    const result = queryResult(settings && { name: 'Acme', slug: 'acme', settings });
+    trpcCalls.query.mockImplementation((path: string) =>
+      path === 'admin.organization.get' ? result : path === 'auth.preferences' ? preferences : emptyPage);
+  }
+
+  async function savedSettings(container: HTMLElement) {
+    fireEvent.submit(container.querySelector('form')!);
+    await waitFor(() => expect(trpcCalls.mutate).toHaveBeenCalled());
+    return (trpcCalls.mutate.mock.calls[0][1] as { settings: Record<string, unknown> }).settings;
+  }
+
+  const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement | HTMLSelectElement;
+
+  it('shows the saved company details and saves changed and cleared ones', async () => {
+    serveSettings({
+      address: { street: '1 Main Street', city: 'Springfield', country: 'US' },
+      taxId: 'US-123',
+      email: 'billing@example.com',
+      phone: '+1 555 0100',
+      paymentInstructions: 'Example Bank\nAccount 42',
+    });
+    const { container } = render(<OrganizationPage />);
+    expect(['Street', 'City', 'State / region', 'Postal code', 'Country', 'Tax ID', 'Email', 'Phone', 'Payment instructions']
+      .map((label) => field(label).value)).toEqual([
+      '1 Main Street', 'Springfield', '', '', 'US', 'US-123', 'billing@example.com', '+1 555 0100', 'Example Bank\nAccount 42',
+    ]);
+
+    fireEvent.change(field('Postal code'), { target: { value: '62701' } });
+    fireEvent.change(field('Phone'), { target: { value: ' ' } });
+
+    expect(await savedSettings(container)).toMatchObject({
+      address: { street: '1 Main Street', city: 'Springfield', state: '', zip: '62701', country: 'US' },
+      taxId: 'US-123',
+      email: 'billing@example.com',
+      phone: null,
+      paymentInstructions: 'Example Bank\nAccount 42',
+    });
+  });
+
+  it('clears an address once every part of it is empty', async () => {
+    serveSettings({ address: { city: 'Springfield' } });
+    const { container } = render(<OrganizationPage />);
+
+    fireEvent.change(field('City'), { target: { value: '' } });
+
+    expect(await savedSettings(container)).toMatchObject({ address: null, taxId: null, email: null, paymentInstructions: null });
+  });
+
+  it('refuses a company email address the server would refuse', () => {
+    render(<OrganizationPage />);
+    const email = field('Email') as HTMLInputElement;
+    const accepts = (value: string) => {
+      fireEvent.change(email, { target: { value } });
+      return email.checkValidity();
+    };
+
+    expect(accepts('billing@example.com')).toBe(true);
+    expect(accepts('')).toBe(true);
+    expect(accepts('billing')).toBe(false);
+    expect(accepts('billing@example')).toBe(false);
+  });
+
+  // Valid values that the lists do not contain by themselves.
+  it.each([
+    ['Asia/Kolkata', 'en-IN'],
+    ['America/Argentina/Buenos_Aires', 'de-DE-u-co-phonebk'],
+    ['Europe/Lisbon', 'fr'],
+  ])('shows the saved time zone %s and locale %s and saves them unchanged', async (timezone, locale) => {
+    serveSettings({ timezone, locale });
+    const { container } = render(<OrganizationPage />);
+
+    expect(field('Time zone *').value).toBe(timezone);
+    expect(field('Locale *').value).toBe(locale);
+    expect(await savedSettings(container)).toMatchObject({ timezone, locale });
+  });
+
+  it('accepts no input before the settings have loaded', () => {
+    serveSettings(undefined);
+    const { container } = render(<OrganizationPage />);
+
+    expect((container.querySelector('fieldset') as HTMLFieldSetElement).disabled).toBe(true);
+  });
+
   it('drops unsaved edits when reset, even when the saved settings have not changed', async () => {
     render(<OrganizationPage />);
     const name = () => screen.getByLabelText(/Organization name/i) as HTMLInputElement;

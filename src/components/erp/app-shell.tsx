@@ -66,6 +66,7 @@ const navigation: NavGroup[] = [
       { label: 'Payables', href: '/finance/payables', permission: 'finance.payables.read' },
       { label: 'Payments', href: '/finance/payments', permission: 'finance.payments.read' },
       { label: 'Reports', href: '/finance/reports', permission: 'finance.reports.read' },
+      { label: 'Opening balances', href: '/finance/opening-balances', permission: 'finance.opening-balances.read' },
       { label: 'Close the books', href: '/finance/close-books', permission: 'finance.books.read' },
     ],
   },

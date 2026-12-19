@@ -526,7 +526,7 @@ function createRequested(): boolean {
   return typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('new') === '1';
 }
 
-function EditorPanel({
+export function EditorPanel({
   config,
   editing,
   onClose,
@@ -724,7 +724,7 @@ function DetailPanel({
   );
 }
 
-function RowAction({ action, row, onDone, allowed }: { action: RowActionConfig; row: Record<string, any>; onDone: () => void | Promise<void>; allowed: boolean }) {
+export function RowAction({ action, row, onDone, allowed }: { action: RowActionConfig; row: Record<string, any>; onDone: () => void | Promise<void>; allowed: boolean }) {
   const procedure = resolvePath(trpc, action.procedure) as any;
   const [result, setResult] = useState<ReturnType<NonNullable<RowActionConfig['result']>> | null>(null);
   const [copied, setCopied] = useState(false);

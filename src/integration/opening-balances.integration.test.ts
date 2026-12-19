@@ -343,6 +343,27 @@ describe.skipIf(!databaseAvailable)('Opening invoices and bills on PostgreSQL', 
     expect((await caller.dashboard.summary({})).openReceivables!.toFixed(2)).toBe('110.00');
   });
 
+  it('counts money that was in the bank as cash at the start, not as a cash flow', async () => {
+    const { caller, collect, cutOver, orgId, today } = await movingIn('Opening Cash');
+    const accounts = new Map((await db.finAccount.findMany({ where: { orgId } })).map((account) => [account.code, account.id]));
+    const loan = await caller.finance.accounts.create({ code: '2500', name: 'Bank loan', type: 'LIABILITY' });
+    const journal = await caller.finance.journalEntries.create({
+      date: cutOver,
+      description: 'Bank and loan brought over',
+      lines: [
+        { accountId: accounts.get('1000')!, debit: 900 }, { accountId: loan.id, credit: 600 }, { accountId: accounts.get('3900')!, credit: 300 },
+      ],
+    });
+    await caller.finance.journalEntries.post({ id: journal.id });
+    await collect(50);
+
+    for (const fromDate of [addDays(cutOver, -5), cutOver, addDays(cutOver, 1)]) {
+      const { openingCash, netCashFlow, closingCash, sections } = await caller.finance.reports.cashFlow({ fromDate, toDate: today });
+      expect([openingCash, netCashFlow, closingCash].map(Number), isoDay(fromDate)).toEqual([900, 50, 950]);
+      expect(sections.flatMap((section) => section.lines.map((line) => [section.activity, line.code, Number(line.amount)]))).toEqual([['OPERATING', '1100', 50]]);
+    }
+  });
+
   it('lets an opening invoice and an invoice made here have the same number', async () => {
     const business = await movingIn('Opening Numbers');
     const { caller, enterInvoice } = business;

@@ -425,9 +425,12 @@ describe('ReportsService', () => {
       { accountId: 'loan', ...sums(0, 1000) },
       { accountId: 'equity', ...sums(0, 500) },
     ] as never);
+    // The period includes 250 in the bank that were brought over from another system.
+    vi.mocked(db.finAccount.findFirst).mockResolvedValueOnce({ id: 'opening', code: '3900' } as never);
     vi.mocked(db.finJournalLine.aggregate)
-      .mockResolvedValueOnce(sums(2400, 1500) as never)
-      .mockResolvedValueOnce(sums(5000, 1000) as never);
+      .mockResolvedValueOnce(sums(2650, 1500) as never)
+      .mockResolvedValueOnce(sums(5000, 1000) as never)
+      .mockResolvedValueOnce(sums(250, 0) as never);
     const service = new ReportsService(db);
 
     const result = await service.cashFlow('org-a', { fromDate: new Date('2026-11-01T00:00:00Z') });
@@ -436,7 +439,9 @@ describe('ReportsService', () => {
       by: ['accountId'],
       where: {
         accountId: { notIn: ['cash'] },
-        journal: expect.objectContaining({ lines: { some: { accountId: { in: ['cash'] } } } }),
+        journal: expect.objectContaining({
+          lines: { some: { accountId: { in: ['cash'] } } }, NOT: { lines: { some: { accountId: 'opening' } } },
+        }),
       },
     }));
     expect(result.sections.map((section) => [section.activity, section.total.toNumber(), section.lines.map((line) => line.code)]))
@@ -445,7 +450,7 @@ describe('ReportsService', () => {
         ['INVESTING', -1200, ['1500']],
         ['FINANCING', 1500, ['2500', '3000']],
       ]);
-    expect(result).toMatchObject({ netCashFlow: 900, openingCash: 4000, closingCash: 4900 });
+    expect(result).toMatchObject({ netCashFlow: 900, openingCash: 4250, closingCash: 5150 });
   });
 
   it('classifies cash-flow counterparts by account type and code range', () => {

@@ -10,6 +10,7 @@ import {
   organizationFiscalYearStartMonth,
   organizationTimeZone,
 } from '@/shared/business-date';
+import { findOpeningAccount } from '@/modules/finance/opening-balances/cut-over';
 import { inventoryValuation } from '@/modules/inventory/valuation';
 
 interface DateRange {
@@ -235,6 +236,9 @@ export class ReportsService {
    * that touches a cash account (asset accounts coded 10xx), each non-cash line contributes
    * credit - debit to the activity of its account; in a balanced journal those contributions sum
    * to the cash movement. Transfers between cash accounts contribute nothing.
+   *
+   * A journal against the account for opening balances brings over what there was in a previous
+   * system, such as the money in the bank. That is opening cash, whenever it was, and not a flow.
    */
   async cashFlow(orgId: string, range: DateRange) {
     const cashAccounts = await this.client.finAccount.findMany({
@@ -242,13 +246,15 @@ export class ReportsService {
       select: { id: true },
     });
     const cashIds = cashAccounts.map((account) => account.id);
+    const openingAccount = await findOpeningAccount(this.client, orgId);
+    const broughtOver: Prisma.FinJournalWhereInput = { lines: { some: { accountId: openingAccount?.id ?? '' } } };
     const periodJournals: Prisma.FinJournalWhereInput = { orgId, status: { in: LEDGER_STATUSES }, ...dateFilter(range) };
-    const [counterparts, cashMovement, opening] = await Promise.all([
+    const [counterparts, cashMovement, opening, cashBroughtOver] = await Promise.all([
       this.client.finJournalLine.groupBy({
         by: ['accountId'],
         where: {
           accountId: { notIn: cashIds },
-          journal: { ...periodJournals, lines: { some: { accountId: { in: cashIds } } } },
+          journal: { ...periodJournals, lines: { some: { accountId: { in: cashIds } } }, NOT: broughtOver },
         },
         _sum: { debit: true, credit: true },
       }),
@@ -265,6 +271,10 @@ export class ReportsService {
             _sum: { debit: true, credit: true },
           })
         : Promise.resolve({ _sum: { debit: null, credit: null } }),
+      this.client.finJournalLine.aggregate({
+        where: { accountId: { in: cashIds }, journal: { ...periodJournals, ...broughtOver } },
+        _sum: { debit: true, credit: true },
+      }),
     ]);
     const accounts = counterparts.length
       ? await this.client.finAccount.findMany({
@@ -292,8 +302,9 @@ export class ReportsService {
       return { activity, label: CASH_FLOW_LABELS[activity], total: sumDecimals(lines.map((line) => line.amount)), lines };
     });
     const total = (activity: CashFlowActivity) => sections.find((section) => section.activity === activity)!.total;
-    const openingCash = toDecimal(opening._sum.debit).minus(toDecimal(opening._sum.credit));
-    const cashChange = toDecimal(cashMovement._sum.debit).minus(toDecimal(cashMovement._sum.credit));
+    const cash = ({ _sum }: typeof cashMovement) => toDecimal(_sum.debit).minus(toDecimal(_sum.credit));
+    const openingCash = cash(opening).plus(cash(cashBroughtOver));
+    const cashChange = cash(cashMovement).minus(cash(cashBroughtOver));
     return {
       range,
       sections,

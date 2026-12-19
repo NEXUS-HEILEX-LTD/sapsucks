@@ -47,16 +47,16 @@ type TransactionRunner = (arg: unknown, options?: unknown) => Promise<unknown>;
 
 /**
  * Runs `interleave` (another user's request, in its own transaction) right after the first
- * `findFirst` on `model` inside the next interactive transaction, before that transaction writes:
- * a deterministic version of a concurrent change landing between a read and the writes based on
- * it. Restore the returned spy when done.
+ * `findFirst` on `model` inside an interactive transaction, before that transaction writes: a
+ * deterministic version of a concurrent change landing between a read and the writes based on it.
+ * Transactions that don't read the model run unchanged. Restore the returned spy when done.
  */
 export function interleaveAfterFirstRead(model: 'finJournal' | 'salesOrder' | 'salesQuote', interleave: () => Promise<unknown>) {
   const original = db.$transaction.bind(db) as unknown as TransactionRunner;
   const spy = vi.spyOn(db, '$transaction');
-  spy.mockImplementationOnce(((callback: (tx: unknown) => Promise<unknown>, options?: unknown) =>
+  let pending = true;
+  spy.mockImplementation(((callback: (tx: unknown) => Promise<unknown>, options?: unknown) =>
     original(async (tx: unknown) => {
-      let pending = true;
       const client = tx as Record<string | symbol, unknown>;
       const wrapped = new Proxy(client, {
         get(target, property) {
@@ -79,6 +79,23 @@ export function interleaveAfterFirstRead(model: 'finJournal' | 'salesOrder' | 's
         },
       });
       return callback(wrapped);
+    }, options)) as never);
+  return spy;
+}
+
+/**
+ * Runs `interleave` (another user's request, in its own transaction) when the next interactive
+ * transaction has done all its work and is about to commit. PostgreSQL then refuses the commit
+ * itself if the two can't both be serialized. Restore the returned spy when done.
+ */
+export function interleaveBeforeCommit(interleave: () => Promise<unknown>) {
+  const original = db.$transaction.bind(db) as unknown as TransactionRunner;
+  const spy = vi.spyOn(db, '$transaction');
+  spy.mockImplementationOnce(((callback: (tx: unknown) => Promise<unknown>, options?: unknown) =>
+    original(async (tx: unknown) => {
+      const result = await callback(tx);
+      await interleave();
+      return result;
     }, options)) as never);
   return spy;
 }

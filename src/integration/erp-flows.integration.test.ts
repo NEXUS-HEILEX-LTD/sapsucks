@@ -1752,6 +1752,28 @@ describe.skipIf(!databaseAvailable)('PostgreSQL ERP integration', () => {
     expect(await db.finJournal.count({ where: { orgId, referenceType: 'JOURNAL_REVERSAL', referenceId: invoiceJournal.id } })).toBe(1);
   });
 
+  it('reports a transaction whose commit fails, instead of claiming success', async () => {
+    const runId = randomUUID();
+    const registration = await createCaller(requestContext()).auth.register({
+      email: `owner-commit-${runId}@integration.example`,
+      password: 'Integration-Test-Password-2026!',
+      name: 'Commit Owner',
+      orgName: `Commit Tenant ${runId}`,
+    });
+    const orgId = registration.user.orgId;
+    createdOrganizationIds.add(orgId);
+    // A header without lines fails the journal totals trigger, which runs when the transaction
+    // commits. Prisma 5 reported such a transaction as successful although nothing was saved.
+    const journalNumber = `NOLINES-${runId.slice(0, 8)}`;
+    const data = {
+      orgId, journalNumber, date: new Date(), description: 'Header without lines',
+      totalDebits: 10, totalCredits: 10, createdBy: registration.user.id,
+    };
+
+    await expect(db.$transaction((tx) => tx.finJournal.create({ data }))).rejects.toThrow();
+    expect(await db.finJournal.count({ where: { orgId, journalNumber } })).toBe(0);
+  });
+
   it('reports a lost serializable race as a conflict to retry, not a server error', async () => {
     const runId = randomUUID();
     const registration = await createCaller(requestContext()).auth.register({

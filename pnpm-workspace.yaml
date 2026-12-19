@@ -4,3 +4,9 @@ allowBuilds:
   esbuild: true
   prisma: true
   unrs-resolver: true
+
+# Prisma 6's config loader pins versions with known advisories. Remove these once Prisma is
+# upgraded to a release that doesn't.
+overrides:
+  '@prisma/config>deepmerge-ts': ^8.0.0
+  '@prisma/config>effect': ^3.22.1

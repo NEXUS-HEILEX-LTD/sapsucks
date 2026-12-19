@@ -41,7 +41,7 @@ function siteAddress(): URL | null {
   return new URL(address);
 }
 
-export async function createInviteCommand(args: string[], terminal: Terminal): Promise<void> {
+export async function createInviteCommand(args: string[], terminal: Pick<Terminal, 'print'>): Promise<void> {
   const input = parseArguments(args);
   const site = siteAddress();
   const mode = registrationMode();

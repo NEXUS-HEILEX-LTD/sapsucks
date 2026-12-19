@@ -15,8 +15,11 @@ vi.mock('@/lib/trpc/client', async () => ({
 import { OrganizationDataSection } from './organization-data-section';
 
 const organization = queryResult({ name: 'Acme & Söhne' });
+let retention = queryResult({ days: 3_653 });
 beforeEach(() => {
-  trpcCalls.query.mockReset().mockReturnValue(organization);
+  retention = queryResult({ days: 3_653 });
+  trpcCalls.query.mockReset().mockImplementation((path: string) =>
+    (path === 'admin.organization.retention' ? retention : organization));
   trpcCalls.mutate.mockReset().mockResolvedValue({ success: true });
 });
 
@@ -110,6 +113,16 @@ describe('closing the organization', () => {
       currentPassword: 'my password',
     }));
     expect((await screen.findByRole('alert')).textContent).toBe('Current password is incorrect');
+  });
+
+  it.each([
+    [3_653, 'after 3,653 days (about 10 years).'],
+    [30, 'after 30 days.'],
+    [0, 'at any time.'],
+  ])('says when the data can be deleted if the retention period is %i days', (days, text) => {
+    retention = queryResult({ days });
+    render(<OrganizationDataSection />);
+    expect(screen.getByText(/They can delete it for good/).textContent).toContain(`They can delete it for good ${text}`);
   });
 
   it('leaves the workspace once it is closed', async () => {

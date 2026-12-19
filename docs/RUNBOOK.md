@@ -43,6 +43,12 @@ same environment.
 - `pnpm org:reopen [slug]` opens an organization that its owner closed. Without
   a slug it lists the closed ones. Check that the request comes from an owner:
   the audit log has the closing as `CLOSE` and the reopening as `REOPEN`.
+- `pnpm org:delete-closed [slug]` permanently deletes organizations that have
+  been closed for `CLOSED_ORGANIZATION_RETENTION_DAYS`. It shows the rows in
+  every table first and needs the slug typed as confirmation. Each organization
+  goes in one transaction: if anything fails, nothing is deleted. Its audit log
+  goes with it, so file the output. If someone still needs the data, reopen the
+  organization and let its owner export it.
 
 ## Triage
 

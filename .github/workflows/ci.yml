@@ -80,16 +80,33 @@ jobs:
         run: docker compose up --detach --wait --wait-timeout 120
       - name: Verify container readiness
         run: curl --fail --show-error --retry 10 --retry-delay 2 http://127.0.0.1:8877/api/ready
-      - name: Create an organization with an invite from the migration image
+      - name: Create, export, close and delete an organization
         run: |
-          code=$(docker compose run --rm -T migrate pnpm --silent invite:create --email owner@example.com | sed -n 's/^Invite code: *//p')
-          input='{"json":{"email":"owner@example.com","password":"Ci-only-password-1","name":"Owner","orgName":"CI","inviteCode":"'$code'"}}'
-          register() {
-            curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
-              --header 'content-type: application/json' --data "$input" http://127.0.0.1:8877/api/trpc/auth.register
+          api=http://127.0.0.1:8877/api
+          # Calls an API procedure with a JSON input, keeps the response and prints its status.
+          call() {
+            curl --silent --show-error --output response.json --write-out '%{http_code}' "${@:3}" \
+              --header 'content-type: application/json' --data "{\"json\":{$2}}" "$api/trpc/$1"
           }
-          test "$(register)" = 200
-          test "$(register)" = 403
+          operator() { docker compose run --rm -T migrate pnpm --silent "$@"; }
+          owner='"email":"owner@example.com","password":"Ci-only-password-1"'
+
+          code=$(operator invite:create --email owner@example.com | sed -n 's/^Invite code: *//p')
+          registration="$owner,\"name\":\"Owner\",\"orgName\":\"CI\",\"inviteCode\":\"$code\""
+          test "$(call auth.register "$registration")" = 200
+          session="authorization: Bearer $(jq --raw-output .result.data.json.accessToken response.json)"
+          test "$(call auth.register "$registration")" = 403
+
+          curl --fail --silent --show-error --request POST --header "$session" "$api/organization/export" |
+            jq --exit-status '.tables.User[0].email == "owner@example.com"'
+
+          test "$(call admin.organization.close '"organizationName":"CI","currentPassword":"Ci-only-password-1"' --header "$session")" = 200
+          test "$(call auth.login "$owner")" = 403
+          slug=$(operator org:reopen | sed -n 's/^  \([^ ]*\) .*/\1/p')
+          operator org:delete-closed </dev/null | grep 'cannot be deleted before'
+          echo "$slug" | docker compose run --rm -T --env CLOSED_ORGANIZATION_RETENTION_DAYS=0 migrate \
+            pnpm --silent org:delete-closed | grep 'Deleted CI'
+          test "$(call auth.login "$owner")" = 401
       - name: Container logs
         if: always()
         run: docker compose logs --no-color

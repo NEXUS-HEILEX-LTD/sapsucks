@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import jwt, { type SignOptions } from 'jsonwebtoken';
+import { ConfigurationError } from '@/shared/errors';
 
 const JWT_ALGORITHM = 'HS256' as const;
 const JWT_ISSUER = 'sapsucks';
@@ -13,7 +14,7 @@ const KNOWN_UNSAFE_SECRETS = new Set([
   'your-super-secret-jwt-key-change-in-production',
 ]);
 
-export class AuthConfigurationError extends Error {
+export class AuthConfigurationError extends ConfigurationError {
   constructor(message: string) {
     super(message);
     this.name = 'AuthConfigurationError';

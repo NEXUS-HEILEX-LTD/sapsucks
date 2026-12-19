@@ -9,6 +9,7 @@ import { writeAudit } from '@/shared/db/erp';
 import { clearRefreshCookie } from '@/core/auth/cookies';
 import { passwordStrengthError } from '@/core/auth/password';
 import { closeOrganization } from './organization-closing';
+import { closedOrganizationRetentionDays } from './organization-deletion';
 import { AdminUserService, isSupportedPermission } from './user-service';
 import { isValidTimeZone } from '@/shared/business-date';
 import { configuredDefault, syncDefaultFlags, type DefaultKey } from '@/shared/db/organization-defaults';
@@ -346,6 +347,8 @@ const organizationRouter = createTRPCRouter({
         throw error;
       }
     }),
+  /** How long a closed organization is kept before whoever runs the site may delete it. */
+  retention: permissionProcedure('settings.read').query(() => ({ days: closedOrganizationRetentionDays() })),
   close: protectedProcedure
     .input(z.object({
       currentPassword: z.string().min(1, 'Current password is required').max(128),

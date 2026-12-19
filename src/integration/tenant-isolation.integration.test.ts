@@ -548,7 +548,9 @@ describe.skipIf(!databaseAvailable)('Tenant isolation', () => {
     // That means something only if the queries work and have something of the twin's to leave out.
     const refused = queries.filter((name) => before[name].some((result) => 'code' in result));
     expect(refused, 'These queries refused valid input').toEqual([]);
-    const alike = queries.filter((name) => isDeepStrictEqual(theirs[name], before[name]));
+    // One query is about the whole site: how long it keeps closed organizations.
+    const alike = queries.filter((name) =>
+      name !== 'admin.organization.retention' && isDeepStrictEqual(theirs[name], before[name]));
     expect(alike, 'These queries answer both organizations the same').toEqual([]);
   }, 120_000);
 

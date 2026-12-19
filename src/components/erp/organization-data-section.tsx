@@ -57,10 +57,16 @@ function ExportCard() {
   );
 }
 
+function period(days: number): string {
+  const years = Math.round(days / 365.25);
+  return years >= 2 ? `${days.toLocaleString()} days (about ${years} years)` : `${days} days`;
+}
+
 const dangerButton = 'erp-button bg-rose-600 text-white shadow-sm hover:bg-rose-700 active:bg-rose-800';
 
 function CloseCard() {
   const organization = trpc.admin.organization.get.useQuery(undefined, { retry: false });
+  const retention = trpc.admin.organization.retention.useQuery(undefined, { retry: false });
   const name = organization.data?.name;
   const [confirming, setConfirming] = useState(false);
   const [typedName, setTypedName] = useState('');
@@ -85,7 +91,7 @@ function CloseCard() {
   return (
     <section className="erp-card border-rose-200 p-5 sm:p-6">
       <h2 className="font-semibold text-slate-950">Close this organization</h2>
-      <p className="mt-1 max-w-3xl text-sm leading-6 text-slate-500">Everyone is signed out at once, and nobody can sign in any more. Nothing is deleted: whoever runs this site can reopen the organization with all its data.</p>
+      <p className="mt-1 max-w-3xl text-sm leading-6 text-slate-500">Everyone is signed out at once, and nobody can sign in any more. The data is kept, so whoever runs this site can reopen the organization.{retention.data ? ` They can delete it for good ${retention.data.days > 0 ? `after ${period(retention.data.days)}` : 'at any time'}.` : ''}</p>
       <p className="mt-2 max-w-3xl text-sm font-medium leading-6 text-slate-700">Download an export first if you need the data. You cannot do that while the organization is closed.</p>
       {!confirming ? (
         <button type="button" className={`${dangerButton} mt-5`} onClick={() => setConfirming(true)} disabled={!name}>Close organization…</button>

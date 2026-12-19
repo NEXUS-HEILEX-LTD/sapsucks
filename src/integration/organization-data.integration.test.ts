@@ -3,6 +3,8 @@ import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { POST as downloadExport } from '@/app/api/organization/export/route';
 import { hashInviteCode } from '@/core/auth/registration-invite';
+import { reopenOrganization } from '@/modules/admin/organization-closing';
+import { countOrganizationRows, deleteClosedOrganization } from '@/modules/admin/organization-deletion';
 import { exportOrganization } from '@/modules/admin/organization-export';
 import { db } from '@/shared/db/client';
 import { createBusiness, DUE_DATE } from './business';
@@ -216,4 +218,48 @@ describe.skipIf(!databaseAvailable)('organization data on PostgreSQL', () => {
     })]);
     expect(tables.AuditLog.map((row: { id: string }) => row.id)).toContain(events[0].id);
   });
+
+  it('deletes every row of a closed organization, and nothing else', async () => {
+    const leaving = await busyOrganization('Leaving');
+    const { slug } = await db.organization.findUniqueOrThrow({ where: { id: leaving.orgId } });
+    const days = (count: number) => new Date(Date.now() - count * 86_400_000);
+    const closedSince = (closedAt: Date) => db.organization.update({ where: { id: leaving.orgId }, data: { closedAt } });
+    const before = await rowsInDatabase(leaving.orgId);
+    const others = await rowsInDatabase(theirs.orgId);
+
+    // Not while it is open, reopened or closed too recently.
+    const refusal = { code: 'CONFLICT', message: expect.stringContaining('Nothing was deleted') };
+    await expect(deleteClosedOrganization(leaving.orgId, 0)).rejects.toMatchObject(refusal);
+    await closedSince(days(100));
+    await expect(deleteClosedOrganization(leaving.orgId, 101)).rejects.toMatchObject(refusal);
+    await reopenOrganization(slug);
+    await expect(deleteClosedOrganization(leaving.orgId, 99)).rejects.toMatchObject(refusal);
+    await closedSince(days(100));
+
+    // All or nothing: a row elsewhere that refers to this organization stops the deletion halfway.
+    const [product, quote] = await Promise.all([
+      db.invProduct.findFirstOrThrow({ where: { orgId: leaving.orgId } }),
+      db.salesQuote.findFirstOrThrow({ where: { orgId: theirs.orgId } }),
+    ]);
+    const stray = await db.salesQuoteLine.create({
+      data: { quoteId: quote.id, productId: product.id, quantity: 1, unitPrice: 1, total: 1 },
+    });
+    await expect(deleteClosedOrganization(leaving.orgId, 99)).rejects.toMatchObject({ code: 'P2003' });
+    await db.salesQuoteLine.delete({ where: { id: stray.id } });
+    const eventsAdded = 1; // The reopening above.
+    const total = (tables: TableRows[]) => tables.reduce((sum, { ids }) => sum + ids.length, 0);
+    expect(total(await rowsInDatabase(leaving.orgId))).toBe(total(before) + eventsAdded);
+
+    const announced = await countOrganizationRows(leaving.orgId);
+    const deleted = await deleteClosedOrganization(leaving.orgId, 99);
+
+    expect(deleted.toReversed()).toEqual(announced);
+    expect(announced.map(({ model }) => model).sort()).toEqual(before.map(({ model }) => model).sort());
+    expect(announced.reduce((sum, { rows }) => sum + rows, 0)).toBe(total(before) + eventsAdded);
+    for (const { table, ids } of before) {
+      const left = await db.$queryRawUnsafe<unknown[]>(`SELECT "id" FROM "${table}" WHERE "id" = ANY($1)`, ids);
+      expect({ table, left }).toEqual({ table, left: [] });
+    }
+    expect(await rowsInDatabase(theirs.orgId)).toEqual(others);
+  }, 30_000);
 });

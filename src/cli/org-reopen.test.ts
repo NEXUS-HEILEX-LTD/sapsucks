@@ -53,7 +53,7 @@ describe('pnpm org:reopen', () => {
 
   it('explains why it cannot reopen', async () => {
     vi.mocked(db.organization.updateMany).mockResolvedValueOnce({ count: 0 });
-    await expect(run('acme')).rejects.toThrow('Acme is not closed');
+    await expect(run('acme')).rejects.toThrow('The organization "acme" is not closed');
     vi.mocked(db.organization.findUnique).mockResolvedValueOnce(null);
     await expect(run('nope')).rejects.toThrow('No organization has the slug "nope"');
     await expect(run('acme', 'other')).rejects.toThrow(UsageError);

@@ -102,6 +102,16 @@ password and typing its name. That signs everyone out at once and blocks
 sign-in, owner recovery and exports. Nothing is deleted, the users' email
 addresses stay taken, and `pnpm org:reopen` undoes it.
 
+`CLOSED_ORGANIZATION_RETENTION_DAYS` says how long an organization is kept after
+it was closed, before it can be deleted for good. The default is 3653 days,
+which is ten years: many countries require accounting records to be kept for six
+to ten years, also after a company stops using the system they are in. Check
+which rules and contracts apply to your users before you lower it.
+
+Nothing is deleted automatically. `pnpm org:delete-closed` lists what each due
+organization has stored and deletes it, with its users and audit log, only after
+you type its slug. Backups keep the data until they expire.
+
 ## Database deployment
 
 Never use `prisma db push` in production. Back up the database, review the SQL

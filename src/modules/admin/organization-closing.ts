@@ -85,7 +85,7 @@ export async function reopenOrganization(slug: string): Promise<{ name: string }
       where: { id: organization.id, closedAt: { not: null } },
       data: { closedAt: null },
     });
-    if (reopened.count !== 1) throw new DomainError(`${organization.name} is not closed`, 'CONFLICT');
+    if (reopened.count !== 1) throw new DomainError(`The organization "${slug}" is not closed`, 'CONFLICT');
 
     await writeAudit(tx, {
       orgId: organization.id,

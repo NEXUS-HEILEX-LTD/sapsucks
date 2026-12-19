@@ -5,7 +5,7 @@ The application is not ready to receive traffic until every check below passes.
 
 ## Required platform
 
-- Node.js 22.18.0 and pnpm 11.19.0, or the pinned container image.
+- Node.js 22.24.0 and pnpm 11.19.0, or the pinned container image.
 - PostgreSQL 16 with encrypted transport, private networking, automated backups,
   point-in-time recovery, and a dedicated least-privilege application role.
 - An HTTPS reverse proxy or ingress. Production refresh cookies are `Secure`,

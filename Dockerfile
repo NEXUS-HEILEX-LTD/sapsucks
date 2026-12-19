@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-ARG NODE_IMAGE=node:22.18.0-alpine3.22
+ARG NODE_IMAGE=node:22.24.0-alpine3.24
 ARG PNPM_VERSION=11.19.0
 
 FROM ${NODE_IMAGE} AS base

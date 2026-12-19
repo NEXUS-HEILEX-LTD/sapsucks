@@ -181,7 +181,8 @@ start writing to your real backups. Then delete the machine.
 3. Get the new version, build it, update the database, and only then switch over.
    If one of these commands fails, don't run the next one: until the last one,
    people go on working with the previous version. The last one interrupts them for
-   less than a minute.
+   less than a minute. (`--no-deps` keeps the second one from restarting the running
+   database, which it would do whenever PostgreSQL has an update too.)
 
    ```sh
    git pull
@@ -190,7 +191,7 @@ start writing to your real backups. Then delete the machine.
 <!-- CI runs this: upgrade -->
 ```sh
 docker compose build --pull
-docker compose run --rm migrate
+docker compose run --rm --no-deps migrate
 docker compose up --detach --wait
 ```
 
@@ -199,14 +200,13 @@ asks for it. SAPSucks starts again by itself.
 
 ### If updating the database fails
 
-`docker compose run --rm migrate` then shows the name of the migration and the
-reason. The database is still as it was before, because a migration is applied
+The second command then shows the name of the migration and the reason. The database is still as it was before, because a migration is applied
 completely or not at all. But no other version can be started until you mark this
 one as undone. Put its name in place of NAME:
 
 <!-- CI runs this: undo-migration -->
 ```sh
-docker compose run --rm migrate pnpm exec prisma migrate resolve --rolled-back NAME
+docker compose run --rm --no-deps migrate pnpm exec prisma migrate resolve --rolled-back NAME
 ```
 
 Then go back to the previous version as described next, and report the problem.

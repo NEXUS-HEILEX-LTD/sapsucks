@@ -13,7 +13,7 @@ const DOCUMENT_PREFIX_KEYS: Record<string, string> = {
   FIN_JOURNAL: 'journal',
 };
 
-function configuredDocumentPrefix(
+export function configuredDocumentPrefix(
   settings: Prisma.JsonValue | null,
   type: string,
 ): string | undefined {

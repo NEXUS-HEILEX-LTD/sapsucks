@@ -31,7 +31,9 @@ import { configureFormatting } from './utils';
 const day = (value: string) => new Date(`${value}T00:00:00.000Z`);
 const none = { count: 0, total: '0' };
 const account = { id: 'account-1', code: '3900', name: 'Opening Balances' };
-const empty = { date: null, locked: false, account, invoices: none, bills: none, stock: none, trialBalance: [], remaining: '0' };
+const empty = {
+  date: null, locked: false, account, invoices: none, bills: none, stock: none, lookalikeNumber: null, trialBalance: [], remaining: '0',
+};
 const entered = {
   ...empty,
   date: day('2026-12-31'),
@@ -123,6 +125,17 @@ describe('OpeningBalancesPage', () => {
     checklist = { ...entered, remaining: '0' };
     render(<OpeningBalancesPage />);
     expect(step('Move what is left to equity').textContent).toContain('Nothing is left, so this is done.');
+  });
+
+  it('warns when an invoice from the previous system is numbered like new ones here', () => {
+    const { unmount } = render(<OpeningBalancesPage />);
+    expect(screen.queryByText(/looks like the numbers/)).toBeNull();
+    unmount();
+
+    checklist = { ...entered, lookalikeNumber: 'INV-000001' };
+    render(<OpeningBalancesPage />);
+    expect(step('Open customer invoices').textContent).toContain('INV-000001 looks like the numbers that your new invoices get here.');
+    expect(within(step('Open customer invoices')).getByRole('link', { name: 'Organization settings' }).getAttribute('href')).toBe('/administration/organization');
   });
 
   it('links each kind to its import', () => {

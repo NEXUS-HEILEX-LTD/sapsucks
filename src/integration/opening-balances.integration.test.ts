@@ -384,6 +384,10 @@ describe.skipIf(!databaseAvailable)('Opening invoices and bills on PostgreSQL', 
     expect((await caller.sales.invoices.getByNumber({ invoiceNumber: 'INV-000001' })).id).toBe(own[0].id);
     expect((await caller.sales.invoices.list({ search: 'INV-000001' })).data.map((row) => row.id).sort())
       .toEqual([first.id, own[0].id, again.id].sort());
+    // The checklist suggests another prefix for new invoices as long as the two look alike.
+    expect((await caller.finance.openingBalances.checklist()).lookalikeNumber).toBe('INV-000001');
+    await caller.admin.organization.update({ settings: { documentPrefixes: { invoice: 'RE' } } });
+    expect((await caller.finance.openingBalances.checklist()).lookalikeNumber).toBeNull();
     const old = await enterInvoice('OLD-9', 5);
     expect((await caller.sales.invoices.getByNumber({ invoiceNumber: 'OLD-9' })).id).toBe(old.id);
     expect((await caller.sales.invoices.getById({ id: second.id })).invoiceNumber).toBe('INV-000002');

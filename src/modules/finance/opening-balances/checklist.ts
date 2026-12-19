@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { calendarDay, isoDay } from '@/shared/business-date';
 import { db } from '@/shared/db/client';
-import { businessDateFor, writeAudit, type TransactionClient } from '@/shared/db/erp';
+import { businessDateFor, configuredDocumentPrefix, writeAudit, type TransactionClient } from '@/shared/db/erp';
 import { readSnapshot } from '@/shared/db/snapshot';
 import { DomainError } from '@/shared/domain';
 import { toDecimal, ZERO } from '@/shared/money';
@@ -9,12 +9,14 @@ import { assertBooksOpen } from '@/modules/finance/posting';
 import { ReportsService } from '@/modules/finance/reports/service';
 import { ensureOpeningAccount, findOpeningAccount } from './cut-over';
 
+/** Opening invoices or bills that were not undone or cancelled. */
+const inEffect = (orgId: string) => ({ orgId, openingDate: { not: null }, status: { not: 'CANCELLED' as const } });
+
 /** How many opening balances of each kind are in effect, and what they add up to. */
 async function enteredSoFar(client: TransactionClient, orgId: string) {
-  const inEffect = { where: { orgId, openingDate: { not: null }, status: { not: 'CANCELLED' as const } } };
   const [invoices, bills, stock] = await Promise.all([
-    client.salesInvoice.aggregate({ ...inEffect, _count: true, _sum: { total: true } }),
-    client.purBill.aggregate({ ...inEffect, _count: true, _sum: { total: true } }),
+    client.salesInvoice.aggregate({ where: inEffect(orgId), _count: true, _sum: { total: true } }),
+    client.purBill.aggregate({ where: inEffect(orgId), _count: true, _sum: { total: true } }),
     client.invOpeningStock.aggregate({ where: { orgId, undoneAt: null }, _count: true, _sum: { value: true } }),
   ]);
   return {
@@ -30,9 +32,9 @@ async function enteredSoFar(client: TransactionClient, orgId: string) {
  */
 export function openingChecklist(orgId: string) {
   return readSnapshot(async (client) => {
-    const { openingDate, booksLockedThrough } = await client.organization.findUniqueOrThrow({
+    const { openingDate, booksLockedThrough, settings } = await client.organization.findUniqueOrThrow({
       where: { id: orgId },
-      select: { openingDate: true, booksLockedThrough: true },
+      select: { openingDate: true, booksLockedThrough: true, settings: true },
     });
     const account = await findOpeningAccount(client, orgId);
     const onAccount = account && await client.finJournalLine.aggregate({
@@ -40,12 +42,20 @@ export function openingChecklist(orgId: string) {
       _sum: { debit: true, credit: true },
     });
     const trialBalance = openingDate && await new ReportsService(client).trialBalance(orgId, { toDate: openingDate });
+    const ownPrefix = configuredDocumentPrefix(settings, 'SALES_INVOICE') ?? 'INV';
+    const lookalike = await client.salesInvoice.findFirst({
+      where: { ...inEffect(orgId), invoiceNumber: { startsWith: `${ownPrefix}-` } },
+      select: { invoiceNumber: true },
+      orderBy: { invoiceNumber: 'asc' },
+    });
     return {
       date: openingDate,
       /** The cut-over date is in a closed period: nothing can be entered or undone. */
       locked: Boolean(openingDate && booksLockedThrough && openingDate <= booksLockedThrough),
       account,
       ...(await enteredSoFar(client, orgId)),
+      /** An opening invoice whose number looks like one of this system's own, if there is any. */
+      lookalikeNumber: lookalike?.invoiceNumber ?? null,
       // Only accounts with a balance, on the side it is on, as in the list of any accounting system.
       trialBalance: (trialBalance?.rows ?? []).flatMap(({ id, code, name, debit, credit }) => {
         const net = debit.minus(credit);

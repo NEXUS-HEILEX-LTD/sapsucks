@@ -186,6 +186,13 @@ function EntryStep({ number, kind, checklist, canEnter, canUndo, onChanged }: {
     >
       <p className={explanation}>{config.description}</p>
       {checklist.date ? null : <p className="mt-2 text-xs text-slate-500">Choose the cut-over date first.</p>}
+      {kind === 'invoices' && checklist.lookalikeNumber ? (
+        <p className="mt-3 max-w-3xl rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
+          {checklist.lookalikeNumber} looks like the numbers that your new invoices get here. So that no two invoices of your
+          company have the same number, choose another invoice prefix in{' '}
+          <TextLink href="/administration/organization">Organization settings</TextLink> before you write new invoices.
+        </p>
+      ) : null}
       {canEnter || count > 0 ? (
         <div className="mt-4 flex flex-wrap gap-2">
           {canEnter ? (

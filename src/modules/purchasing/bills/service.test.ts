@@ -207,6 +207,29 @@ describe('BillService', () => {
     ]);
   });
 
+  it('records a bill that totals zero as paid, since nothing is owed and no payment could settle it', async () => {
+    mocks.tx.purOrder.findUnique.mockResolvedValue(receivedOrder({
+      lines: [{ id: 'order-line-1', productId: 'product-1', quantityReceived: d(5), quantityBilled: d(0), unitCost: d(0) }],
+    }));
+
+    await service.create(
+      'org-1',
+      {
+        vendorId: 'vendor-1',
+        orderId: 'po-1',
+        billNumber: 'B-SAMPLES',
+        issueDate: new Date('2026-01-01T12:00:00Z'),
+        dueDate: new Date('2026-01-31T12:00:00Z'),
+        lines: [{ orderLineId: 'order-line-1', quantity: 5, unitCost: 0 }],
+      },
+      'actor-1'
+    );
+
+    expect(mocks.tx.purBill.create.mock.calls[0][0].data).toMatchObject({ status: 'PAID', paidAt: expect.any(Date) });
+    expect(mocks.tx.finApEntry.create).toHaveBeenCalledWith({ data: expect.objectContaining({ billId: 'bill-1', amount: 0, balance: 0 }) });
+    expect(integrationMocks.postJournal).not.toHaveBeenCalled();
+  });
+
   it('matches received PO quantities and clears GRNI into AP', async () => {
     await service.create(
       'org-1',
@@ -516,6 +539,23 @@ describe('BillService', () => {
       expect(mocks.tx.purBill.update).toHaveBeenCalledWith({
         where: { id: 'bill-1', orgId: 'org-1' },
         data: { status: 'OVERDUE' },
+      });
+    });
+
+    it('cancels a paid bill only if it totals zero, as nothing was paid on it', async () => {
+      const paid = { ...openBill, status: 'PAID' };
+      mocks.tx.finJournal.findFirst.mockResolvedValue(null);
+      mocks.tx.purBill.findUnique.mockResolvedValue({ ...paid, total: d(21), paidAmount: d(21) });
+      await expect(
+        service.updateStatus('org-1', 'bill-1', 'CANCELLED', 'actor-1')
+      ).rejects.toMatchObject({ message: 'Bill in PAID status cannot be changed', code: 'CONFLICT' });
+      expect(mocks.tx.purBill.update).not.toHaveBeenCalled();
+
+      mocks.tx.purBill.findUnique.mockResolvedValue({ ...paid, total: d(0) });
+      await service.updateStatus('org-1', 'bill-1', 'CANCELLED', 'actor-1');
+      expect(mocks.tx.purBill.update).toHaveBeenCalledWith({
+        where: { id: 'bill-1', orgId: 'org-1' },
+        data: { status: 'CANCELLED' },
       });
     });
 

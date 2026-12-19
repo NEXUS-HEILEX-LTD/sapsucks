@@ -192,6 +192,9 @@ export class BillService {
         input.taxRate ?? order.taxRate
       );
       const { subtotal, taxAmount, total } = totals;
+      // Nothing is owed on a bill that totals zero (free samples), and no payment could be applied
+      // to it: it is paid as recorded (RECEIVED would turn OVERDUE and keep its vendor open).
+      const nothingToPay = total.isZero();
 
       const bill = await tx.purBill.create({
         data: {
@@ -199,7 +202,8 @@ export class BillService {
           vendorId: input.vendorId,
           orderId: order.id,
           billNumber,
-          status: 'RECEIVED',
+          status: nothingToPay ? 'PAID' : 'RECEIVED',
+          paidAt: nothingToPay ? new Date() : undefined,
           subtotal,
           taxAmount,
           taxRate: totals.taxRate,
@@ -393,7 +397,9 @@ export class BillService {
           include: billInclude,
         });
       }
-      if (['PAID', 'CANCELLED'].includes(bill.status)) {
+      // A bill that totals zero is PAID as recorded, without any payment (see create).
+      const cancelsUnpaidZeroTotal = status === 'CANCELLED' && bill.status === 'PAID' && decimal(bill.total).isZero();
+      if (['PAID', 'CANCELLED'].includes(bill.status) && !cancelsUnpaidZeroTotal) {
         throw new DomainError(`Bill in ${bill.status} status cannot be changed`, 'CONFLICT');
       }
       if (status === 'PARTIAL' || status === 'PAID') {

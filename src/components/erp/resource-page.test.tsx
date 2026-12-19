@@ -766,24 +766,26 @@ describe('row actions the server allows', () => {
       .toEqual(['INV-DRAFT', 'INV-SENT', 'INV-OVERDUE', 'INV-PAID-ZERO']);
   });
 
-  it('offers Cancel only on bills without payments', () => {
+  it('offers Cancel only on bills without payments: open ones, or ones paid at a zero total', () => {
     const bills = [
-      ['BILL-RECEIVED', 'RECEIVED', '0'],
-      ['BILL-OVERDUE', 'OVERDUE', '0'],
-      ['BILL-OVERDUE-PART-PAID', 'OVERDUE', '10'],
-      ['BILL-PARTIAL', 'PARTIAL', '10'],
-      ['BILL-PAID', 'PAID', '100'],
-      ['BILL-CANCELLED', 'CANCELLED', '0'],
+      ['BILL-RECEIVED', 'RECEIVED', '0', '100'],
+      ['BILL-OVERDUE', 'OVERDUE', '0', '100'],
+      ['BILL-OVERDUE-PART-PAID', 'OVERDUE', '10', '100'],
+      ['BILL-PARTIAL', 'PARTIAL', '10', '100'],
+      ['BILL-PAID', 'PAID', '100', '100'],
+      // A zero-total bill is paid as it is recorded; with nothing paid it can be cancelled.
+      ['BILL-PAID-ZERO', 'PAID', '0', '0.0000'],
+      ['BILL-CANCELLED', 'CANCELLED', '0', '100'],
     ];
     serve({
-      'purchasing.bills.list': page(bills.map(([billNumber, status, paidAmount]) => ({
-        id: billNumber, billNumber, status, paidAmount, total: '100', vendor: { name: 'Acme Supply' },
+      'purchasing.bills.list': page(bills.map(([billNumber, status, paidAmount, total]) => ({
+        id: billNumber, billNumber, status, paidAmount, total, vendor: { name: 'Acme Supply' },
       }))),
     });
     render(<ResourcePage config={resourceConfigs.bills} />);
 
     expect(bills.map(([number]) => number).filter((number) => offers(`${number}Acme Supply`, 'Cancel')))
-      .toEqual(['BILL-RECEIVED', 'BILL-OVERDUE']);
+      .toEqual(['BILL-RECEIVED', 'BILL-OVERDUE', 'BILL-PAID-ZERO']);
   });
 
   it('does not offer to deactivate yourself', () => {

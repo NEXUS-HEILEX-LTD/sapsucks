@@ -438,7 +438,8 @@ export const resourceConfigs = {
       { key: 'total', label: 'Total', format: 'money', align: 'right' },
     ],
     rowActions: [
-      { label: 'Cancel', procedure: 'purchasing.bills.updateStatus', input: (row) => ({ id: row.id, status: 'CANCELLED' }), visible: (row) => !['PAID', 'CANCELLED'].includes(String(row.status)) && !hasPayments(row), tone: 'danger', confirm: 'Cancel this vendor bill?' },
+      // A bill with a zero total is paid as soon as it is recorded; with nothing paid, it can still be cancelled.
+      { label: 'Cancel', procedure: 'purchasing.bills.updateStatus', input: (row) => ({ id: row.id, status: 'CANCELLED' }), visible: (row) => !hasPayments(row) && (!['PAID', 'CANCELLED'].includes(String(row.status)) || (row.status === 'PAID' && Number(row.total) === 0)), tone: 'danger', confirm: 'Cancel this vendor bill?' },
     ],
   },
   accounts: {

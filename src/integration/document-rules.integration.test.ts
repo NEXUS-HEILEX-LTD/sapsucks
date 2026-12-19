@@ -211,6 +211,33 @@ describe.skipIf(!databaseAvailable)('Document rules on PostgreSQL', () => {
     expect(journals.map((journal) => [journal.referenceId, journal.totalDebits.toFixed(2)])).toEqual([[bills[1].id, '0.01']]);
   });
 
+  it('settles a bill that totals zero, so that its vendor can be retired', async () => {
+    const business = await createBusiness('Free Bill');
+    const { caller, orgId, vendor } = business;
+    const product = await caller.inventory.products.create({ sku: 'SAMPLE', name: 'Free sample' });
+    const order = await business.approvedPurchaseOrder({ productId: product.id, quantity: 2, unitCost: 0 });
+    await business.receive(order, 2);
+
+    const bill = await business.bill(order, 2);
+
+    expect(bill.total.isZero()).toBe(true);
+    expect(bill.apEntries.map((entry) => [entry.amount.toNumber(), entry.balance.toNumber()])).toEqual([[0, 0]]);
+    expect(await db.finJournal.count({ where: { orgId, referenceId: bill.id } })).toBe(0);
+    // Nothing is owed and no payment can be applied, so the bill is paid from the start.
+    expect(bill).toMatchObject({ status: 'PAID', paidAt: expect.any(Date) });
+    await db.purBill.update({
+      where: { id: bill.id },
+      data: { issueDate: new Date('2026-01-01T00:00:00.000Z'), dueDate: new Date('2026-01-31T00:00:00.000Z') },
+    });
+    expect((await caller.purchasing.bills.getById({ id: bill.id })).status).toBe('PAID');
+    await caller.purchasing.vendors.update({ id: vendor.id, isActive: false });
+    await caller.purchasing.vendors.update({ id: vendor.id, isActive: true });
+
+    // It can still be cancelled, which leaves its goods to be billed again.
+    expect((await caller.purchasing.bills.updateStatus({ id: bill.id, status: 'CANCELLED' })).status).toBe('CANCELLED');
+    expect((await db.purOrderLine.findUniqueOrThrow({ where: { id: order.lines[0].id } })).quantityBilled.toNumber()).toBe(0);
+  });
+
   it('never mixes two concurrent edits of a draft order or quote', async () => {
     const business = await createBusiness('Draft Race');
     const { caller, customer, product } = business;

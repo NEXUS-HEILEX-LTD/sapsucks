@@ -10,3 +10,6 @@ npm-debug.log*
 pnpm-debug.log*
 *.tsbuildinfo
 docs
+e2e
+playwright-report
+test-results

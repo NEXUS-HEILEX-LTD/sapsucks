@@ -22,6 +22,8 @@ const { tx } = vi.hoisted(() => ({
     finArEntry: { create: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() },
     finPayment: { create: vi.fn() },
     finJournal: { findFirst: vi.fn() },
+    organization: { findUniqueOrThrow: vi.fn() },
+    salesCustomer: { findUniqueOrThrow: vi.fn() },
   },
 }));
 
@@ -214,7 +216,50 @@ describe('InvoiceService', () => {
     );
   });
 
+  /** The company and the customer as they are when an invoice is issued. */
+  function issuedBetween() {
+    tx.organization.findUniqueOrThrow.mockResolvedValue({
+      name: 'Acme Industries',
+      settings: { currency: 'USD', taxId: 'US-123', address: { street: '1 Main Street' } },
+    });
+    tx.salesCustomer.findUniqueOrThrow.mockResolvedValue({
+      name: 'Northwind', billingAddress: { street: '2 Harbor Road' }, taxId: null,
+    });
+  }
+
+  it('stores what an invoice prints when it is issued', async () => {
+    issuedBetween();
+    tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals({
+      id: 'invoice-1', customerId: 'customer-1', status: 'DRAFT', total: 10,
+      lines: [
+        { id: 'line-1', product: { sku: 'W-1', name: 'Widget', unit: 'EA' } },
+        { id: 'line-2', product: { sku: 'B-2', name: 'Bracket', unit: 'BOX' } },
+      ],
+    }));
+    tx.salesInvoice.update.mockResolvedValue({});
+
+    await service.issue(orgId, 'invoice-1', actorId);
+
+    expect(tx.organization.findUniqueOrThrow).toHaveBeenCalledWith(expect.objectContaining({ where: { id: orgId } }));
+    expect(tx.salesCustomer.findUniqueOrThrow).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'customer-1', orgId } }));
+    expect(tx.salesInvoice.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        companyDetails: {
+          name: 'Acme Industries', address: { street: '1 Main Street' }, taxId: 'US-123', email: null, phone: null, paymentInstructions: null,
+        },
+        customerDetails: { name: 'Northwind', billingAddress: { street: '2 Harbor Road' }, taxId: null },
+        lines: {
+          update: [
+            { where: { id: 'line-1' }, data: { sku: 'W-1', name: 'Widget', unit: 'EA' } },
+            { where: { id: 'line-2' }, data: { sku: 'B-2', name: 'Bracket', unit: 'BOX' } },
+          ],
+        },
+      }),
+    }));
+  });
+
   it('issues a draft by posting balanced accounting intent and creating receivables', async () => {
+    issuedBetween();
     const invoice = {
       id: 'invoice-1',
       orgId,
@@ -226,6 +271,7 @@ describe('InvoiceService', () => {
       subtotal: 190,
       taxAmount: 19,
       total: 209,
+      lines: [],
     };
     tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals(invoice));
     tx.salesInvoice.update.mockResolvedValue(prismaDecimals({ ...invoice, status: 'SENT' }));
@@ -258,11 +304,12 @@ describe('InvoiceService', () => {
       },
     });
     expect(tx.salesInvoice.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { status: 'SENT', sentAt: expect.any(Date) } })
+      expect.objectContaining({ data: expect.objectContaining({ status: 'SENT', sentAt: expect.any(Date) }) })
     );
   });
 
   it('issues a zero-total invoice as paid without a journal, since there is nothing to collect', async () => {
+    issuedBetween();
     // A free-of-charge order (zero prices or 100% discounts) still ships and is invoiced.
     const invoice = {
       id: 'invoice-1',
@@ -275,6 +322,7 @@ describe('InvoiceService', () => {
       subtotal: 0,
       taxAmount: 0,
       total: 0,
+      lines: [],
     };
     tx.salesInvoice.findFirst.mockResolvedValue(prismaDecimals(invoice));
     tx.salesInvoice.update.mockResolvedValue(prismaDecimals({ ...invoice, status: 'PAID' }));
@@ -287,7 +335,7 @@ describe('InvoiceService', () => {
       data: { orgId, customerId: 'customer-1', invoiceId: 'invoice-1', amount: 0, balance: 0, dueDate: futureDueDate },
     });
     expect(tx.salesInvoice.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { status: 'PAID', sentAt: expect.any(Date), paidAt: expect.any(Date) } })
+      expect.objectContaining({ data: expect.objectContaining({ status: 'PAID', sentAt: expect.any(Date), paidAt: expect.any(Date) }) })
     );
     expect(erp.writeAudit).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'ISSUE', entityId: 'invoice-1' }));
   });

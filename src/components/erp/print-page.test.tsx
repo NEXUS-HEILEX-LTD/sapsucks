@@ -160,6 +160,22 @@ describe('printed documents', () => {
     expect(party('Notes')).toEqual(['Thank you.\nSee you soon.']);
   });
 
+  it('prints an issued invoice with the details it was issued with', () => {
+    show('invoice', {
+      record: {
+        companyDetails: { ...noDetails, name: 'Acme Workshop', address: { street: '5 Old Street', city: 'Salem' }, taxId: 'US-9', paymentInstructions: 'Old Bank' },
+        customerDetails: { name: 'Northwind Traders', billingAddress: { street: '6 Old Road', city: 'Eugene' }, taxId: null },
+        lines: [{ ...salesLines[0], sku: 'OLD-1', name: 'Old widget', unit: 'PCS' }],
+      },
+    });
+
+    expect(party('Acme Workshop')).toEqual(['Acme Workshop', '5 Old Street', 'Salem', 'Tax ID: US-9']);
+    expect(party('Bill to')).toEqual(['Northwind Traders', '6 Old Road', 'Eugene']);
+    expect(table()[1]).toEqual(['OLD-1', 'Old widget', '2.5', 'PCS', '$10.3333', '12.5%', '$22.60']);
+    expect(party('Payment instructions')).toEqual(['Old Bank']);
+    expect(sheet().textContent).not.toMatch(/Acme Industries|Harbor Road|NW-9|Example Bank/);
+  });
+
   it('prints a quote with its validity, and nothing about paying it', () => {
     show('quote');
 
@@ -387,6 +403,14 @@ describe('the print page around the document', () => {
     expect(link.getAttribute('href')).toBe('/administration/organization');
     expect(link.closest('p')!.className).toContain('print:hidden');
     expect(sheet().contains(link)).toBe(false);
+  });
+
+  it('says that entering company details does not change an invoice issued without them', () => {
+    show('invoice', { record: { companyDetails: { ...noDetails, name: 'Acme Industries' } } });
+
+    const hint = screen.getByRole('link', { name: 'Organization settings' }).closest('p')!;
+    expect(hint.textContent).toContain('This invoice was issued without company details, and an issued invoice does not change.');
+    expect(hint.className).toContain('print:hidden');
   });
 
   it('gives that hint neither to other people nor once a detail is set', () => {

@@ -241,18 +241,29 @@ function PrintPage<T>({
   } else if (!ready) {
     content = <div className="erp-card mx-auto max-w-[210mm]"><LoadingTable columns={4} /></div>;
   } else {
-    const { address, taxId, email, phone, paymentInstructions } = ready.company;
+    const company = ready.printable.company ?? ready.company;
+    const { address, taxId, email, phone, paymentInstructions } = company;
     const noDetails = !address && !taxId && !email && !phone && !paymentInstructions;
+    const settings = <TextLink href="/administration/organization">Organization settings</TextLink>;
     content = (
       <>
         <style>{pageRules(name)}</style>
         {noDetails && hasPermission(user?.permissions ?? [], 'settings.update') ? (
           <p className="mx-auto mb-4 max-w-[210mm] rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900 print:hidden">
-            Your company details are empty, so only the organization name is printed. Add your address, tax ID, contact
-            details and payment instructions in <TextLink href="/administration/organization">Organization settings</TextLink>.
+            {ready.printable.company ? (
+              <>
+                This {noun} was issued without company details, and an issued {noun} does not change. Enter them in {settings} so
+                that the next ones have them.
+              </>
+            ) : (
+              <>
+                Your company details are empty, so only the organization name is printed. Add your address, tax ID, contact
+                details and payment instructions in {settings}.
+              </>
+            )}
           </p>
         ) : null}
-        <DocumentSheet {...ready} />
+        <DocumentSheet printable={ready.printable} company={company} />
       </>
     );
   }

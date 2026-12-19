@@ -19,6 +19,7 @@ import { getAccountsByCode, postJournal, reverseJournal } from '@/modules/financ
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
 import { LINE_ORDER } from '@/shared/listing';
 import { calendarDay } from '@/shared/business-date';
+import { printedParties } from '../printed-details';
 
 export interface InvoiceLineInput {
   productId: string;
@@ -221,6 +222,7 @@ export class InvoiceService {
       db.salesInvoice.findMany({
         where,
         include: { customer: true, _count: { select: { lines: true, paymentApplications: true } } },
+        omit: { companyDetails: true, customerDetails: true },
         // Break createdAt ties so offset pages never repeat or skip rows.
         orderBy: options.sort === 'dueDate'
           ? [{ dueDate: 'asc' }, { invoiceNumber: 'asc' }]
@@ -277,7 +279,10 @@ export class InvoiceService {
 
   async issue(orgId: string, id: string, actorId: string) {
     return db.$transaction(async (tx) => {
-      const invoice = await tx.salesInvoice.findFirst({ where: { id, orgId } });
+      const invoice = await tx.salesInvoice.findFirst({
+        where: { id, orgId },
+        include: { lines: { select: { id: true, product: { select: { sku: true, name: true, unit: true } } } } },
+      });
       if (!invoice) throw new DomainError('Invoice not found', 'NOT_FOUND');
       if (invoice.status !== 'DRAFT') throw new DomainError('Only draft invoices can be issued', 'CONFLICT');
       // A zero-total invoice (a free-of-charge order) has nothing to post, as a journal needs
@@ -314,7 +319,12 @@ export class InvoiceService {
       const now = new Date();
       const updated = await tx.salesInvoice.update({
         where: { id },
-        data: nothingToCollect ? { status: 'PAID', sentAt: now, paidAt: now } : { status: 'SENT', sentAt: now },
+        data: {
+          ...(nothingToCollect ? { status: 'PAID', sentAt: now, paidAt: now } : { status: 'SENT', sentAt: now }),
+          // From now on the invoice prints what it says today.
+          ...(await printedParties(tx, orgId, invoice.customerId)),
+          lines: { update: invoice.lines.map((line) => ({ where: { id: line.id }, data: line.product })) },
+        },
         include: invoiceInclude,
       });
       await writeAudit(tx, {

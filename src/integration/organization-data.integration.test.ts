@@ -162,6 +162,11 @@ describe.skipIf(!databaseAvailable)('organization data on PostgreSQL', () => {
 
     // Amounts are exact, dates are ISO, and settings and audit values keep their structure.
     expect(tables.SalesOrder).toEqual([expect.objectContaining({ total: '40.5', status: 'SHIPPED' })]);
+    expect(tables.SalesInvoice).toEqual([expect.objectContaining({
+      companyDetails: expect.objectContaining({ name: `Mine Tenant ${mine.runId}` }),
+      customerDetails: expect.objectContaining({ name: 'Mine customer' }),
+    })]);
+    expect(tables.SalesInvoiceLine).toEqual([expect.objectContaining({ sku: 'Mine-WIDGET', name: 'Mine widget', unit: 'EA' })]);
     expect(tables.Organization[0]).toMatchObject({ id: mine.orgId, settings: { defaultPriceListId: expect.any(String) } });
     expect(tables.FinPayment.map((row) => row.date)).toEqual([
       expect.stringMatching(/^\d{4}-\d\d-\d\dT00:00:00\.000Z$/),

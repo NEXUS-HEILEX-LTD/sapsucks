@@ -12,6 +12,7 @@ import { closeOrganization } from './organization-closing';
 import { closedOrganizationRetentionDays } from './organization-deletion';
 import { AdminUserService, isSupportedPermission } from './user-service';
 import { isValidTimeZone } from '@/shared/business-date';
+import { companyDetailsOf } from '@/shared/company-details';
 import { configuredDefault, syncDefaultFlags, type DefaultKey } from '@/shared/db/organization-defaults';
 import { idsFilter, pageArgs, pagedListInput, pageResult } from '@/shared/listing';
 
@@ -131,28 +132,6 @@ function settingsRecord(settings: Prisma.JsonValue): Record<string, unknown> {
     : {};
 }
 
-/** The optional details settingsSchema accepts about the company. */
-interface CompanyDetails {
-  address: { street?: string; city?: string; state?: string; zip?: string; country?: string } | null;
-  taxId: string | null;
-  email: string | null;
-  phone: string | null;
-  paymentInstructions: string | null;
-}
-
-/** What printed documents show about the organization. */
-function companyDetailsView(organization: { name: string; settings: Prisma.JsonValue }): CompanyDetails & { name: string } {
-  const settings = settingsRecord(organization.settings) as Partial<CompanyDetails>;
-  return {
-    name: organization.name,
-    address: settings.address ?? null,
-    taxId: settings.taxId ?? null,
-    email: settings.email ?? null,
-    phone: settings.phone ?? null,
-    paymentInstructions: settings.paymentInstructions ?? null,
-  };
-}
-
 function isUniqueConstraintError(error: unknown): boolean {
   return (
     typeof error === 'object' &&
@@ -175,7 +154,7 @@ const organizationRouter = createTRPCRouter({
     'sales.quotes.read',
     'sales.invoices.read',
     'purchasing.purchase-orders.read',
-  ]).query(async ({ ctx }) => companyDetailsView(
+  ]).query(async ({ ctx }) => companyDetailsOf(
     await db.organization.findUniqueOrThrow({
       where: { id: ctx.user.orgId },
       select: { name: true, settings: true },

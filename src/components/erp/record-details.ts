@@ -20,7 +20,8 @@ const RELATION_LABELS: Record<string, string> = {
   reversalOf: 'Reverses',
   invoice: 'Invoice',
 };
-const HIDDEN = ['id', 'orgId', 'passwordHash', 'lines'];
+// What an issued document prints about the company and the customer is for its print page.
+const HIDDEN = ['id', 'orgId', 'passwordHash', 'lines', 'companyDetails', 'customerDetails'];
 const CODES = ['type', 'method', 'reason', 'referenceType', 'entityType'];
 const AMOUNTS = ['total', 'subtotal', 'cost', 'balance', 'totalDebits', 'totalCredits'];
 

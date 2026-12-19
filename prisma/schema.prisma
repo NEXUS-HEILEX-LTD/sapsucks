@@ -343,6 +343,11 @@ model SalesInvoice {
   createdAt     DateTime      @default(now()) @map("created_at")
   updatedAt     DateTime      @updatedAt @map("updated_at")
 
+  /// What an issued invoice prints about the company and the customer, whatever changes later. Null
+  /// on a draft, which prints today's details.
+  companyDetails  Json? @map("company_details")
+  customerDetails Json? @map("customer_details")
+
   org                 Organization            @relation(fields: [orgId], references: [id], onDelete: Cascade)
   customer            SalesCustomer           @relation(fields: [customerId], references: [id])
   order               SalesOrder              @relation(fields: [orderId], references: [id])
@@ -376,6 +381,11 @@ model SalesInvoiceLine {
   unitPrice  Decimal @map("unit_price") @db.Decimal(19, 4)
   discount   Decimal @default(0) @db.Decimal(5, 2)
   total      Decimal @db.Decimal(19, 4)
+
+  /// What an issued invoice prints for the product. Null on a draft, which prints the product as it is.
+  sku  String?
+  name String?
+  unit String?
 
   invoice SalesInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   product InvProduct   @relation(fields: [productId], references: [id])

@@ -12,6 +12,7 @@ describe('recordDetails', () => {
     const details = recordDetails({
       id: ID, orgId: ID, customerId: ID, orderId: ID, createdBy: ID, quoteId: null, invoiceNumber: 'INV-000001',
       status: 'PAID', taxRate: '10', total: '82.5', lines: [{ id: ID }], arEntries: [{ id: ID }],
+      companyDetails: { name: 'Brightline Supply' }, customerDetails: { name: 'Harbor Hotel Ltd' },
       customer: { id: ID, name: 'Harbor Hotel', notes: 'Pays late' }, order: { id: ID, orderNumber: 'SO-000001' }, creator: { name: 'Riley' },
     }, 'USD', []);
 

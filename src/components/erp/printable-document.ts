@@ -39,6 +39,8 @@ interface Line {
 export interface PrintableDocument {
   title: string;
   number: string;
+  /** The sender as stored when the document was issued; without it, today's company details are printed. */
+  company?: CompanyDetails;
   mark?: Mark;
   facts: Array<{ label: string; value: string }>;
   parties: Party[];
@@ -86,25 +88,38 @@ function partyAddress(address: unknown): string[] {
   return ['street', 'city', 'state', 'zip'].some((name) => valueAt(address, name)) ? addressLines(address) : [];
 }
 
+interface ProductDetails {
+  sku: string;
+  name: string;
+  unit: string;
+}
+
+/** A line of an issued document has its own product details; the others print the product as it is. */
 function printableLine(
   line: {
     quantity: unknown;
     total: unknown;
     discount?: unknown;
-    product: { sku: string; name: string; unit: string };
-  },
+    product: ProductDetails;
+  } & { [Detail in keyof ProductDetails]?: string | null },
   unitPrice: unknown,
   currency: string
 ): Line {
   return {
-    sku: line.product.sku,
-    name: line.product.name,
+    sku: line.sku ?? line.product.sku,
+    name: line.name ?? line.product.name,
     quantity: formatNumber(line.quantity, 4),
-    unit: line.product.unit,
+    unit: line.unit ?? line.product.unit,
     unitPrice: formatMoney(unitPrice, currency, 4),
     discount: Number(line.discount ?? 0) > 0 ? formatPercent(line.discount) : undefined,
     total: formatMoney(line.total, currency),
   };
+}
+
+/** Who a sales document is for: as stored when it was issued, or else the customer as it is now. */
+function customerParty(label: string, document: Pick<Quote, 'customer'> & { customerDetails?: unknown }): Party {
+  const customer = (document.customerDetails ?? document.customer) as Pick<Quote['customer'], 'name' | 'billingAddress' | 'taxId'>;
+  return { label, name: customer.name, address: partyAddress(customer.billingAddress), taxId: customer.taxId };
 }
 
 function documentTotals(document: { subtotal: unknown; taxRate: unknown; taxAmount: unknown; total: unknown; currency: string }) {
@@ -126,12 +141,7 @@ export function printableQuote(quote: Quote): PrintableDocument {
       ...(quote.validUntil ? [{ label: 'Valid until', value: formatDate(quote.validUntil) }] : []),
       statusFact(quote.status, { CONVERTED: 'Ordered' }),
     ],
-    parties: [{
-      label: 'Quote for',
-      name: quote.customer.name,
-      address: partyAddress(quote.customer.billingAddress),
-      taxId: quote.customer.taxId,
-    }],
+    parties: [customerParty('Quote for', quote)],
     lines: quote.lines.map((line) => printableLine(line, line.unitPrice, quote.currency)),
     hasDiscounts: true,
     totals: documentTotals(quote),
@@ -147,18 +157,14 @@ export function printableInvoice(invoice: Invoice): PrintableDocument {
   return {
     title: 'Invoice',
     number: invoice.invoiceNumber,
+    company: (invoice.companyDetails as CompanyDetails | null) ?? undefined,
     mark: invoiceMarks[invoice.status],
     facts: [
       { label: 'Invoice date', value: formatDate(invoice.issueDate) },
       { label: 'Due date', value: formatDate(invoice.dueDate) },
       statusFact(invoice.status, { PARTIAL: 'Partially paid' }),
     ],
-    parties: [{
-      label: 'Bill to',
-      name: invoice.customer.name,
-      address: partyAddress(invoice.customer.billingAddress),
-      taxId: invoice.customer.taxId,
-    }],
+    parties: [customerParty('Bill to', invoice)],
     lines: invoice.lines.map((line) => printableLine(line, line.unitPrice, invoice.currency)),
     hasDiscounts: true,
     totals: [

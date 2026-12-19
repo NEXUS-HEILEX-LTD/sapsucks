@@ -707,7 +707,7 @@ function DetailPanel({
             <div className="mt-3 space-y-2">
               {resolvedRow.lines.map((line: Record<string, any>, index: number) => (
                 <div key={String(line.id ?? index)} className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-                  <span className="font-semibold text-slate-950">{String(line.product?.name ?? line.account?.name ?? `Line ${index + 1}`)}</span>
+                  <span className="font-semibold text-slate-950">{String(line.name ?? line.product?.name ?? line.account?.name ?? `Line ${index + 1}`)}</span>
                   {line.total !== undefined ? <span className="float-right font-semibold">{formatMoney(line.total, currency)}</span> : null}
                   <span className="mt-0.5 block">{lineFigures(line, currency)}</span>
                 </div>

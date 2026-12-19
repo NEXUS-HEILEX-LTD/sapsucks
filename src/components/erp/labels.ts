@@ -1,5 +1,6 @@
 /** What people call the records that the audit log and the ledger name by their model or source. */
 const RECORDS: Record<string, string> = {
+  DataImport: 'Import',
   FinAccount: 'Account',
   FinJournal: 'Journal entry',
   FinPayment: 'Payment',
@@ -45,6 +46,7 @@ const ACTIONS: Record<string, string> = {
   ENTER_OPENING_BALANCE: 'Entered as opening balance',
   EXPIRE: 'Expired',
   EXPORT: 'Data exported',
+  IMPORT: 'Imported',
   INVENTORY_REVALUATION: 'Inventory revalued',
   ISSUE: 'Issued',
   MARK_OVERDUE: 'Became overdue',

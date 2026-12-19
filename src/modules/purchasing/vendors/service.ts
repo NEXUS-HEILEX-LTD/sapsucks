@@ -1,7 +1,7 @@
 import { Prisma, type PurVendor } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
-import { writeAudit } from '@/shared/db/erp';
+import { writeAudit, writeAudits, type TransactionClient } from '@/shared/db/erp';
 import { DomainError } from '@/shared/domain';
 import { assertVendorCanBeRetired } from './retirement';
 
@@ -13,7 +13,7 @@ interface Address extends Prisma.InputJsonObject {
   country?: string;
 }
 
-interface CreateVendorInput {
+export interface CreateVendorInput {
   name: string;
   code: string;
   email?: string;
@@ -58,22 +58,24 @@ function auditSnapshot(vendor: PurVendor): Prisma.InputJsonObject {
   };
 }
 
+function newVendor(orgId: string, input: CreateVendorInput) {
+  return {
+    orgId,
+    code: input.code.trim().toUpperCase(),
+    name: input.name.trim(),
+    email: input.email?.trim().toLowerCase(),
+    phone: input.phone,
+    address: input.address,
+    taxId: input.taxId,
+    paymentTerms: input.paymentTerms,
+    notes: input.notes,
+  };
+}
+
 export class VendorService {
   async create(orgId: string, input: CreateVendorInput, actorId?: string) {
     return db.$transaction(async (tx) => {
-      const vendor = await tx.purVendor.create({
-        data: {
-          orgId,
-          code: input.code.trim().toUpperCase(),
-          name: input.name.trim(),
-          email: input.email?.trim().toLowerCase(),
-          phone: input.phone,
-          address: input.address,
-          taxId: input.taxId,
-          paymentTerms: input.paymentTerms,
-          notes: input.notes,
-        },
-      });
+      const vendor = await tx.purVendor.create({ data: newVendor(orgId, input) });
       await writeAudit(tx, {
         orgId,
         userId: actorId,
@@ -84,6 +86,14 @@ export class VendorService {
       });
       return vendor;
     });
+  }
+
+  /** Creates the vendors of an import, in its transaction. */
+  async createMany(tx: TransactionClient, orgId: string, inputs: CreateVendorInput[], actorId: string) {
+    const vendors = await tx.purVendor.createManyAndReturn({ data: inputs.map((input) => newVendor(orgId, input)) });
+    await writeAudits(tx, vendors.map((vendor) => ({
+      orgId, userId: actorId, entityType: 'PurVendor', entityId: vendor.id, action: 'CREATE', newValues: auditSnapshot(vendor),
+    })));
   }
 
   async getById(orgId: string, id: string) {

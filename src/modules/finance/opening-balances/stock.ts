@@ -3,11 +3,12 @@ import { businessDate, isoDay, organizationTimeZone } from '@/shared/business-da
 import { db } from '@/shared/db/client';
 import { writeAudits, type TransactionClient } from '@/shared/db/erp';
 import { organizationSettings } from '@/shared/db/organization-defaults';
+import { bulkTransaction } from '@/shared/db/transactions';
 import { DomainError } from '@/shared/domain';
 import { pageArgs, pageResult, type PagedListOptions } from '@/shared/listing';
 import { hasAtMostPlaces, roundMoney, roundUnit, sumDecimals, toDecimal, UNIT_AMOUNT_PLACES, type DecimalValue } from '@/shared/money';
 import { getAccountsByCode, postJournals, reverseJournals } from '@/modules/finance/posting';
-import { bulkTransaction, dateForOpeningEntries, MAX_AMOUNT, openingAccountId, type Actor, type OpeningProblem } from './cut-over';
+import { dateForOpeningEntries, MAX_AMOUNT, openingAccountId, type Actor, type OpeningProblem } from './cut-over';
 
 /** Stock that was on hand at the end of the cut-over date, and what one unit of it had cost. */
 export interface OpeningStock {

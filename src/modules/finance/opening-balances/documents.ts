@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { isoDay } from '@/shared/business-date';
 import { db } from '@/shared/db/client';
 import { assertBaseCurrency, businessDateFor, writeAudits, type TransactionClient } from '@/shared/db/erp';
+import { bulkTransaction } from '@/shared/db/transactions';
 import { DomainError } from '@/shared/domain';
 import { pageArgs, pageResult, type PagedListOptions } from '@/shared/listing';
 import { hasAtMostPlaces, MONEY_PLACES, toDecimal, type DecimalValue } from '@/shared/money';
@@ -12,7 +13,7 @@ import {
   reverseJournal,
   reverseJournals,
 } from '@/modules/finance/posting';
-import { bulkTransaction, dateForOpeningEntries, MAX_AMOUNT, openingAccountId, type Actor, type OpeningProblem } from './cut-over';
+import { dateForOpeningEntries, MAX_AMOUNT, openingAccountId, type Actor, type OpeningProblem } from './cut-over';
 
 export type OpeningDocumentKind = 'invoices' | 'bills';
 

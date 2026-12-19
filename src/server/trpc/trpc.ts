@@ -3,6 +3,7 @@ import { initTRPC, TRPCError } from '@trpc/server';
 import superjson from 'superjson';
 import { ZodError } from 'zod';
 import { getEffectivePermissions, hasPermission } from '@/core/permissions';
+import { isSerializationFailure } from '@/shared/db/transactions';
 import { DomainError } from '@/shared/domain';
 
 export interface Context {
@@ -59,11 +60,6 @@ export function uniqueViolationMessage(error: Prisma.PrismaClientKnownRequestErr
   return columns.length
     ? `A record with this ${columns.join(' and ')} already exists`
     : 'A record with these values already exists';
-}
-
-/** Raw queries report a serialization failure under PostgreSQL's own code, not Prisma's P2034. */
-function isSerializationFailure(error: Prisma.PrismaClientKnownRequestError): boolean {
-  return error.code === 'P2034' || (error.code === 'P2010' && error.meta?.code === '40001');
 }
 
 const domainErrorMiddleware = t.middleware(async ({ next }) => {

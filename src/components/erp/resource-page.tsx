@@ -896,7 +896,12 @@ export function ResourcePage({ config }: { config: ResourceConfig }) {
         eyebrow={config.eyebrow}
         title={config.title}
         description={config.description}
-        actions={canCreate ? <PrimaryButton onClick={openCreate}>New {config.noun}</PrimaryButton> : undefined}
+        actions={canCreate ? (
+          <>
+            {config.importKind ? <Link href={`/administration/import?kind=${config.importKind}`} className="erp-button erp-button-secondary">Import</Link> : null}
+            <PrimaryButton onClick={openCreate}>New {config.noun}</PrimaryButton>
+          </>
+        ) : undefined}
       />
 
       <section className="erp-card overflow-hidden">

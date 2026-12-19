@@ -1,4 +1,3 @@
-import { Prisma } from '@prisma/client';
 import { isoDay } from '@/shared/business-date';
 import type { TransactionClient } from '@/shared/db/erp';
 import { DomainError } from '@/shared/domain';
@@ -25,13 +24,6 @@ export interface OpeningProblem<Field> {
 
 /** Far more than any real amount, and few enough digits that sums and JSON numbers stay exact. */
 export const MAX_AMOUNT = 99_999_999_999;
-
-/** Entering or undoing thousands of opening balances takes longer than the 5 seconds Prisma allows. */
-export const bulkTransaction = {
-  isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-  maxWait: 10_000,
-  timeout: 120_000,
-} as const;
 
 /**
  * The account for opening balances: the only system account among the 39xx codes. Its code is 3900,

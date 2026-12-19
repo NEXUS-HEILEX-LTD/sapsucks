@@ -1,17 +1,18 @@
 import { Prisma, type InvProduct } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
-import { writeAudit } from '@/shared/db/erp';
+import { writeAudit, writeAudits, type TransactionClient } from '@/shared/db/erp';
 import { DomainError } from '@/shared/domain';
+import type { DecimalValue } from '@/shared/money';
 import { assertProductCanBeRetired } from '../retirement';
 
-interface CreateProductInput {
+export interface CreateProductInput {
   sku: string;
   name: string;
   description?: string;
   unit?: string;
-  cost?: number;
-  reorderLevel?: number | null;
+  cost?: DecimalValue;
+  reorderLevel?: DecimalValue | null;
   category?: string;
 }
 
@@ -61,21 +62,23 @@ function auditSnapshot(product: InvProduct): Prisma.InputJsonObject {
   };
 }
 
+function newProduct(orgId: string, input: CreateProductInput) {
+  return {
+    orgId,
+    sku: input.sku,
+    name: input.name,
+    description: input.description,
+    unit: input.unit,
+    cost: input.cost,
+    reorderLevel: input.reorderLevel ?? undefined,
+    category: input.category,
+  };
+}
+
 export class ProductService {
   async create(orgId: string, input: CreateProductInput, actorId?: string) {
     return db.$transaction(async (tx) => {
-      const product = await tx.invProduct.create({
-        data: {
-          orgId,
-          sku: input.sku,
-          name: input.name,
-          description: input.description,
-          unit: input.unit,
-          cost: input.cost,
-          reorderLevel: input.reorderLevel ?? undefined,
-          category: input.category,
-        },
-      });
+      const product = await tx.invProduct.create({ data: newProduct(orgId, input) });
       await writeAudit(tx, {
         orgId,
         userId: actorId,
@@ -86,6 +89,15 @@ export class ProductService {
       });
       return product;
     });
+  }
+
+  /** Creates the products of an import, in its transaction. */
+  async createMany(tx: TransactionClient, orgId: string, inputs: CreateProductInput[], actorId: string) {
+    const products = await tx.invProduct.createManyAndReturn({ data: inputs.map((input) => newProduct(orgId, input)) });
+    await writeAudits(tx, products.map((product) => ({
+      orgId, userId: actorId, entityType: 'InvProduct', entityId: product.id, action: 'CREATE', newValues: auditSnapshot(product),
+    })));
+    return products;
   }
 
   async getById(orgId: string, id: string) {

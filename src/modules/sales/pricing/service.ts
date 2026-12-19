@@ -1,7 +1,8 @@
 import type { Prisma } from '@prisma/client';
 import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
-import { assertBaseCurrency, assertProducts, writeAudit } from '@/shared/db/erp';
+import { assertBaseCurrency, assertProducts, writeAudit, type TransactionClient } from '@/shared/db/erp';
+import type { DecimalValue } from '@/shared/money';
 import { idsFilter, pageArgs, pageResult, type PagedListOptions } from '@/shared/listing';
 import { pricingContext, resolveListPrice } from './resolution';
 import {
@@ -212,6 +213,25 @@ export class PricingService {
         entityId: priceId,
         action: 'DELETE',
       });
+    });
+  }
+
+  /** Adds the prices of imported products, for one unit, in the transaction of the import. */
+  async addPrices(
+    tx: TransactionClient,
+    orgId: string,
+    priceListId: string,
+    prices: Array<{ productId: string; unitPrice: DecimalValue }>,
+    actorId: string
+  ) {
+    await tx.salesPrice.createMany({ data: prices.map((price) => ({ ...price, priceListId, minQuantity: 1 })) });
+    await writeAudit(tx, {
+      orgId,
+      userId: actorId,
+      entityType: 'SalesPriceList',
+      entityId: priceListId,
+      action: 'BULK_SET_PRICES',
+      newValues: { count: prices.length },
     });
   }
 

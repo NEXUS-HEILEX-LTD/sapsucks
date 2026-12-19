@@ -63,7 +63,8 @@ http:
 
     body-size:
       buffering:
-        maxRequestBodyBytes: 1048576 # 1 MiB
+        # 1 MiB. The largest requests are imported files, which take up to 1 MB (src/modules/imports/kinds.ts).
+        maxRequestBodyBytes: 1048576
         disableResponseBuffer: true
 
     # Traefik cannot simply refuse a request, but it can let nobody in: this address is never used.

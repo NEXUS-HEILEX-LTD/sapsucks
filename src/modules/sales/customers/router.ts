@@ -13,20 +13,21 @@ const addressSchema = z.object({
   country: z.string().max(100),
 }).partial();
 
+/** A new customer, entered in the form or imported. */
+export const newCustomerSchema = z.object({
+  name: z.string().min(1, 'Name is required'),
+  email: z.string().email().optional(),
+  phone: z.string().optional(),
+  billingAddress: addressSchema.optional(),
+  shippingAddress: addressSchema.optional(),
+  taxId: z.string().optional(),
+  notes: z.string().optional(),
+  priceListId: z.string().min(1).nullable().optional(),
+});
+
 export const customersRouter = createTRPCRouter({
   create: permissionProcedure('sales.customers.create')
-    .input(
-      z.object({
-        name: z.string().min(1, 'Name is required'),
-        email: z.string().email().optional(),
-        phone: z.string().optional(),
-        billingAddress: addressSchema.optional(),
-        shippingAddress: addressSchema.optional(),
-        taxId: z.string().optional(),
-        notes: z.string().optional(),
-        priceListId: z.string().min(1).nullable().optional(),
-      })
-    )
+    .input(newCustomerSchema)
     .mutation(async ({ ctx, input }) => {
       return customerService.create(ctx.user.orgId, input, ctx.user.id);
     }),

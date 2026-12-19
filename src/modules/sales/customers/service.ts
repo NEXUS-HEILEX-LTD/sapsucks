@@ -3,7 +3,7 @@ import { db } from '@/shared/db/client';
 import { DomainError } from '@/shared/domain';
 import { sumDecimals } from '@/shared/money';
 import { refreshAutomaticStatuses } from '@/shared/db/automatic-statuses';
-import { writeAudit, type TransactionClient } from '@/shared/db/erp';
+import { writeAudit, writeAudits, type TransactionClient } from '@/shared/db/erp';
 
 export interface Address {
   street?: string;
@@ -51,6 +51,20 @@ async function assertPriceList(tx: TransactionClient, orgId: string, priceListId
   if (!priceListId) return;
   const list = await tx.salesPriceList.findFirst({ where: { id: priceListId, orgId }, select: { id: true } });
   if (!list) throw new DomainError('Price list not found', 'NOT_FOUND');
+}
+
+function newCustomer(orgId: string, input: CreateCustomerInput) {
+  return {
+    orgId,
+    priceListId: input.priceListId ?? undefined,
+    name: input.name.trim(),
+    email: input.email?.trim().toLowerCase(),
+    phone: input.phone?.trim(),
+    billingAddress: input.billingAddress as Prisma.InputJsonValue | undefined,
+    shippingAddress: input.shippingAddress as Prisma.InputJsonValue | undefined,
+    taxId: input.taxId?.trim(),
+    notes: input.notes?.trim(),
+  };
 }
 
 /** A Json column update: null stores SQL NULL (Prisma refuses a plain null for Json fields). */
@@ -123,19 +137,7 @@ export class CustomerService {
   async create(orgId: string, input: CreateCustomerInput, actorId?: string) {
     return db.$transaction(async (tx) => {
       await assertPriceList(tx, orgId, input.priceListId);
-      const customer = await tx.salesCustomer.create({
-        data: {
-          orgId,
-          priceListId: input.priceListId ?? undefined,
-          name: input.name.trim(),
-          email: input.email?.trim().toLowerCase(),
-          phone: input.phone?.trim(),
-          billingAddress: input.billingAddress as Prisma.InputJsonValue | undefined,
-          shippingAddress: input.shippingAddress as Prisma.InputJsonValue | undefined,
-          taxId: input.taxId?.trim(),
-          notes: input.notes?.trim(),
-        },
-      });
+      const customer = await tx.salesCustomer.create({ data: newCustomer(orgId, input) });
       await writeAudit(tx, {
         orgId,
         userId: actorId,
@@ -146,6 +148,17 @@ export class CustomerService {
       });
       return customer;
     });
+  }
+
+  /** Creates the customers of an import, in its transaction. */
+  async createMany(tx: TransactionClient, orgId: string, inputs: CreateCustomerInput[], actorId: string) {
+    const customers = await tx.salesCustomer.createManyAndReturn({
+      data: inputs.map((input) => newCustomer(orgId, input)),
+      select: { id: true, name: true, email: true, priceListId: true },
+    });
+    await writeAudits(tx, customers.map(({ id, ...newValues }) => ({
+      orgId, userId: actorId, entityType: 'SalesCustomer', entityId: id, action: 'CREATE', newValues,
+    })));
   }
 
   async getById(orgId: string, id: string) {

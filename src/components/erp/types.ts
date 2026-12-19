@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react';
+import type { ImportKindName } from '@/modules/imports/kinds';
 
 export type FieldKind =
   | 'text'
@@ -152,6 +153,8 @@ export interface ResourceConfig {
   detailSection?: ComponentType<DetailSectionProps>;
   allowCreate?: boolean;
   allowEdit?: boolean;
+  /** Offers to import these records from a spreadsheet to people who can create them. */
+  importKind?: ImportKindName;
   /** Restricts editing to some records, for example drafts. */
   editable?: (row: Record<string, unknown>) => boolean;
   /** The printable page of a record, if it has one, offered in its row and its detail panel. */

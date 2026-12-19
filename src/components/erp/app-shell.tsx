@@ -8,13 +8,15 @@ import { useAuth } from '@/hooks/useAuth';
 import { useOrganizationPreferences } from '@/hooks/useOrganizationPreferences';
 import { useRequireSession } from '@/hooks/useRequireSession';
 import { hasPermission } from '@/core/permissions';
+import { importKinds } from '@/modules/imports/kinds';
 import { SOURCE_CODE_URL } from '@/shared/source-code';
 import { configureFormatting, initials } from './utils';
 
 interface NavItem {
   label: string;
   href: string;
-  permission: string;
+  /** Needed to see the item; of several, any one. */
+  permission: string | string[];
   badge?: string;
 }
 
@@ -75,6 +77,7 @@ const navigation: NavGroup[] = [
     items: [
       { label: 'Users', href: '/administration/users', permission: 'users.read' },
       { label: 'Organization', href: '/administration/organization', permission: 'settings.read' },
+      { label: 'Import', href: '/administration/import', permission: Object.values(importKinds).map((kind) => kind.permission) },
       { label: 'Audit log', href: '/administration/audit', permission: 'audit.read' },
     ],
   },
@@ -140,7 +143,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return navigation
       .map((group) => ({
         ...group,
-        items: group.items.filter((item) => hasPermission(permissions, item.permission)),
+        items: group.items.filter((item) => [item.permission].flat().some((permission) => hasPermission(permissions, permission))),
       }))
       .filter((group) => group.items.length > 0);
   }, [user?.permissions]);

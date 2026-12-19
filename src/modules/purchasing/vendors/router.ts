@@ -13,20 +13,21 @@ const addressSchema = z.object({
   country: z.string().max(100),
 }).partial();
 
+/** A new vendor, entered in the form or imported. */
+export const newVendorSchema = z.object({
+  name: z.string().min(1, 'Name is required'),
+  code: z.string().min(1, 'Code is required'),
+  email: z.string().email().optional(),
+  phone: z.string().optional(),
+  address: addressSchema.optional(),
+  taxId: z.string().optional(),
+  paymentTerms: z.string().max(100).optional(),
+  notes: z.string().max(2_000).optional(),
+});
+
 export const vendorsRouter = createTRPCRouter({
   create: permissionProcedure('purchasing.vendors.create')
-    .input(
-      z.object({
-        name: z.string().min(1, 'Name is required'),
-        code: z.string().min(1, 'Code is required'),
-        email: z.string().email().optional(),
-        phone: z.string().optional(),
-        address: addressSchema.optional(),
-        taxId: z.string().optional(),
-        paymentTerms: z.string().max(100).optional(),
-        notes: z.string().max(2_000).optional(),
-      })
-    )
+    .input(newVendorSchema)
     .mutation(async ({ ctx, input }) => {
       return vendorService.create(ctx.user.orgId, input, ctx.user.id);
     }),

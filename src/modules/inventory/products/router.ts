@@ -5,19 +5,20 @@ import { ProductService } from './service';
 
 const productService = new ProductService();
 
+/** A new product, entered in the form or imported. */
+export const newProductSchema = z.object({
+  sku: z.string().min(1, 'SKU is required'),
+  name: z.string().min(1, 'Name is required'),
+  description: z.string().optional(),
+  unit: z.string().optional(),
+  cost: z.number().min(0).optional(),
+  reorderLevel: z.number().finite().min(0).nullable().optional(),
+  category: z.string().optional(),
+});
+
 export const productsRouter = createTRPCRouter({
   create: permissionProcedure('inventory.products.create')
-    .input(
-      z.object({
-        sku: z.string().min(1, 'SKU is required'),
-        name: z.string().min(1, 'Name is required'),
-        description: z.string().optional(),
-        unit: z.string().optional(),
-        cost: z.number().min(0).optional(),
-        reorderLevel: z.number().finite().min(0).nullable().optional(),
-        category: z.string().optional(),
-      })
-    )
+    .input(newProductSchema)
     .mutation(async ({ ctx, input }) => {
       return productService.create(ctx.user.orgId, input, ctx.user.id);
     }),

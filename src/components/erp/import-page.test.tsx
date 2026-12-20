@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pageOf, queryResult } from '@/test/trpc-mock';
 
-const trpcCalls = vi.hoisted(() => ({ query: vi.fn(), mutate: vi.fn() }));
+const trpcCalls = vi.hoisted(() => ({ query: vi.fn(), mutate: vi.fn(), invalidate: vi.fn() }));
 const auth = vi.hoisted(() => ({ role: 'OWNER', permissions: ['*'] as string[] }));
 
 vi.mock('@/lib/trpc/client', async () => ({
@@ -59,6 +59,7 @@ describe('ImportPage', () => {
     window.history.replaceState(null, '', '/administration/import');
     trpcCalls.query.mockReset().mockImplementation((path: string) => queryResult(path === 'auth.preferences' ? { currency: 'USD' } : pageOf([])));
     trpcCalls.mutate.mockReset().mockResolvedValue({ ...report(), idempotencyKey: 'key-1' });
+    trpcCalls.invalidate.mockReset();
   });
   afterEach(() => {
     cleanup();
@@ -78,9 +79,12 @@ describe('ImportPage', () => {
       .toEqual([['Name', 'Email'], ['Harbor Hotel', 'a@harbor.example'], ['Pier Cafe', '']]);
 
     trpcCalls.mutate.mockResolvedValueOnce({ imported: 2, report: null });
+    expect(trpcCalls.invalidate).not.toHaveBeenCalled();
     fireEvent.click(button('Import 2 customers')!);
 
     expect((await screen.findByText(/were imported/)).textContent).toBe('2 customers were imported. See them');
+    // Every list is loaded again, not only the one of customers.
+    expect(trpcCalls.invalidate).toHaveBeenCalledWith('');
     expect(sent().at(-1)).toEqual(['imports.customers.run', { csv: CSV, idempotencyKey: 'key-1' }]);
     expect(screen.getByRole('link', { name: 'See them' }).getAttribute('href')).toBe('/sales/customers');
     expect((screen.getByLabelText('Cells from your spreadsheet') as HTMLTextAreaElement).value).toBe('');

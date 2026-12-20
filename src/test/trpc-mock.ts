@@ -3,6 +3,7 @@ import { useState } from 'react';
 export interface TrpcCalls {
   query: (path: string, input: unknown, options?: { enabled?: boolean }) => unknown;
   mutate: (path: string, input: unknown) => unknown;
+  invalidate?: (path: string) => unknown;
 }
 
 /**
@@ -39,7 +40,7 @@ export function createTrpcProxy(calls: TrpcCalls): unknown {
           };
         };
       }
-      if (property === 'useUtils') return () => utilsProxy();
+      if (property === 'useUtils') return () => utilsProxy(calls);
       return make([...path, property]);
     },
   });
@@ -47,11 +48,12 @@ export function createTrpcProxy(calls: TrpcCalls): unknown {
 }
 
 /** useUtils(): every path resolves, and invalidate/refetch/reset resolve immediately. */
-function utilsProxy(): unknown {
+function utilsProxy(calls: TrpcCalls, path: string[] = []): unknown {
   return new Proxy(() => undefined, {
     get(_target, property: string) {
-      if (property === 'invalidate' || property === 'refetch' || property === 'reset') return async () => undefined;
-      return utilsProxy();
+      if (property === 'invalidate') return async () => { calls.invalidate?.(path.join('.')); };
+      if (property === 'refetch' || property === 'reset') return async () => undefined;
+      return utilsProxy(calls, [...path, property]);
     },
   });
 }

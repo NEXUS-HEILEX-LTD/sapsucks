@@ -118,6 +118,7 @@ function ImportForm({ name }: { name: ImportKindName }) {
   const [message, setMessage] = useState('');
   const [result, setResult] = useState<{ csv: string; packed: string; report: Report; idempotencyKey: string } | null>(null);
   const [imported, setImported] = useState<number | null>(null);
+  const utils = trpc.useUtils();
   const check = trpc.imports[name].check.useMutation({ retry: false });
   const run = trpc.imports[name].run.useMutation({ retry: false });
   const csv = file?.csv ?? pasted;
@@ -168,6 +169,8 @@ function ImportForm({ name }: { name: ImportKindName }) {
       setFile(null);
       setPasted('');
       setImported(count);
+      // The lists and pickers that were open before don't have these records yet.
+      void utils.invalidate();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'The file could not be imported.');
     }

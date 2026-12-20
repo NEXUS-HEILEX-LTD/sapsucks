@@ -228,7 +228,8 @@ docker compose up --detach --build --wait
 
 If the new version has damaged data, or its release notes say that the previous one
 does not work anymore, also return to the database from before the upgrade, with the
-time that you wrote down. Everything entered since then is lost:
+time that you wrote down. Everything entered since then is lost. Versions from before
+20 December 2026 need this as soon as an opening invoice or bill has been entered:
 
 ```sh
 git checkout VERSION

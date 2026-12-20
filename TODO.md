@@ -13,8 +13,8 @@ These need a person, not code.
 - [ ] **Restore drill on that server:** run `deploy/restore-drill.sh` there and note how long it takes. The targets
   are to lose at most 15 minutes of work and to be back within 4 hours. So far, the drill has only run in CI, on a
   small database.
-- [ ] **Trial month:** run SAPSucks next to the company's existing books for a full month, close the month in both,
-  and compare.
+- [ ] **Trial month:** [move the company in](docs/ACCOUNTING.md#moving-in-from-another-system), run SAPSucks next to its
+  existing books for a full month, close the month in both, and compare.
 
 ## Choices you can still change
 
@@ -24,7 +24,9 @@ The accounting rules are in the guide. These are the others:
 - **Closed organizations** are kept for ten years before they can be deleted. Nobody can sign in meanwhile, and
   their users' email addresses stay taken.
 - **Roles:** accountants can credit and write off invoices and close months; only administrators and owners can reopen
-  a month. Warehouse staff can't record customer returns, because a return is a credit note.
+  a month. Warehouse staff can't record customer returns, because a return is a credit note. Accountants can look at
+  products and warehouses, because they enter opening stock.
+- **Imports** take up to 5,000 rows and 5 MB at a time. Two customers with the same name need different email addresses.
 - **Retiring** a customer, vendor or product is refused while there is open business with it.
 - **Reorder levels** are per product and compare with what is available in all warehouses together.
 - **Prices:** quantity prices start at one unit, so a fraction of a unit takes the one-unit price.
@@ -41,6 +43,9 @@ The accounting rules are in the guide. These are the others:
 - [ ] Invoice lines for freight and services, and vendor bills without a purchase order.
 - [ ] Returns to vendors after billing, and partial shipments.
 - [ ] Bank reconciliation, several currencies, and tax by line.
+- [ ] Import files with the dates and decimal commas of the company's own spreadsheet. For now, dates have to be written
+  like 2026-12-31 and numbers like 1234.56.
+- [ ] Import money that customers or the company paid in advance. The guide has a way around it.
 - [ ] Date an invoice on the day it is sent. It keeps the day it was created, so a draft left over from a closed month
   has to be cancelled and made again.
 - [ ] A second step when signing in.

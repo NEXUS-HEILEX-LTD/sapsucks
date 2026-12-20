@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { ImportKind } from './kinds';
@@ -67,6 +68,26 @@ describe('the columns of a file', () => {
     expect(read(rows(5_000)).rows).toHaveLength(5_000);
     expect(problems(read(rows(5_001)))).toEqual([[null, null, 'The file has 5001 rows, and 5000 can be imported at a time. Split it up']]);
   });
+
+  it('never take much memory, although a request of 6 KB can unpack to millions of rows or cells', () => {
+    const script = `
+      import { importKinds, MAX_IMPORT_BYTES } from './src/modules/imports/kinds.ts';
+      import { Sheet } from './src/modules/imports/sheet.ts';
+      const full = (start, repeated, end = '') =>
+        start + repeated.repeat((MAX_IMPORT_BYTES - start.length - end.length) / repeated.length) + end;
+      const files = [full('', '\\n'), full('Name\\n', 'a\\n'), full('', ',', 'a'), full('Name\\n"', '""', '"')];
+      const sheets = files.map((csv) => Sheet.read(importKinds.customers, csv));
+      console.log(JSON.stringify(sheets.map(({ rows, problems }) => problems[0]?.message ?? rows.length)));
+    `;
+    // Runs out of memory unless the rows and cells that are not needed are given up at once.
+    const options = ['--max-old-space-size=128', '--import', 'tsx', '--input-type=module', '--eval', script];
+    expect(JSON.parse(execFileSync(process.execPath, options, { encoding: 'utf8' }))).toEqual([
+      'There is nothing to import: the file is empty',
+      'The file has 2499997 rows, and 5000 can be imported at a time. Split it up',
+      'This row has more cells than a spreadsheet can have',
+      1,
+    ]);
+  }, 30_000);
 
   it('never import the example row of the template, however the spreadsheet has rewritten it', () => {
     expect(problems(read('Part code,Name,Bought on\nEXAMPLE,Example part,31.12.26\nB-1,Bolt,2026-12-31')))

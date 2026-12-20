@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import type { z } from 'zod';
-import { CsvError, parseCsv, type CsvRow } from '@/shared/csv';
+import { CsvError, csvRows, type CsvRow } from '@/shared/csv';
 import { hasAtMostPlaces, type Decimal } from '@/shared/money';
 import { MAX_IMPORT_ROWS, type ImportColumn, type ImportKind } from './kinds';
 
@@ -38,7 +38,7 @@ export class Sheet {
   static read(kind: ImportKind, csv: string): Sheet {
     const sheet = new Sheet(kind.columns);
     try {
-      sheet.addRows(parseCsv(csv));
+      sheet.addRows(csvRows(csv));
     } catch (error) {
       if (!(error instanceof CsvError)) throw error;
       sheet.problems.push({ row: error.row, column: null, message: error.message });
@@ -55,19 +55,30 @@ export class Sheet {
     return this.columns.find((column) => column.field === field)!;
   }
 
-  private addRows(parsed: CsvRow[]): void {
-    const [header, ...body] = parsed
-      .map(({ row, cells }) => ({ row, cells: cells.map((cell) => cell.trim()) }))
-      .filter(({ cells }) => cells.some(Boolean));
+  private addRows(rows: Iterable<CsvRow>): void {
+    let header: CsvRow | undefined;
+    let count = 0;
+    const body: CsvRow[] = [];
+    for (const { row, cells: untrimmed } of rows) {
+      const cells = untrimmed.map((cell) => cell.trim());
+      if (!cells.some(Boolean)) continue;
+      if (!header) {
+        header = { row, cells };
+        continue;
+      }
+      count += 1;
+      // Rows over the limit are only counted: there can be millions, too many to keep.
+      if (count <= MAX_IMPORT_ROWS) body.push({ row, cells });
+    }
     if (!header) return this.reject('There is nothing to import: the file is empty');
     // Workbooks and other files that are not text are full of these.
     if (header.cells.some((cell) => cell.includes('\0'))) {
       return this.reject('This is not a CSV file. Save the spreadsheet as CSV, or copy its cells and paste them here');
     }
     if (!this.readHeader(header.cells)) return;
-    if (body.length === 0) return this.reject('There are no rows below the column names');
-    if (body.length > MAX_IMPORT_ROWS) {
-      return this.reject(`The file has ${body.length} rows, and ${MAX_IMPORT_ROWS} can be imported at a time. Split it up`);
+    if (count === 0) return this.reject('There are no rows below the column names');
+    if (count > MAX_IMPORT_ROWS) {
+      return this.reject(`The file has ${count} rows, and ${MAX_IMPORT_ROWS} can be imported at a time. Split it up`);
     }
     for (const { row, cells } of body) this.addRow(row, cells);
   }

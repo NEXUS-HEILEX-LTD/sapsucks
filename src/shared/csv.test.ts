@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { seededRandom } from '@/test/random';
-import { CsvError, csvRow, parseCsv } from './csv';
+import { CsvError, csvRow, csvRows } from './csv';
 
-const cellsOf = (text: string) => parseCsv(text).map(({ cells }) => cells);
+const cellsOf = (text: string) => [...csvRows(text)].map(({ cells }) => cells);
 
-describe('parseCsv', () => {
+describe('csvRows', () => {
   it.each([
     ['commas', 'Name,Email\nAcme,a@acme.example'],
     ['semicolons', 'Name;Email\nAcme;a@acme.example'],
@@ -32,7 +32,7 @@ describe('parseCsv', () => {
   });
 
   it('numbers rows as the spreadsheet does, with empty rows and line breaks in cells', () => {
-    expect(parseCsv('Name,Notes\n\n"Acme","two\nlines"\n,\nBolt,\n')).toEqual([
+    expect([...csvRows('Name,Notes\n\n"Acme","two\nlines"\n,\nBolt,\n')]).toEqual([
       { row: 1, cells: ['Name', 'Notes'] },
       { row: 2, cells: [''] },
       { row: 3, cells: ['Acme', 'two\nlines'] },
@@ -50,7 +50,7 @@ describe('parseCsv', () => {
   });
 
   it('says in which row a quote is never closed, instead of swallowing the rest of the file', () => {
-    const broken = () => parseCsv('Name,Notes\nAcme,fine\nBolt,"broken\nCog,fine');
+    const broken = () => cellsOf('Name,Notes\nAcme,fine\nBolt,"broken\nCog,fine');
     expect(broken).toThrow(CsvError);
     expect(broken).toThrow('A quotation mark (") in this row is opened but never closed');
     try {
@@ -61,7 +61,13 @@ describe('parseCsv', () => {
   });
 
   it.each(['', '\uFEFF'])('finds no rows in an empty file', (text) => {
-    expect(parseCsv(text)).toEqual([]);
+    expect(cellsOf(text)).toEqual([]);
+  });
+
+  it('refuses a row with more cells than any spreadsheet has columns', () => {
+    const row = (cells: number) => `Name\n${','.repeat(cells - 1)}`;
+    expect(cellsOf(row(20_000))[1]).toHaveLength(20_000);
+    expect(() => cellsOf(row(20_001))).toThrow('This row has more cells than a spreadsheet can have');
   });
 
   it('reads back anything that was written as CSV', () => {

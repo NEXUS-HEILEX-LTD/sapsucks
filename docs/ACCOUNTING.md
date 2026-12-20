@@ -23,9 +23,12 @@ your own, such as several bank accounts or a detailed list of expenses.
 | 2100 | Sales tax payable | Tax on invoices, less tax on credit notes |
 | 2200 | Goods received not invoiced | Goods received until the vendor's bill arrives |
 | 3000 | Owner equity | |
+| 3900 | Opening balances | The other side of what was [brought over from another system](#moving-in-from-another-system), until you move it to the right equity accounts |
 | 4000 | Sales revenue | Invoices less credit notes, without tax |
 | 5000 | Cost of goods sold | Goods shipped, less goods returned |
 | 5100 | Purchases and operating expense | Stock differences and rounding cents |
+
+An organization that already used 3900 for something else has the next free code after it.
 
 1100, 1200 and 2000 always equal the documents behind them. Manual journals can't use them, and
 Finance → Reports → Ledger reconciliation compares both sides.
@@ -48,17 +51,21 @@ Finance → Reports → Ledger reconciliation compares both sides.
 | Count or adjust stock upward | 1200 | 5100 | Today |
 | Count or adjust stock downward | 5100 | 1200 | Today |
 | Bring stock to its moving-average value | 1200 or 5100 | 5100 or 1200 | Today |
+| Bring over an open customer invoice | 1100 | 3900 | The cut-over date |
+| Bring over an open vendor bill | 3900 | 2000 | The cut-over date |
+| Bring over stock on hand | 1200 | 3900 | The cut-over date |
 
 - Quotes, orders, purchase orders, drafts and stock transfers post nothing.
-- An invoice exists only for a shipped order, and a bill only for received goods. Rent, utilities and
-  other expenses are entered as manual journals when they are paid.
+- Apart from what was brought over from another system, an invoice exists only for a shipped order, and a
+  bill only for received goods. Rent, utilities and other expenses are entered as manual journals when
+  they are paid.
 - A document that totals zero posts nothing. It counts as paid at once and can still be cancelled.
 
 ## Stock
 
-Stock is valued at its moving average cost, per product across all warehouses, with four decimals. A
-receipt or a customer's return changes the average; shipments, counts and transfers don't. The cost of a product can be
-edited only while there is none in stock.
+Stock is valued at its moving average cost, per product across all warehouses, with four decimals.
+Opening stock sets the average, and a receipt or a customer's return changes it; shipments, counts and
+transfers don't. The cost of a product can be edited only while there is none in stock.
 
 Values are posted in cents, so the posted total can drift a few cents from quantity times average
 cost. The reconciliation report shows the difference, and "Post valuation adjustment" clears it
@@ -118,15 +125,59 @@ applied, so aging reports of earlier days stay as they were.
 For a balance sheet you may have to present customers' money on account as a liability, and
 prepayments to vendors as an asset.
 
+## Moving in from another system
+
+The cut-over date is the last day in your previous system, best the end of a month. Everything you
+bring over is posted on that day, and SAPSucks takes over on the next one.
+
+1. Check the organization settings, such as currency, time zone and fiscal year. Create your warehouses
+   and, if products should come with prices, a default price list.
+2. Import customers, vendors and products under Administration → Import. Each kind has a template that
+   you can fill in with any spreadsheet program. A file is checked first, and imported as a whole or
+   not at all.
+3. Choose the cut-over date under Finance → Opening balances. That page lists the remaining steps and
+   shows how far you are.
+4. Bring over the open customer invoices, the open vendor bills and the stock on hand, one by one or
+   from a spreadsheet.
+5. Enter every other balance with manual journals against 3900, dated on the cut-over date: bank
+   accounts, equipment, loans, taxes owed.
+6. Compare the trial balance on the page with that of your previous system. Apart from equity, every
+   account should have the same balance.
+7. Move what is left on 3900 to equity accounts, such as retained earnings. The page says how much it
+   is and which side to debit: 3900, if the company owned more than it owed.
+8. Close the books through the cut-over date.
+
+What you should know about it:
+
+- An opening invoice or bill is one amount: what was open at the end of the cut-over date, with its
+  original number and dates. Its sale and its tax were reported from your previous system, so it isn't
+  in revenue, the sales summary or the tax summary.
+- It is paid, written off and cancelled like any other, from the cut-over date on. Its lines were not
+  brought over, so it can't be credited or printed here.
+- Opening stock has to be the first thing entered for a product. It is posted in cents per product and
+  warehouse.
+- What was entered by mistake can be undone until something depends on it, such as a payment or a
+  shipment. Undoing it, or cancelling the invoice or bill, is dated on the cut-over date too, so the
+  balances of that day are right afterwards. Once that day is closed, a cancellation is dated today, and
+  stock is corrected with an adjustment.
+- If you switch within a fiscal year, you can also bring over its revenue and expenses so far with a
+  journal against 3900. Otherwise they are part of what you move to equity, and the income statement
+  begins after the cut-over date.
+- There is no import for money that customers paid in advance, or that you paid to vendors. Record it
+  as a payment on account on the cut-over date, and take it off the bank account again with a journal:
+  for customers debit 3900 and credit the bank, for vendors the other way round.
+
 ## Reports
 
 - **Trial balance:** balances at the end date. With a start date, it also shows earlier revenue and
   expenses as one line, "Earnings brought forward".
 - **Cash flow:** every change of a cash or bank account, grouped by the account on the other side.
   Equity accounts and liabilities 2500–2999 are financing, assets 1500–1999 are investing, and
-  everything else is operating.
+  everything else is operating. Money brought over with a journal against 3900 is no flow: a
+  period that includes the cut-over date counts it as cash at the start.
 - **Aging:** what was open on any past day, by days past due. Credit notes and write-offs count from
-  their date, and reversals and cancellations from the day they were made.
+  their date, and reversals and cancellations from the day they were made. Opening invoices and bills
+  count from the cut-over date, by their own due dates.
 - **Tax summary:** tax on invoices, credit notes and bills by rate, by their posting dates, plus tax
   posted by manual journals.
 - **Dashboard:** net sales come from 4000 and cash collected from customer payments and refunds, both
@@ -135,8 +186,11 @@ prepayments to vendors as an asset.
 ## Numbers
 
 Quotes, orders, invoices, credit notes, purchase orders and journals are numbered in sequence without
-reuse. Invoices and credit notes can't be deleted, only cancelled, so their numbers have no gaps. Deleting a draft purchase
-order or draft journal leaves a gap.
+reuse. Invoices and credit notes can't be deleted, only cancelled, so their numbers have no gaps. Deleting
+a draft purchase order or draft journal leaves a gap.
+
+Opening invoices keep the numbers they had and use up none of these. If the old numbers look like the new
+ones, choose another invoice prefix in the organization settings before you write new invoices.
 
 ## What it can't do yet
 

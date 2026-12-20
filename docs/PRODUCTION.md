@@ -179,7 +179,8 @@ you change them. These two files and the storage from step 4 are all you need to
 `.env.offsite`, nobody can read the backups there.
 
 You are done. Regular work from here on: install the updates of the server,
-[upgrade SAPSucks](RUNBOOK.md#upgrade), and repeat the drill.
+[upgrade SAPSucks](RUNBOOK.md#upgrade), and repeat the drill. The people who keep the
+books can now [move the company in](ACCOUNTING.md#moving-in-from-another-system).
 
 # Reference
 

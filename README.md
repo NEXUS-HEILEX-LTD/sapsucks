@@ -13,9 +13,11 @@ SAPSucks is a free, open-source ERP system for small and mid-market businesses. 
 - **Inventory** - Products, warehouses, stock tracking
 - **Purchasing** - Vendors, purchase orders, bills
 - **Finance** - Chart of accounts, journals, AR/AP, reports
+- **Moving in** - Customers, vendors, products and opening balances from a spreadsheet
 
 [docs/ACCOUNTING.md](docs/ACCOUNTING.md) explains what each step posts, for the
-accountant who has to rely on it.
+accountant who has to rely on it, and how to
+[move in from another system](docs/ACCOUNTING.md#moving-in-from-another-system).
 
 ## Quick Start
 
